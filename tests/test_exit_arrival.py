@@ -61,7 +61,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     # Candidate 2i fix 2: the cog rise's carry check and pad placement go with any list that runs the rise or its end.
     # Candidate 2i Repair 2: so do the rise switch and the stand-in skip (absent at da8ac118 and earlier: left out).
     # Candidate 2i Repair 3: so does SendSurfaceCogToTop (absent at c1b87f7b and earlier: left out).
-    for helper in ("SurfaceCogRiseDroppedPlayer", "PutPlayerOnArrivalPad", "SurfaceCogRiseShown", "SkipSurfaceCogRiseSwitchedOff", "SendSurfaceCogToTop"):
+    for helper in ("SurfaceCogRiseDroppedPlayer", "PutPlayerOnArrivalPad", "SurfaceCogRiseShown", "SkipSurfaceCogRiseSwitchedOff", "ShouldPlayFirstExitSurfaceRise", "SkipSurfaceCogRiseLaterAscent", "SendSurfaceCogToTop"):
         if helper not in names and re.search(r"(?m)^(?:bool )?Function " + helper + r"\(", clean_text):
             names = names + (helper,)
     if "PutPlayerOnArrivalPad" in names and "Near" not in names:
@@ -76,7 +76,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
         "def _p_cast_as(obj, name): return None if obj is None else (obj.CastAs(name) if hasattr(obj, 'CastAs') else obj)",
         "def _p_call_fn(obj, fn, args=()): return obj.CallFunction(fn, args) if hasattr(obj, 'CallFunction') else getattr(obj, fn)(*args)",
         "if 'self' not in globals(): globals()['self'] = None",
-        "for _k, _v in (('faded', False), ('modeChoiceRan', False), ('ExitNeedAttrMsg', None), ('TestModeGlobal', None), ('VaultAmmoBase', None), ('VaultAmmoCount', 48), ('ammoPickedLogged', False), ('deathReloadPlainBlackActive', False), ('LandingHandoff', 'single_quest'), ('RouteLootRefIds', []), ('CoreMarkerIds', []), ('MapMarkerQuestIds', []), ('H00SkipLoadingHookGlobal', None), ('H00ClearChargenGlobal', None), ('H00SkipArrivalDiscoveryGlobal', None), ('H00SkipMapSetupGlobal', None), ('H00SkipRouteLootGlobal', None), ('H00SkipMissionActorsGlobal', None), ('H00SkipLandingQuestsGlobal', None), ('H00SkipSurfaceSetPosGlobal', None), ('loadingHookRegistered', False), ('loadingMenuOpen', False), ('loadingMenuClosedSeen', False), ('landingLoadingMode', False), ('landingAwaitingFadeIn', False), ('landingFadeGuardRan', False), ('loadingBlackCoverEnabled', False), ('loadingBlackCoverWhy', ''), ('surfaceTriggeredLoad', False), ('mapSetupQueued', False), ('mapSetupDone', False), ('mapSetupRunning', False), ('vaultAutosaveAfterMapSetup', False), ('pickupAutosaveAfterMapSetup', False), ('exitUsedFallback', False), ('ascentGapStartedAt', 0.0), ('h00SuspectsRead', False), ('h00SkipLoading', False), ('h00ClearChargen', False), ('h00SkipDiscovery', False), ('h00SkipMap', False), ('h00SkipLoot', False), ('h00SkipActors', False), ('h00SkipQuests', False), ('h00SkipSetPos', False), ('portConsoleRegistered', False), ('portConsoleWatchedRef', None), ('consoleOpening', False), ('SilentArrivalDiscovery', True), ('ArrivalDiscoveryMethod', 'add_to_map'), ('ArrivalDiscoveryPlugin', 'FO4SFNewGame.esm'), ('SilentStarterStrip', True), ('StarterStripItems', []), ('SinglePassLandingFade', True), ('ArrivalWeatherId', 0x001034AB), ('ArrivalWeatherPlugin', 'Starfield.esm'), ('ArrivalWeatherOverride', True), ('VaultSuitFallbackId', 0x0001D1D7), ('VaultSuitFallbackPlugin', 'Starfield.esm'), ('pipboyGranted', False), ('surfaceFadeInDone', False), ('PodExitMode', 'safe_spawn'), ('PodEntryStep', -2.5), ('PodSafeStep', -3.2), ('PodSafeHeading', 270.0), ('PodOriginX', 0.0), ('PodOriginY', 0.0), ('PodOriginZ', 0.0), ('PodSeatX', 0.0), ('PodSeatY', 0.0), ('PodSeatZ', 0.0), ('PodAnimPlugin', 'FO4SFVaultPod.esm'), ('PodAnimRefId', 0x000801), ('PodStaticRefPlugin', 'FO4Port.esm'), ('PodStaticRefId', 0x001617), ('PodOpenEvent', 'Play01'), ('PodOpenSeconds', 5.3333), ('PodDoneMargin', 0.25), ('PodOpenTimeoutS', 8.0), ('PodSeatStepM', -0.55), ('PodSeatHeadingDeg', 180.0), ('PodStepOutToM', -2.5), ('PodPushToleranceM', 0.35), ('PodExitTimeoutS', 20.0), ('PodCreatorInPod', False), ('podExitDone', False), ('podExitStarted', False), ('podHoldLayer', None), ('podAnimRef', None), ('podDoorDone', False), ('podAnimOpened', False), ('podFellBack', False), ('podExitPhase', 0), ('podOpenStartedAt', 0.0), ('podStepOutStartedAt', 0.0), ('podLastOpenDuration', 0.0), ('podLooksDone', False), ('podLooksHow', ''), ('podLooksBy', 'Trigger'), ('liftPairActive', False), ('liftPairDescending', False), ('liftPairDone', False), ('liftPairTransferred', False), ('liftPairTransferPending', False), ('liftPairFadeStarted', False), ('liftPairActiveRef', None), ('liftPairStartCell', None), ('liftPairStartWorld', None), ('liftPairStartedAt', 0.0), ('liftPairStartX', 0.0), ('liftPairStartY', 0.0), ('liftPairStartZ', 0.0), ('liftPairTransferRetries', 0), ('liftPairTransferRetryAt', 0.0), ('surfaceCogRef', None), ('surfaceCogActivationRegistered', False), ('surfaceCogLoggedArrival', False), ('surfaceCogRefs', None), ('surfaceCogActivationReg', None), ('surfaceCogLogged', None), ('surfaceCogStates', None), ('surfaceCogRisePending', False), ('surfaceCogRising', False), ('surfaceCogRiseStartedAt', 0.0), ('surfaceCogDone', False), ('surfaceCogCarryLogged', False), ('surfaceCogCarryArmed', False), ('surfaceCogCarryTopZ', 0.0), ('surfaceCogWaiting3D', False), ('surfaceCogWaitStartedAt', 0.0), ('surfaceCogWaitTicks', 0), ('surfaceCogWaitPath', 'loading_close'), ('surfaceCogPollBusy', False), ('surfaceCogTopTries', 0), ('surfaceCogTopFirstAt', 0.0), ('surfaceCogTopLastAt', 0.0), ('surfaceCogTopAccepted', False), ('surfaceCogTopAcceptedAt', 0.0), ('surfaceCogSettle5Logged', True), ('surfaceCogSettle15Logged', True), ('surfaceCogSettle30Logged', True), ('interiorLiftState', 'A'), ('interiorLiftDescending', False), ('interiorLiftDescendAt', 0.0), ('interiorLiftDescendDone', False), ('interiorLiftControlReleased', False), ('interiorBusyLogged', False), ('lastLiftRefusalReason', ''), ('liftPairUpArriveEventPending', False), ('NewGamePlugin', 'FO4SFNewGame.esm'), ('LogName', 'fo4sf_newgame'), ('ActiveLiftPairId', 'fo4.vault111_exit'), ('LiftPairIds', ['fo4.vault111_exit']), ('LiftRise', 21.6), ('LiftSeconds', 9.8667), ('LiftResetSeconds', 23.8333), ('LiftResetMotionSeconds', 9.9), ('LiftFadeLead', 1.4), ('LiftDoneMargin', 0.25), ('LiftPlayEvent', 'Play01'), ('LiftResetEvent', 'Play02'), ('SurfaceCogPlugins', ['FO4SFExitLift.esm']), ('SurfaceCogLocalX', [-1275.5824]), ('SurfaceCogLocalY', [1296.0703]), ('SurfaceCogLocalZ', [33.253544]), ('SurfaceCogPadRadius', [3.2]), ('SurfaceLiftDrop', [59.1425]), ('SurfaceLiftSeconds', [18.6667]), ('SurfaceLiftFadeAt', [7.533]), ('SurfaceLiftDoneMargin', [0.25]), ('SurfaceLiftPlayEvents', ['Play01']), ('SurfaceLiftResetEvents', ['Play02']), ('SurfaceLiftAscendClips', ['StateB_Play']), ('SurfaceLiftAscendSeconds', [11.6667]), ('SurfaceLiftAscendRise', [25.9932]), ('SurfaceCoreStaticBaseIds', [0x0A2D4B]), ('leftArrivalPad', False), ('returnLiftArmed', False), ('returnAsked', False), ('returnVaultAsked', False), ('returnSurfacePending', False), ('returnHasExteriorSample', False), ('returnLastExteriorX', 0.0), ('returnLastExteriorY', 0.0)):",
+        "for _k, _v in (('faded', False), ('modeChoiceRan', False), ('ExitNeedAttrMsg', None), ('TestModeGlobal', None), ('VaultAmmoBase', None), ('VaultAmmoCount', 48), ('ammoPickedLogged', False), ('deathReloadPlainBlackActive', False), ('LandingHandoff', 'single_quest'), ('RouteLootRefIds', []), ('CoreMarkerIds', []), ('MapMarkerQuestIds', []), ('H00SkipLoadingHookGlobal', None), ('H00ClearChargenGlobal', None), ('H00SkipArrivalDiscoveryGlobal', None), ('H00SkipMapSetupGlobal', None), ('H00SkipRouteLootGlobal', None), ('H00SkipMissionActorsGlobal', None), ('H00SkipLandingQuestsGlobal', None), ('H00SkipSurfaceSetPosGlobal', None), ('loadingHookRegistered', False), ('loadingMenuOpen', False), ('loadingMenuClosedSeen', False), ('landingLoadingMode', False), ('landingAwaitingFadeIn', False), ('landingFadeGuardRan', False), ('loadingBlackCoverEnabled', False), ('loadingBlackCoverWhy', ''), ('surfaceTriggeredLoad', False), ('mapSetupQueued', False), ('mapSetupDone', False), ('mapSetupRunning', False), ('vaultAutosaveAfterMapSetup', False), ('pickupAutosaveAfterMapSetup', False), ('exitUsedFallback', False), ('ascentGapStartedAt', 0.0), ('h00SuspectsRead', False), ('h00SkipLoading', False), ('h00ClearChargen', False), ('h00SkipDiscovery', False), ('h00SkipMap', False), ('h00SkipLoot', False), ('h00SkipActors', False), ('h00SkipQuests', False), ('h00SkipSetPos', False), ('portConsoleRegistered', False), ('portConsoleWatchedRef', None), ('consoleOpening', False), ('SilentArrivalDiscovery', True), ('ArrivalDiscoveryMethod', 'add_to_map'), ('ArrivalDiscoveryPlugin', 'FO4SFNewGame.esm'), ('SilentStarterStrip', True), ('StarterStripItems', []), ('SinglePassLandingFade', True), ('ArrivalWeatherId', 0x001034AB), ('ArrivalWeatherPlugin', 'Starfield.esm'), ('ArrivalWeatherOverride', True), ('VaultSuitFallbackId', 0x0001D1D7), ('VaultSuitFallbackPlugin', 'Starfield.esm'), ('pipboyGranted', False), ('surfaceFadeInDone', False), ('PodExitMode', 'safe_spawn'), ('PodEntryStep', -2.5), ('PodSafeStep', -3.2), ('PodSafeHeading', 270.0), ('PodOriginX', 0.0), ('PodOriginY', 0.0), ('PodOriginZ', 0.0), ('PodSeatX', 0.0), ('PodSeatY', 0.0), ('PodSeatZ', 0.0), ('PodAnimPlugin', 'FO4SFVaultPod.esm'), ('PodAnimRefId', 0x000801), ('PodStaticRefPlugin', 'FO4Port.esm'), ('PodStaticRefId', 0x001617), ('PodOpenEvent', 'Play01'), ('PodOpenSeconds', 5.3333), ('PodDoneMargin', 0.25), ('PodOpenTimeoutS', 8.0), ('PodSeatStepM', -0.55), ('PodSeatHeadingDeg', 180.0), ('PodStepOutToM', -2.5), ('PodPushToleranceM', 0.35), ('PodExitTimeoutS', 20.0), ('PodCreatorInPod', False), ('podExitDone', False), ('podExitStarted', False), ('podHoldLayer', None), ('podAnimRef', None), ('podDoorDone', False), ('podAnimOpened', False), ('podFellBack', False), ('podExitPhase', 0), ('podOpenStartedAt', 0.0), ('podStepOutStartedAt', 0.0), ('podLastOpenDuration', 0.0), ('podLooksDone', False), ('podLooksHow', ''), ('podLooksBy', 'Trigger'), ('podPreDefrostAutosaved', False), ('liftPairActive', False), ('liftPairDescending', False), ('liftPairDone', False), ('liftPairTransferred', False), ('liftPairTransferPending', False), ('liftPairFadeStarted', False), ('liftPairActiveRef', None), ('liftPairStartCell', None), ('liftPairStartWorld', None), ('liftPairStartedAt', 0.0), ('liftPairStartX', 0.0), ('liftPairStartY', 0.0), ('liftPairStartZ', 0.0), ('liftPairTransferRetries', 0), ('liftPairTransferRetryAt', 0.0), ('surfaceCogRef', None), ('surfaceCogActivationRegistered', False), ('surfaceCogLoggedArrival', False), ('surfaceCogRefs', None), ('surfaceCogActivationReg', None), ('surfaceCogLogged', None), ('surfaceCogStates', None), ('surfaceCogRisePending', False), ('surfaceCogRising', False), ('surfaceCogRiseStartedAt', 0.0), ('surfaceCogDone', False), ('surfaceCogCarryLogged', False), ('surfaceCogCarryArmed', False), ('surfaceCogCarryTopZ', 0.0), ('surfaceCogWaiting3D', False), ('surfaceCogWaitStartedAt', 0.0), ('surfaceCogWaitTicks', 0), ('surfaceCogWaitPath', 'loading_close'), ('surfaceCogPollBusy', False), ('surfaceCogTopTries', 0), ('surfaceCogTopFirstAt', 0.0), ('surfaceCogTopLastAt', 0.0), ('surfaceCogTopAccepted', False), ('surfaceCogTopAcceptedAt', 0.0), ('surfaceCogSettle5Logged', True), ('surfaceCogSettle15Logged', True), ('surfaceCogSettle30Logged', True), ('firstExitSurfaceRiseDone', False), ('laterSurfaceAscent', False), ('hilltopFloorBoxPlaced', False), ('batonFilterRegistered', False), ('playerHasEquippedBaton', False), ('vatsUnlockedByBaton', False), ('surfaceCallButtonRef', None), ('surfaceCallButtonReg', False), ('interiorLiftState', 'A'), ('interiorLiftDescending', False), ('interiorLiftDescendAt', 0.0), ('interiorLiftDescendDone', False), ('interiorLiftControlReleased', False), ('interiorBusyLogged', False), ('lastLiftRefusalReason', ''), ('liftPairUpArriveEventPending', False), ('NewGamePlugin', 'FO4SFNewGame.esm'), ('LogName', 'fo4sf_newgame'), ('ActiveLiftPairId', 'fo4.vault111_exit'), ('LiftPairIds', ['fo4.vault111_exit']), ('LiftRise', 21.6), ('LiftSeconds', 9.8667), ('LiftResetSeconds', 23.8333), ('LiftResetMotionSeconds', 9.9), ('LiftFadeLead', 1.4), ('LiftDoneMargin', 0.25), ('LiftPlayEvent', 'Play01'), ('LiftResetEvent', 'Play02'), ('SurfaceCogPlugins', ['FO4SFExitLift.esm']), ('SurfaceCogLocalX', [-1275.5824]), ('SurfaceCogLocalY', [1296.0703]), ('SurfaceCogLocalZ', [33.253544]), ('SurfaceCogPadRadius', [3.2]), ('SurfaceLiftDrop', [59.1425]), ('SurfaceLiftSeconds', [18.6667]), ('SurfaceLiftFadeAt', [7.533]), ('SurfaceLiftDoneMargin', [0.25]), ('SurfaceLiftPlayEvents', ['Play01']), ('SurfaceLiftResetEvents', ['Play02']), ('SurfaceLiftAscendClips', ['StateB_Play']), ('SurfaceLiftAscendSeconds', [11.6667]), ('SurfaceLiftAscendRise', [25.9932]), ('SurfaceCoreStaticBaseIds', [0x0A2D4B]), ('leftArrivalPad', False), ('returnLiftArmed', False), ('returnAsked', False), ('returnVaultAsked', False), ('returnSurfacePending', False), ('returnHasExteriorSample', False), ('returnLastExteriorX', 0.0), ('returnLastExteriorY', 0.0)):",
         "    if _k not in globals(): globals()[_k] = _v",
         "if 'FO4SF_Placement' not in globals():",
         "    class _FO4SFPlacement:",
@@ -124,8 +124,9 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
         "            globals()['Trace'](f'place move={what} target={mx} {my} {mz} frame=merged inside_footprint={_FO4SFPlacement.IsInsideMergedFootprint(mx, my)} cell={mk.GetParentCell()}')",
         "            return True",
         "    globals()['FO4SF_Placement'] = _FO4SFPlacement",
-        "for _fn in ('ReadH00SuspectsOnce', 'ApplyH00PreSurfaceOverrides', 'RegisterStartLoadingHook', 'UnregisterStartLoadingHook', 'RegisterForMenuOpenCloseEvent', 'UnregisterForMenuOpenCloseEvent', 'SetLoadingBlackCover', 'IsLoadingBlackCoverEnabled', 'QueueSharedMapSetup', 'BeginSurfaceCogWait3D', 'PollSurfaceCogWait3D', 'ArriveOnInteriorLift', 'SetInteriorLiftState', 'RequestArrivalDiscovery', 'ResolveArrivalDiscoveryMarker', 'ForceFadeIn', 'CompleteLandingFadeIn', 'PlaySurfaceCogRise', 'FinishSurfaceCogRise', 'SuppressMapMarkersDarkHold', 'CancelTimer', 'RunPodExitHook', 'HoldInPod', 'ReleasePodHold', 'PodFallback', 'CompleteLooksStage20AfterPodExit', 'EnsureFadedInForChoice', 'PrepareBeforeCreator', 'NoteLooksDone', 'HandlePodAnimTimer', 'TriggerVaultPodRecoveryAutosave', 'EnsurePipboyWristEquipped', 'EnsureSurfaceLiftCog', 'RecoverPairedLiftOnLoad', 'CheckPairedLiftRide', 'StartPairedLiftRide', 'ResetSurfaceLiftCog', 'SendSurfaceCogToTop', 'EnsurePairCogStorage', 'EmitLiftPairArrived', 'SendCustomEvent', 'ApplyArrivalWeather', 'SetDeathReloadPlainBlackCover', 'StripStarterItemsSilently'):",
+        "for _fn in ('ReadH00SuspectsOnce', 'ApplyH00PreSurfaceOverrides', 'RegisterStartLoadingHook', 'UnregisterStartLoadingHook', 'RegisterForMenuOpenCloseEvent', 'UnregisterForMenuOpenCloseEvent', 'SetLoadingBlackCover', 'IsLoadingBlackCoverEnabled', 'QueueSharedMapSetup', 'BeginSurfaceCogWait3D', 'PollSurfaceCogWait3D', 'ArriveOnInteriorLift', 'SetInteriorLiftState', 'RequestArrivalDiscovery', 'ResolveArrivalDiscoveryMarker', 'ForceFadeIn', 'CompleteLandingFadeIn', 'PlaySurfaceCogRise', 'FinishSurfaceCogRise', 'SuppressMapMarkersDarkHold', 'CancelTimer', 'RunPodExitHook', 'HoldInPod', 'ReleasePodHold', 'PodFallback', 'CompleteLooksStage20AfterPodExit', 'EnsureFadedInForChoice', 'PrepareBeforeCreator', 'NoteLooksDone', 'HandlePodAnimTimer', 'TriggerVaultPodRecoveryAutosave', 'RequestPreDefrostInPodAutosave', 'RecoverInPodDefrostOnLoad', 'RecoverVaultInteractivesOnLoad', 'EnsurePipboyWristEquipped', 'EnsureSurfaceLiftCog', 'RecoverPairedLiftOnLoad', 'CheckPairedLiftRide', 'StartPairedLiftRide', 'ResetSurfaceLiftCog', 'SendSurfaceCogToTop', 'EnsurePairCogStorage', 'EmitLiftPairArrived', 'SendCustomEvent', 'ApplyArrivalWeather', 'SetDeathReloadPlainBlackCover', 'StripStarterItemsSilently', 'ResolveHilltopFloorBox', 'EnsureHilltopFloorBoxAtPad', 'EnableHilltopFloorBoxIfPlaced', 'DisableHilltopFloorBox', 'RegisterVaultBatonFilter', 'ResolveVaultBatonBase', 'HandleMQ102BatonTake', 'DrawEquippedBatonAfterPickup', 'EnsureSurfaceCallButton', 'HandleSurfaceCallButtonActivate'):",
         "    if _fn not in globals(): globals()[_fn] = lambda *_a: None",
+        "if 'IsFix1OnlyPortTest' not in globals(): globals()['IsFix1OnlyPortTest'] = lambda: False",
         "if 'StartPodOpen' not in globals(): globals()['StartPodOpen'] = lambda _p=None: (globals()['RunPodExitHook'](_p), globals().get('AdvanceTo', lambda *_: None)(20, globals().get('podLooksBy', '') or 'Trigger'))",
         "if 'PodAnimReady' not in globals(): globals()['PodAnimReady'] = lambda: False",
         "if 'PodEntryX' not in globals(): globals()['PodEntryX'] = lambda: globals().get('PodX', 9.143)",
@@ -200,7 +201,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "surfaceFadeInDone", "ammoPickedLogged", "deathReloadPlainBlackActive", "podExitDone",
                     "podExitStarted", "podHoldLayer", "podAnimRef", "podDoorDone", "podAnimOpened", "podFellBack",
                     "podExitPhase", "podOpenStartedAt", "podStepOutStartedAt", "podLastOpenDuration", "podLooksDone",
-                    "podLooksHow", "podLooksBy", "loadingMenuOpen", "loadingMenuClosedSeen", "landingLoadingMode",
+                    "podLooksHow", "podLooksBy", "podPreDefrostAutosaved", "loadingMenuOpen", "loadingMenuClosedSeen", "landingLoadingMode",
                     "landingAwaitingFadeIn", "landingFadeGuardRan", "loadingBlackCoverEnabled", "loadingBlackCoverWhy",
                     "surfaceTriggeredLoad", "mapSetupQueued", "mapSetupDone", "mapSetupRunning",
                     "vaultAutosaveAfterMapSetup", "pickupAutosaveAfterMapSetup", "exitUsedFallback", "ascentGapStartedAt",
@@ -214,7 +215,11 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "surfaceCogWaitStartedAt", "surfaceCogWaitTicks", "surfaceCogWaitPath",
                     "surfaceCogPollBusy", "surfaceCogTopTries", "surfaceCogTopFirstAt", "surfaceCogTopLastAt",
                     "surfaceCogTopAccepted", "surfaceCogTopAcceptedAt",
-                    "surfaceCogSettle5Logged", "surfaceCogSettle15Logged", "surfaceCogSettle30Logged", "interiorLiftState",
+                    "surfaceCogSettle5Logged", "surfaceCogSettle15Logged", "surfaceCogSettle30Logged",
+                    "firstExitSurfaceRiseDone", "laterSurfaceAscent", "hilltopFloorBoxPlaced",
+                    "batonFilterRegistered", "playerHasEquippedBaton", "vatsUnlockedByBaton",
+                    "surfaceCallButtonRef", "surfaceCallButtonReg",
+                    "interiorLiftState",
                     "interiorLiftDescending", "interiorLiftDescendAt", "interiorLiftDescendDone",
                     "interiorLiftControlReleased", "interiorBusyLogged", "lastLiftRefusalReason",
                     "liftPairUpArriveEventPending", "leftArrivalPad", "returnLiftArmed", "returnAsked",
@@ -297,6 +302,8 @@ class Reference:
         self.moves = []
         self.moveto_calls = []
         self.enables = []
+        self.disables = []
+        self.disabled = False
         self.add_to_map_calls = []
         self.enable_fast_travel_calls = []
         self.resets = 0
@@ -322,6 +329,14 @@ class Reference:
 
     def Enable(self, fade=False):
         self.enables.append(fade)
+        self.disabled = False
+
+    def Disable(self, fade=False):
+        self.disables.append(fade)
+        self.disabled = True
+
+    def IsDisabled(self):
+        return self.disabled
 
     def MoveTo(self, target, dx=0.0, dy=0.0, dz=0.0, match_rot=False, match_dead=False):
         self.moveto_calls.append((target, dx, dy, dz))
@@ -1741,11 +1756,14 @@ class G7AndG12eLiftOrderAndFadeTests(unittest.TestCase):
         self.assertIn("LoadingMenu", env.menu_regs)
         self.assertTrue(any(f[0] is True for f in env.fades))
 
-        # Exterior FinishSurface: starts cog wait_3d, PlaySurfaceCogRise accepts StateB_Play, puts rider at ArrivalZ - ascendRise + 0.3, THEN lifts fade!
+        # Exterior FinishSurface (FL-03 / D-LIFT-20): starts cog wait_3d, PlaySurfaceCogRise accepts StateB_Play,
+        # keeps rider standing at ArrivalZ (33.253544) on the invisible hilltop floor box (removed: shaft-drop
+        # SetPosition(ArrivalZ - ascendRise + 0.3), was doing: placing rider 25.7 m down the shaft for cog carry,
+        # now done by: FO4SFExitFloor.esm:0x000801 collision box under standing player at ArrivalZ), THEN lifts fade!
         env.now[0] += 0.3
         ns["FinishSurface"](player)
         self.assertEqual(env.cur_stage[0], 40)
-        self.assertAlmostEqual(player.pos[2], 33.253544 - 25.9932 + 0.3, places=3)
+        self.assertAlmostEqual(player.pos[2], 33.253544, places=3)
         self.assertIn("story_fade single_pass=true path=immediate loading_menu_open=False", env.traces)
         self.assertTrue(any(t.startswith("ascent gap_ms=") for t in env.traces))
         self.assertIn("lift_pair surface_cog wait_3d n=1 loaded=True", env.traces)
@@ -1804,7 +1822,9 @@ class G7AndG12eLiftOrderAndFadeTests(unittest.TestCase):
         self.assertEqual(env.interior_lift.plays, ["Play01", "Play02"])
         self.assertTrue(any("lift_pair ride arrived dir=down" in t for t in env.traces))
 
-        # Repeat ride UP (cog state == "B"): Play02 accepted -> arrives at ArrivalZ - 25.9932 + 0.3, lifts fade!
+        # Repeat ride UP (cog state == "B", FL-03 / D-LIFT-19):
+        # removed: Play02 repeat-ascent 25.7 m shaft rise, was doing: visible cog re-rise on later ascents,
+        # now done by: SendSurfaceCogToTop StateA_Idle behind black (0.5 s hold) + SkipSurfaceCogRiseLaterAscent!
         env.traces.clear()
         env.events.clear()
         self.assertTrue(ns["StartPairedLiftRide"](player, False))
@@ -1815,12 +1835,13 @@ class G7AndG12eLiftOrderAndFadeTests(unittest.TestCase):
         ns["CheckPairedLiftRide"](player)
         env.now[0] += 0.2
         ns["FinishSurface"](player)
-        self.assertTrue(any(t.startswith("lift_pair surface_cog state=B player_z=33.253") for t in env.traces), env.traces)
-        self.assertEqual(env.surface_cog.plays, ["StateB_Play", "Play01", "Play02"])
-        env.now[0] += 11.7
-        player.pos = (-2475.5824, -1403.9297, 33.253544)
-        ns["AnimEvent"](env.surface_cog, "Done")
+        self.assertIn("lift_pair surface_cog top try=1 by=arrival state=B event=StateA_Idle ok=True", env.traces)
+        self.assertEqual(env.surface_cog.plays, ["StateB_Play", "Play01", "StateA_Idle"])
+        self.assertFalse(ns["surfaceFadeInDone"])
+        env.now[0] += 0.55
         ns["CheckPairedLiftRide"](player)
+        self.assertTrue(ns["surfaceFadeInDone"])
+        self.assertIn("surface_cog rise skipped reason=later_ascent", env.traces)
         self.assertEqual(ns["GetPairCogState"]("fo4.vault111_exit"), "A")
         self.assertEqual(env.custom_events[-1][0], "LiftPairArrived")
         self.assertEqual(env.custom_events[-1][1][1], "up")
@@ -2148,11 +2169,14 @@ class Round16LiftAndRobustnessTests(G7AndG12eLiftOrderAndFadeTests):
 
         ns["PollSurfaceCogWait3D"](player)  # tick 3 -> loaded!
         self.assertIn("lift_pair surface_cog wait_3d n=3 loaded=True", env.traces)
-        # SetPosition occurred AFTER StateB_Play acceptance and while fade was still held True, BEFORE ForceFadeIn
-        self.assertEqual(len(setpos_order), 1)
-        self.assertAlmostEqual(setpos_order[0][1], 33.253544 - 25.9932 + 0.3, places=2)
-        self.assertEqual(setpos_order[0][2], 1)
-        self.assertTrue(setpos_order[0][3])
+        # FL-03 / D-LIFT-20: removed shaft-drop SetPosition(33.253544 - 25.9932 + 0.3); StateB_Play starts BEFORE
+        # ForceFadeIn while keeping rider standing at ArrivalZ (33.253544) on the hilltop floor box.
+        self.assertEqual(len(setpos_order), 0)
+        self.assertAlmostEqual(player.pos[2], 33.253544, places=3)
+        self.assertEqual(env.surface_cog.plays, ["StateB_Play"])
+        cog_idx = next(i for i, e in enumerate(env.events) if e[0] == "cog_play")
+        fade_in_idx = max(i for i, e in enumerate(env.events) if e == ("fade", False))
+        self.assertLess(cog_idx, fade_in_idx)
         self.assertFalse(env.fades[-1][0])
 
         # t=2.0 carry log then Done -> FinishSurfaceCogRise

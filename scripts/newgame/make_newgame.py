@@ -293,7 +293,7 @@ NATIVES = {
     # its startup quest), Game.FadeOutGame (its five-argument call), ObjectReference.WaitFor3DLoad (MQ101's own intro
     # waits so), Quest.StartNoWait and IsStarting (the hand back to MQ101, which waits for nothing)
     SCRIPT: {
-        "Actor": ["GetLevel", "EquipItem", "UnequipItem", "IsEquipped", "IsDead", "ModValue", "GetValue", "AddToFaction", "PlayIdle", "SheatheWeapon", "OnPlayerLoadGame", "OnDying", "OnItemEquipped", "OnItemUnequipped"],
+        "Actor": ["GetLevel", "EquipItem", "UnequipItem", "IsEquipped", "IsDead", "ModValue", "GetValue", "AddToFaction", "PlayIdle", "SheatheWeapon", "DrawWeapon", "GetEquippedWeapon", "MarkItemAsFavorite", "OnPlayerLoadGame", "OnDying", "OnItemEquipped", "OnItemUnequipped"],
         "Debug": ["OpenUserLog", "TraceUser", "Notification", "CenterOnCell"],
         "Game": ["GetPlayer", "GetFormFromFile", "FindClosestReferenceOfType", "SetInChargen", "SetCharGenHUDMode", "FadeOutGame", "IsFastTravelEnabled", "FastTravel", "ShowRaceMenu", "ShowFirstPersonGeometry", "ForceFirstPerson", "RequestAutoSave"],
         "GlobalVariable": ["GetValue", "SetValueInt", "SetValue"],
@@ -305,7 +305,7 @@ NATIVES = {
         "ObjectReference": ["MoveTo", "SetPosition", "SetAngle", "GetPositionX", "GetParentCell", "GetWorldSpace",
                             "IsInInterior", "Is3DLoaded", "WaitFor3DLoad", "HasNode", "GetOpenState", "SetOpen", "PlaceAtMe", "RemoveItem", "RemoveAllItems",
                             "GetItemCount", "AddItem", "GetFormID", "GetPositionY", "GetPositionZ", "GetAngleZ",
-                            "SetMarkerDiscovered", "AddToMap", "IsMapMarkerVisible", "CanFastTravelToMarker", "EnableFastTravel", "Reset", "GetBaseObject", "PlayAnimation", "Enable", "DisableNoWait",
+                            "SetMarkerDiscovered", "AddToMap", "IsMapMarkerVisible", "CanFastTravelToMarker", "EnableFastTravel", "Reset", "GetBaseObject", "PlayAnimation", "Enable", "Disable", "DisableNoWait",
                             "IsDisabled", "BlockActivation", "OnActivate", "OnItemAdded", "OnItemRemoved", "RestoreValue"],
         "Quest": ["SetStage", "GetStage", "IsRunning", "IsStarting", "StartNoWait", "Stop", "CompleteQuest",
                   "SetObjectiveDisplayed", "SetObjectiveCompleted", "SetActive", "OnQuestStarted", "OnQuestInit", "OnStageSet"],

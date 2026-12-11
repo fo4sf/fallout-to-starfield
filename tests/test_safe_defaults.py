@@ -637,13 +637,15 @@ class SafeDefaultsTests(unittest.TestCase):
             self.assertEqual(pipboy_pickups, [player])
 
             # First-person E on EITHER own_console (0A000819) OR port_console (02001319) opens cog door, advances to stage 30,
-            # and shows V4 catwalk hint strictly once even when double-tapped during Utility.Wait(2.0) and after stage 30!
+            # and logs catwalk hint strictly once without showing the retired non-FO4 V4 toast (FL-03 / Fix 2 V-56:
+            # removed: Debug.Notification("Vault door open - follow the catwalk to the elevator platform."),
+            # was doing: non-FO4 V4 stand-in toast on console open, now done by: stage 30 objective + silent log).
             ns["OnActivate"](sender, player)
             ns["OnActivate"](sender, player)
             self.assertTrue(double_tapped[0])
             self.assertEqual(cur_stage[0], 30)
             self.assertEqual(stages, [(30, "vault_console")])
-            self.assertEqual(notifs, ["Vault door open - follow the catwalk to the elevator platform."])
+            self.assertEqual(notifs, [])
             self.assertEqual(logs.count("catwalk hint shown"), 1)
             if trigger_via_port_console:
                 self.assertTrue(any("console port ref activated ref=" in m for m in logs), logs)

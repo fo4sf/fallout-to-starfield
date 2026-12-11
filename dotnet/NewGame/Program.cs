@@ -94,6 +94,9 @@ try
         "records" when args.Length >= 2 && !args[1].StartsWith("--") => NewGameRecords.Run(args[1], NewGame.ArgOrNull(args, "--out"), NewGame.ArgOrNull(args, "--sf-data"),
                                                                                              NewGame.ArgOrNull(args, "--port"), (int)NewGame.Opt(args, "--nearest", NewGameRecords.DefaultNearest)),
         "records-selftest" when args.Length >= 2 => NewGameRecords.SelfTest(args[1]),
+        "write-exit-floor" when args.Length >= 3 => ExitFloorBuilder.Write(args[1], args[2], NewGame.ArgOrNull(args, "--plugin") ?? ExitFloorBuilder.DefaultPlugin, ExitFloorBuilder.ParseFix1Only(args)),
+        "check-exit-floor" when args.Length >= 3 => ExitFloorBuilder.Check(args[1], args[2], NewGame.ArgOrNull(args, "--plugin"), ExitFloorBuilder.ParseOptionalFix1Only(args)),
+        "exit-floor-selftest" when args.Length >= 2 => ExitFloorBuilder.SelfTest(args[1]),
         _ => NewGame.Usage(),
     };
 }
@@ -133,6 +136,9 @@ static class NewGame
                         VaultPistolRefEdid = "FO4SF_Vault111PistolRef",
                         VaultAmmoRefEdid = "FO4SF_Vault111AmmoRef",
                         Vault10mmWeapEdid = "FO4SF_Vault111_10mm",
+                        VaultBatonRef01Edid = "FO4SF_Vault111BatonRef01",
+                        VaultBatonRef02Edid = "FO4SF_Vault111BatonRef02",
+                        ExitFloorFallbackBoxRefEdid = "FO4SF_ExitFloorFallbackBoxRef",
                         ArrivalMergedMarkerRefEdid = "FO4SF_ArrivalMergedMarkerRef",
                         ArrivalDiscoveryMarkerRefEdid = "FO4SF_ArrivalDiscoveryMarkerRef",
                         DiscoverSecretAreaXpGmstEdid = "iXPRewardDiscoverSecretArea";
@@ -160,6 +166,9 @@ static class NewGame
     public const uint VaultPistolRefId = 0x820, VaultAmmoRefId = 0x821, Vault10mmWeapId = 0x822;
     public const uint ArrivalMergedMarkerRefId = 0x826;   // Retired in Round 17 J1 (deadlock); never reuse
     public const uint ArrivalDiscoveryMarkerRefId = 0x827; // Dedicated silent Vault 111 MapMarker (separate from ExitAnchorId)
+    public const uint VaultBatonRef01Id = 0x828;           // Placed FO4_Baton 01 in FO4Port_Vault111Cryo (FO4 0x000AE470 / 70 + 5 mm clearance)
+    public const uint VaultBatonRef02Id = 0x829;           // Placed FO4_Baton 02 in FO4Port_Vault111Cryo (FO4 0x0019891C / 70 + 5 mm clearance)
+    public const uint ExitFloorFallbackBoxRefId = 0x82A;   // Fallback persistent CollisionMarker box in FO4SF_StartRoomCell
     public const uint Vault10mmAmmoCapacity = 12u;
     public const float Vault10mmAttackDamage = 18.0f;
     // Retired local FormIDs in FO4SFNewGame.esm: never reused so older saves or external checks never alias new records onto retired forms.
@@ -169,8 +178,12 @@ static class NewGame
     public const int BackdropNone = 0, BackdropEmptyCell = 1, BackdropTitleCard = 2, BackdropSetupMenu = 3, DefaultStartChoiceBackdrop = BackdropEmptyCell;
     public const uint SfChronomarkArmorId = 0x0D4893, SfFallbackJumpsuitId = 0x01D1D7, SfCompactActiTemplateId = 0x143492, SfConsoleActiTemplateId = 0x1CCAC2, SfMapMarkerStaticId = 0x000010,
                       SfVaultPistolId = 0x24561C, SfVaultAmmoId = 0x2B5598;
-    public static readonly uint ExternalCoreAmmo10mmId = 0x000898, ExternalCore10mmPistolId = 0x000899;
-    public const string CoreFo4Ammo10mmEdid = "FO4_Ammo10mm", CoreFo410mmPistolEdid = "FO4_10mmPistol";
+    public static readonly uint ExternalCoreAmmo10mmId = 0x000898, ExternalCore10mmPistolId = 0x000899, ExternalCoreBatonId = 0x00089A;
+    public const string CoreFo4Ammo10mmEdid = "FO4_Ammo10mm", CoreFo410mmPistolEdid = "FO4_10mmPistol", CoreFo4BatonEdid = "FO4_Baton";
+    public static readonly P3Float VaultBaton01Pos = new(-18.1756f, 13.6082f, -1.2198f);
+    public static readonly P3Float VaultBaton01Rot = new(-0.00442f, 0.00287f, 5.33397f);
+    public static readonly P3Float VaultBaton02Pos = new(-2.3651f, 28.5789f, -1.0073f);
+    public static readonly P3Float VaultBaton02Rot = new(-0.01050f, -0.00276f, 4.47400f);
     public const int VaultAmmoCount = 48;
     public const string PortPipboyStaticEdid = "FO4Port_NpcPipboyGroundTake01";
     public static readonly string[] StartButtons = { "Use preset look", "Create character" };
@@ -1319,6 +1332,13 @@ static class NewGame
             coreValuesEsmPath,
             new VaultPistolConfig(CoreValuesPlugin, ExternalCore10mmPistolId, CoreValuesPlugin, ExternalCoreAmmo10mmId, new[] { VaultPistolRefId, VaultAmmoRefId }));
 
+    public static bool CoreValuesHasBaton(string coreValuesEsmPath)
+    {
+        using var cvMod = SF.StarfieldMod.CreateFromBinaryOverlay(coreValuesEsmPath, SF.StarfieldRelease.Starfield, Full(SfEsm));
+        return cvMod.Weapons.TryGetValue(new FormKey(CoreValuesEsm, ExternalCoreBatonId), out var w) &&
+               string.Equals(w.EditorID, CoreFo4BatonEdid, StringComparison.Ordinal);
+    }
+
     public static bool ResolveUseFo410mm(Options o, string targetDir, VaultPistolConfig? vp = null)
     {
         var effectiveVp = vp ?? new VaultPistolConfig(CoreValuesPlugin, ExternalCore10mmPistolId, CoreValuesPlugin, ExternalCoreAmmo10mmId, new[] { VaultPistolRefId, VaultAmmoRefId });
@@ -1942,6 +1962,8 @@ static class NewGame
         var routeLootRefIds = LoadRouteLootRefIds(o.RouteLootJson, corePath, places.ExitPos);
         var modKey = ModKey.FromFileName(o.Plugin);
         var vpBind = ResolveVaultPistolBinding(sf, modKey, gs, o, outDir, routeLootPistolId);
+        if (o.CoreValuesEsmPath is not null && !CoreValuesHasBaton(o.CoreValuesEsmPath))
+            throw new Refusal($"{o.CoreValuesEsmPath} lacks WEAP 0x{ExternalCoreBatonId:X6} ({CoreFo4BatonEdid})");
         uint vaultPistolId = vpBind.VaultPistolIdProp;
         var vaultPistolKey = vpBind.VaultPistolBaseKey;
         var mod = new SF.StarfieldMod(modKey, SF.StarfieldRelease.Starfield);
@@ -2125,6 +2147,25 @@ static class NewGame
             ammoRef.MajorRecordFlagsRaw |= 0x400;
             cellOver.Persistent.Add(ammoRef);
         }
+        var batonBaseKey = new FormKey(CoreValuesEsm, ExternalCoreBatonId);
+        var batonRef01 = new SF.PlacedObject(new FormKey(modKey, VaultBatonRef01Id), SF.StarfieldRelease.Starfield)
+        {
+            EditorID = VaultBatonRef01Edid,
+            Base = new FormLinkNullable<SF.IPlaceableObjectGetter>(batonBaseKey),
+            Position = VaultBaton01Pos,
+            Rotation = VaultBaton01Rot,
+        };
+        batonRef01.MajorRecordFlagsRaw |= 0x400;
+        cellOver.Persistent.Add(batonRef01);
+        var batonRef02 = new SF.PlacedObject(new FormKey(modKey, VaultBatonRef02Id), SF.StarfieldRelease.Starfield)
+        {
+            EditorID = VaultBatonRef02Edid,
+            Base = new FormLinkNullable<SF.IPlaceableObjectGetter>(batonBaseKey),
+            Position = VaultBaton02Pos,
+            Rotation = VaultBaton02Rot,
+        };
+        batonRef02.MajorRecordFlagsRaw |= 0x400;
+        cellOver.Persistent.Add(batonRef02);
         var cBlock = new SF.CellBlock { BlockNumber = places.CellBlockNum, GroupType = SF.GroupTypeEnum.InteriorCellBlock };
         var cSub = new SF.CellSubBlock { BlockNumber = places.CellSubBlockNum, GroupType = SF.GroupTypeEnum.InteriorCellSubBlock };
         cSub.Cells.Add(cellOver);
@@ -2170,6 +2211,9 @@ static class NewGame
         };
         arrivalDiscoveryRef.MajorRecordFlagsRaw |= 0x400 | 0x800; // Persistent | InitiallyDisabled
         startRoomCell.Persistent.Add(arrivalDiscoveryRef);
+
+        var exitFloorFallbackRef = ExitFloorBuilder.CreateFloorBoxRef(modKey, ExitFloorFallbackBoxRefId, ExitFloorFallbackBoxRefEdid, SfEsm);
+        startRoomCell.Persistent.Add(exitFloorFallbackRef);
 
         if (places.CellBlockNum == 0 && places.CellSubBlockNum == 0)
         {
@@ -2326,7 +2370,7 @@ static class NewGame
             gmstOver.Data = 0;
             mod.GameSettings.Add(gmstOver);
         }
-        uint minNextId = Math.Max(PipboyWristBuilder.RetiredWristScreenArmaId + 2, ArrivalMergedMarkerRefId + 1);
+        uint minNextId = Math.Max(PipboyWristBuilder.RetiredWristScreenArmaId + 2, ExitFloorFallbackBoxRefId + 1);
         if (vpBind.HasVaultPistolAndAmmo)
             minNextId = Math.Max(minNextId, Math.Max(vpBind.PistolRefId, vpBind.AmmoRefId) + 1);
         mod.ModHeader.Stats.NextFormID = minNextId;
@@ -2417,6 +2461,8 @@ static class NewGame
         using var plug = SF.StarfieldMod.CreateFromBinaryOverlay(pluginPath, SF.StarfieldRelease.Starfield, Full(SfEsm, PortEsm, CoreValuesEsm));
         var key = plug.ModKey;
         var vpBind = ResolveVaultPistolBinding(sf, key, gs, o, Path.GetDirectoryName(Path.GetFullPath(pluginPath)) ?? ".", routeLootPistolId);
+        if (o.CoreValuesEsmPath is not null && !CoreValuesHasBaton(o.CoreValuesEsmPath))
+            throw new Refusal($"{o.CoreValuesEsmPath} lacks WEAP 0x{ExternalCoreBatonId:X6} ({CoreFo4BatonEdid})");
         uint vaultPistolId = vpBind.VaultPistolIdProp;
         var vaultPistolKey = vpBind.VaultPistolBaseKey;
         var masters = plug.ModHeader.MasterReferences.Select(x => x.Master.FileName.String).ToList();
@@ -2452,7 +2498,7 @@ static class NewGame
         var wantPbPos = PipboyWorldCenter(rawPbPos, rawPbRot.Z);
         var conCoords = Floats(pts.GetProperty("console").GetProperty("pos"));
         var wantConPos = ConsoleWorldPos(new P3Float(conCoords[0], conCoords[1], conCoords[2]), places.ConsoleRot);
-        int wantVaultPersistCount = vpBind.HasVaultPistolAndAmmo ? 4 : 2;
+        int wantVaultPersistCount = (vpBind.HasVaultPistolAndAmmo ? 4 : 2) + 2;
         Need(allPlugCells.Count == 2 &&
              cellOver is not null && cellOver.FormKey == new FormKey(PortEsm, places.PortCellId) && cellOver.EditorID == VaultCell &&
              cellOver.Temporary.Count == 0 && cellOver.Persistent.Count == wantVaultPersistCount &&
@@ -2496,15 +2542,45 @@ static class NewGame
                  MathF.Abs(ammoRef.Position.Z - 0.696f) <= 1e-3f,
                  $"CELL override lacks persistent {VaultAmmoRefEdid} (0x{vpBind.AmmoRefId:X}) -> {vpBind.PlacedAmmoBaseKey} count {VaultAmmoCount}");
         }
+        var wantBatonBaseKey = new FormKey(CoreValuesEsm, ExternalCoreBatonId);
+        var batonRef01Check = cellOver?.Persistent.OfType<SF.IPlacedObjectGetter>().FirstOrDefault(r => r.FormKey == new FormKey(key, VaultBatonRef01Id));
+        var batonRef02Check = cellOver?.Persistent.OfType<SF.IPlacedObjectGetter>().FirstOrDefault(r => r.FormKey == new FormKey(key, VaultBatonRef02Id));
+        Need(batonRef01Check is { EditorID: VaultBatonRef01Edid } && IsPersistent(batonRef01Check) &&
+             batonRef01Check.Base.FormKey == wantBatonBaseKey &&
+             MathF.Abs(batonRef01Check.Position.X - VaultBaton01Pos.X) <= 1e-3f &&
+             MathF.Abs(batonRef01Check.Position.Y - VaultBaton01Pos.Y) <= 1e-3f &&
+             MathF.Abs(batonRef01Check.Position.Z - VaultBaton01Pos.Z) <= 1e-3f,
+             $"CELL override lacks persistent {VaultBatonRef01Edid} (0x{VaultBatonRef01Id:X}) -> {wantBatonBaseKey}");
+        Need(batonRef02Check is { EditorID: VaultBatonRef02Edid } && IsPersistent(batonRef02Check) &&
+             batonRef02Check.Base.FormKey == wantBatonBaseKey &&
+             MathF.Abs(batonRef02Check.Position.X - VaultBaton02Pos.X) <= 1e-3f &&
+             MathF.Abs(batonRef02Check.Position.Y - VaultBaton02Pos.Y) <= 1e-3f &&
+             MathF.Abs(batonRef02Check.Position.Z - VaultBaton02Pos.Z) <= 1e-3f,
+             $"CELL override lacks persistent {VaultBatonRef02Edid} (0x{VaultBatonRef02Id:X}) -> {wantBatonBaseKey}");
         var arrivalDiscoveryMarkerRef = startRoomCell?.Persistent.OfType<SF.IPlacedObjectGetter>().FirstOrDefault(r => r.FormKey == new FormKey(key, ArrivalDiscoveryMarkerRefId));
+        var exitFloorFallbackBoxRef = startRoomCell?.Persistent.OfType<SF.IPlacedObjectGetter>().FirstOrDefault(r => r.FormKey == new FormKey(key, ExitFloorFallbackBoxRefId));
+        var rawPlugBytes = File.ReadAllBytes(pluginPath);
+        bool hasFallbackRawXprm = ExitFloorBuilder.TryReadRawXprm(rawPlugBytes, ExitFloorFallbackBoxRefId, out var fallbackRawXprm, out bool hasRawWrldGroup);
+        Need(!hasRawWrldGroup, "raw FO4SFNewGame.esm binary contains a WRLD top group (T1 crash guard)");
         Need(startRoomCell is { EditorID: StartRoomCellEdid } && (startRoomCell.Flags & SF.Cell.Flag.IsInteriorCell) != 0 &&
-             startRoomCell.Temporary.Count == 0 && startRoomCell.Persistent.Count == 2 &&
+             startRoomCell.Temporary.Count == 0 && startRoomCell.Persistent.Count == 3 &&
              startRoomMarkerRef is { EditorID: StartRoomMarkerRefEdid } && IsPersistent(startRoomMarkerRef) &&
              startRoomMarkerRef.Base.FormKey == new FormKey(SfEsm, CocMarkerId) &&
              arrivalDiscoveryMarkerRef is { EditorID: ArrivalDiscoveryMarkerRefEdid } && IsPersistent(arrivalDiscoveryMarkerRef) &&
              arrivalDiscoveryMarkerRef.Base.FormKey == new FormKey(SfEsm, SfMapMarkerStaticId) &&
-             arrivalDiscoveryMarkerRef.MapMarker?.Name?.String == "Vault 111",
-             $"CELL 0x{StartRoomCellId:X} is not interior {StartRoomCellEdid} carrying persistent {StartRoomMarkerRefEdid} (0x{StartRoomMarkerRefId:X}) and {ArrivalDiscoveryMarkerRefEdid} (0x{ArrivalDiscoveryMarkerRefId:X})");
+             arrivalDiscoveryMarkerRef.MapMarker?.Name?.String == "Vault 111" &&
+             exitFloorFallbackBoxRef is { EditorID: ExitFloorFallbackBoxRefEdid } && IsPersistent(exitFloorFallbackBoxRef) &&
+             (exitFloorFallbackBoxRef.MajorRecordFlagsRaw & 0x800) != 0 &&
+             exitFloorFallbackBoxRef.Base.FormKey == new FormKey(SfEsm, ExitFloorBuilder.SfCollisionMarkerStaticId) &&
+             exitFloorFallbackBoxRef.Primitive is { Type: SF.PlacedPrimitive.TypeEnum.Box } fbPrim &&
+             MathF.Abs(fbPrim.Bounds.X - ExitFloorBuilder.BoxMutagenBoundsX) <= 2e-3f &&
+             MathF.Abs(fbPrim.Bounds.Y - ExitFloorBuilder.BoxMutagenBoundsY) <= 2e-3f &&
+             MathF.Abs(fbPrim.Bounds.Z - ExitFloorBuilder.BoxMutagenBoundsZ) <= 2e-3f &&
+             hasFallbackRawXprm && fallbackRawXprm.PrimType == 1 &&
+             MathF.Abs(fallbackRawXprm.Hx - ExitFloorBuilder.BoxHalfExtentX) <= 1e-3f &&
+             MathF.Abs(fallbackRawXprm.Hy - ExitFloorBuilder.BoxHalfExtentY) <= 1e-3f &&
+             MathF.Abs(fallbackRawXprm.Hz - ExitFloorBuilder.BoxHalfExtentZ) <= 1e-3f,
+             $"CELL 0x{StartRoomCellId:X} is not interior {StartRoomCellEdid} carrying persistent {StartRoomMarkerRefEdid} (0x{StartRoomMarkerRefId:X}), {ArrivalDiscoveryMarkerRefEdid} (0x{ArrivalDiscoveryMarkerRefId:X}), and {ExitFloorFallbackBoxRefEdid} (0x{ExitFloorFallbackBoxRefId:X})");
         Need(plug.Worldspaces.Count == 0, $"plug.Worldspaces.Count={plug.Worldspaces.Count}, expected 0 (0x{ArrivalMergedMarkerRefId:X} retired in J1)");
         Need(!IsInsideMergedFootprint(places.ExitPos.X, places.ExitPos.Y), $"ExitAnchor (0x{places.ExitAnchor:X}) at {Show(places.ExitPos)} lies inside the merged footprint");
         Console.WriteLine($"  gear door console ACTI {GearDoorConsoleActiEdid} {gearConsoleActi?.FormKey} -> REFR {GearDoorConsoleRefEdid} {gearConsoleRef?.FormKey} persistent at {Show(wantConPos)} (port ref FO4Port.esm:{places.Console:X6})");
@@ -3466,7 +3542,12 @@ static class NewGame
             ("ConsoleRefId changed", m => ((SF.ScriptIntProperty)m.Quests.First().VirtualMachineAdapter!.Scripts[0].Properties.First(p => p.Name == "ConsoleRefId")).Data = 0x999),
             ("retired FormID 0x826 reused", m => m.Globals.Add(new SF.Global(new FormKey(m.ModKey, ArrivalMergedMarkerRefId), rel) { EditorID = "FO4SF_Retired826" })),
             ("arrival discovery marker removed", m => { var c = m.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(sb => sb.Cells).First(x => x.FormKey.ID == StartRoomCellId); c.Persistent.Remove(c.Persistent.First(x => x.FormKey.ID == ArrivalDiscoveryMarkerRefId)); }),
-            ("WRLD override re-added", m => m.Worldspaces.Add(new SF.Worldspace(new FormKey(m.ModKey, 0x828), rel) { EditorID = World })),
+            ("Vault111 baton 01 removed", m => { var c = m.Cells.Records[0].SubBlocks[0].Cells[0]; c.Persistent.Remove(c.Persistent.First(x => x.FormKey.ID == VaultBatonRef01Id)); }),
+            ("Vault111 baton 02 made temporary", m => { var c = m.Cells.Records[0].SubBlocks[0].Cells[0]; ((SF.PlacedObject)c.Persistent.First(x => x.FormKey.ID == VaultBatonRef02Id)).MajorRecordFlagsRaw &= ~0x400; }),
+            ("Vault111 baton 01 base changed", m => { var c = m.Cells.Records[0].SubBlocks[0].Cells[0]; ((SF.PlacedObject)c.Persistent.First(x => x.FormKey.ID == VaultBatonRef01Id)).Base.SetTo(new FormKey(SfEsm, SfFallbackJumpsuitId)); }),
+            ("fallback exit floor box removed", m => { var c = m.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(sb => sb.Cells).First(x => x.FormKey.ID == StartRoomCellId); c.Persistent.Remove(c.Persistent.First(x => x.FormKey.ID == ExitFloorFallbackBoxRefId)); }),
+            ("fallback exit floor box XPRM halved", m => { var c = m.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(sb => sb.Cells).First(x => x.FormKey.ID == StartRoomCellId); ((SF.PlacedObject)c.Persistent.First(x => x.FormKey.ID == ExitFloorFallbackBoxRefId)).Primitive!.Bounds = new P3Float(ExitFloorBuilder.BoxHalfExtentX, ExitFloorBuilder.BoxHalfExtentY, ExitFloorBuilder.BoxHalfExtentZ); }),
+            ("WRLD override re-added", m => m.Worldspaces.Add(new SF.Worldspace(new FormKey(m.ModKey, 0x82F), rel) { EditorID = World })),
         };
         foreach (var (name, edit) in mutations)
         {
@@ -3813,8 +3894,9 @@ static class NewGame
             if (!podOk) { Console.WriteLine("FAIL  PodOrigin/PodSeat/pod_anim VMAD check"); return 1; }
             Console.WriteLine("verified: PodOrigin/PodSeat/pod_anim VMAD properties match game_start_config.json");
         }
-        // the records reader (Records.cs): its own synthetic plugins, under this scratch dir
+        // the records reader (Records.cs) and ExitFloorBuilder (ExitFloorBuilder.cs): their own synthetic plugins, under this scratch dir
         if (NewGameRecords.SelfTest(Path.Combine(dir, "records")) != 0) return 1;
+        if (ExitFloorBuilder.SelfTest(Path.Combine(dir, "exit_floor")) != 0) return 1;
         Console.WriteLine("selftest pass");
         return 0;
     }

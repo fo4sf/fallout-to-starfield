@@ -563,6 +563,15 @@ float liftPairStartY = 0.0
 float liftPairStartZ = 0.0
 int liftPairTransferRetries = 0
 float liftPairTransferRetryAt = 0.0
+bool podPreDefrostAutosaved = false                          ; Fix 4 (D-V111-12): pre-defrost in-pod autosave written once
+bool firstExitSurfaceRiseDone = false                        ; Fix 1 (D-LIFT-19, D-LIFT-20): first-exit StateB_Play rise ran once
+bool laterSurfaceAscent = false                              ; Fix 1 (D-LIFT-19): true on later rides up (StateA_Idle behind black)
+bool hilltopFloorBoxPlaced = false                           ; Fix 1: persistent floor box moved onto hilltop pad in live world
+bool batonFilterRegistered = false                           ; Fix 3 (D-COMBAT-08): inventory filter registered for FO4_Baton
+bool playerHasEquippedBaton = false                          ; Fix 3 (V-18): first baton pickup auto-equip + FavoriteSlot=2 + DrawWeapon
+bool vatsUnlockedByBaton = false                             ; Fix 3 (V-18): VATS unlock flag on baton pickup
+ObjectReference surfaceCallButtonRef = None                  ; Fix 5 (V-49, D-LIFT-04): hilltop control-pod call button ref
+bool surfaceCallButtonReg = false                            ; Fix 5: OnActivate registered on hilltop control-pod call button
 
 Event OnQuestStarted()
     Begin("OnQuestStarted")
@@ -885,10 +894,32 @@ Function HoldInPod(Actor player)
     Trace("pod_hold on seat=" + PodSeatPosX() + " " + PodSeatPosY() + " " + (PodZ + PodLift) + " heading=" + PodSeatHeadingDeg + " saving=locked")
 EndFunction
 
+Function RequestPreDefrostInPodAutosave(Actor player)
+{D-V111-12: request an in-pod recovery autosave at defrost start while standing in the pod, never while mapSetupRunning.}
+    if IsFix1OnlyPortTest() || podPreDefrostAutosaved || mapSetupRunning
+        return
+    endif
+    if GameModeGlobal != None && (GameModeGlobal.GetValue() as int) == 2
+        return
+    endif
+    if player == None || player.IsDead() || !player.Is3DLoaded() || !StandsInVault(player)
+        return
+    endif
+    EnsureLoadHookRegistered(player)
+    podPreDefrostAutosaved = true
+    Game.SetInChargen(false, false, false)
+    Game.RequestAutoSave()
+    Trace("pod_start_save_written=true stage=" + GetStage() + " mapSetupRunning=" + mapSetupRunning)
+    if !podExitDone && podHoldLayer != None
+        Game.SetInChargen(true, true, false)
+    endif
+EndFunction
+
 Function ReleasePodHold()
     if podHoldLayer != None
         podHoldLayer.Delete()
         podHoldLayer = None
+        Game.SetInChargen(false, false, false)
     endif
     Trace("pod_hold off")
 EndFunction
@@ -1016,6 +1047,7 @@ Function StartPodOpen(Actor player)
     if podHoldLayer == None
         HoldInPod(player)
     endif
+    RequestPreDefrostInPodAutosave(player)
     RegisterForAnimationEvent(podAnimRef, "Done")
     bool accepted = podAnimRef.PlayAnimation(PodOpenEvent)
     Trace("pod_open play=" + PodOpenEvent + " accepted=" + accepted)
@@ -1246,8 +1278,12 @@ Event OnStageSet(int auiStageID, int auiItemID)
     ApplyStage(auiStageID, cause)
 EndEvent
 
-; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log.
+; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw.
 Event OnTimer(int aiTimerID)
+    if aiTimerID == 10
+        DrawEquippedBatonAfterPickup(Game.GetPlayer())
+        return
+    endif
     if aiTimerID == 8
         HandlePodAnimTimer(Game.GetPlayer())
         return
@@ -2195,6 +2231,9 @@ Function FinishSurface(Actor player)
     if SinglePassLandingFade && !surfaceFadeInDone
         FO4SF_Placement.HoldPlainBlackFrame()
     endif
+    if !exitUsedFallback
+        EnsureHilltopFloorBoxAtPad(player, "pre_setposition")
+    endif
     if !h00SkipSetPos
         if within5m
             player.SetAngle(0.0, 0.0, ArrivalHeading)
@@ -2243,6 +2282,19 @@ Function FinishSurface(Actor player)
         leftArrivalPad = false
         returnLiftArmed = false
         SetPairCogLogged(ActiveLiftPairId, false)
+        bool wasAtSurfaceStage = GetStage() >= 40
+        if wasAtSurfaceStage
+            firstExitSurfaceRiseDone = true
+            laterSurfaceAscent = true
+        else
+            laterSurfaceAscent = firstExitSurfaceRiseDone
+        endif
+        if !exitUsedFallback
+            EnsureHilltopFloorBoxAtPad(player, "arrival_confirmed")
+        else
+            DisableHilltopFloorBox("exit_fallback_arrival")
+        endif
+        EnsureSurfaceCallButton(player)
         float ascendRise = PairSurfaceAscendRise(ActiveLiftPairId)
         if !exitUsedFallback && ascendRise > 0.0
             surfaceCogRisePending = true
@@ -2250,7 +2302,6 @@ Function FinishSurface(Actor player)
             surfaceCogRisePending = false
         endif
         liftPairUpArriveEventPending = wasPaired && surfaceCogRisePending
-        bool wasAtSurfaceStage = GetStage() >= 40
         if !wasAtSurfaceStage
             AdvanceTo(40)
         else
@@ -2338,7 +2389,7 @@ Function CheckLanding(Actor player)
         if !surfaceCogDone && SurfaceCogRiseDroppedPlayer(player, riseElapsed)
             return
         endif
-        if !surfaceCogDone && riseElapsed < PairSurfaceAscendSeconds(ActiveLiftPairId) + 2.0
+        if !surfaceCogDone && riseElapsed < PairSurfaceAscendSeconds(ActiveLiftPairId) + 0.3333
             return
         endif
         FinishSurfaceCogRise(player)
@@ -2523,12 +2574,14 @@ Function FailExit(string reason)
     returnVaultAsked = false
     Actor player = Game.GetPlayer()
     if player != None && GetStage() < 40
+        DisableHilltopFloorBox("fail_exit_vault")
         ArriveOnInteriorLift(player, "fail_exit_" + reason)
     else
         Game.FadeOutGame(False, True, 0.0, 0.5, False)
         if player != None && !player.IsInInterior()
             player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ)
         endif
+        DisableHilltopFloorBox("fail_exit_surface")
         ResetVaultExitLift("fail_exit_" + reason)
         ResetSurfaceLiftCog()
     endif
@@ -2904,7 +2957,7 @@ Event Actor.OnDying(Actor akSender, ObjectReference akKiller)
     ; in-place pod reset (health restore + move to the pod + timer 7) went with candidate 2i; this event only covers the
     ; reload with the plain-black cover and says whether the pod autosave had been requested.
     SetDeathReloadPlainBlackCover(true)
-    if vaultPodAutosaved
+    if vaultPodAutosaved || podPreDefrostAutosaved
         Trace("vault_death_recovery=autosave stage=" + st)
         return
     endif
@@ -2934,6 +2987,7 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
         Trace("return lift reload recovered")
     endif
     EnsurePipboyWristEquipped(akSender, "load")
+    RecoverVaultInteractivesOnLoad(akSender, st)
     RecoverPairedLiftOnLoad(akSender)
     if podExitDone && PodAnimReady() && !podFellBack
         ObjectReference podReloadRef = Game.GetFormFromFile(PodAnimRefId, PodAnimPlugin) as ObjectReference
@@ -2942,7 +2996,7 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
         endif
         Trace("pod_state on_load=open")
     elseif podExitStarted && !podExitDone && PodAnimReady() && !podFellBack
-        StartTimer(0.1, 8)
+        RecoverInPodDefrostOnLoad(akSender)
     endif
     if st != 1
         StartTimer(1.0, 1)
@@ -3672,8 +3726,9 @@ Function BeginSurfaceCogWait3D(Actor player, string path)
     if exitUsedFallback
         surfaceCogRisePending = false
         surfaceCogWaiting3D = false
+        DisableHilltopFloorBox("exit_fallback")
         Trace("surface_cog rise skipped reason=fallback")
-        if !SurfaceCogRiseShown() && GetPairCogState(ActiveLiftPairId) != "A"
+        if !ShouldPlayFirstExitSurfaceRise() && GetPairCogState(ActiveLiftPairId) != "A"
             Trace("lift_pair surface_cog top not_sent by=arrival state=" + GetPairCogState(ActiveLiftPairId) + " reason=exit_fallback")
         endif
         CompleteLandingFadeIn(player, path)
@@ -3682,6 +3737,7 @@ Function BeginSurfaceCogWait3D(Actor player, string path)
     if PairSurfaceAscendRise(ActiveLiftPairId) <= 0.0
         surfaceCogRisePending = false
         surfaceCogWaiting3D = false
+        DisableHilltopFloorBox("no_rise")
         Trace("surface_cog rise skipped reason=no_rise")
         CompleteLandingFadeIn(player, path)
         return
@@ -3715,6 +3771,9 @@ Function PollSurfaceCogWait3D(Actor player)
         bool loaded = cog != None && cog.Is3DLoaded()
         float waited = Utility.GetCurrentRealTime() - surfaceCogWaitStartedAt
         if !loaded && waited < 3.0
+            if SinglePassLandingFade && !surfaceFadeInDone
+                FO4SF_Placement.HoldPlainBlackFrame()
+            endif
             surfaceCogPollBusy = false
             return
         endif
@@ -3723,15 +3782,19 @@ Function PollSurfaceCogWait3D(Actor player)
             surfaceCogWaiting3D = false
             surfaceCogRisePending = false
             Trace("surface_cog rise skipped reason=not_loaded")
-            if !SurfaceCogRiseShown() && GetPairCogState(pairId) != "A"
+            if !ShouldPlayFirstExitSurfaceRise() && GetPairCogState(pairId) != "A"
                 Trace("lift_pair surface_cog top not_sent by=arrival state=" + GetPairCogState(pairId) + " reason=not_loaded")
             endif
             PutPlayerOnArrivalPad(player, "not_loaded")          ; fix 2: a skipped rise leaves the player standing on the pad
+            DisableHilltopFloorBox("cog_not_loaded")
             surfaceCogPollBusy = false
             CompleteLandingFadeIn(player, surfaceCogWaitPath)
             return
         endif
-        if SurfaceCogRiseShown() || GetPairCogState(pairId) == "A"
+        if ShouldPlayFirstExitSurfaceRise() || GetPairCogState(pairId) == "A"
+            if !ShouldPlayFirstExitSurfaceRise()
+                DisableHilltopFloorBox("later_ascent_state_a")
+            endif
             surfaceCogWaiting3D = false
             surfaceCogPollBusy = false
             CompleteLandingFadeIn(player, surfaceCogWaitPath)
@@ -3739,10 +3802,14 @@ Function PollSurfaceCogWait3D(Actor player)
         endif
         if player != None && player.IsDead()
             Trace("lift_pair surface_cog top not_sent by=arrival state=" + GetPairCogState(pairId) + " reason=dead")
+            DisableHilltopFloorBox("dead_arrival")
             surfaceCogWaiting3D = false
             surfaceCogPollBusy = false
             CompleteLandingFadeIn(player, surfaceCogWaitPath)
             return
+        endif
+        if SinglePassLandingFade && !surfaceFadeInDone
+            FO4SF_Placement.HoldPlainBlackFrame()
         endif
         surfaceCogTopTries = 1
         float now1 = Utility.GetCurrentRealTime()
@@ -3760,6 +3827,7 @@ Function PollSurfaceCogWait3D(Actor player)
     endif
     if player != None && player.IsDead()
         Trace("lift_pair surface_cog top not_sent by=arrival state=" + GetPairCogState(pairId) + " reason=dead")
+        DisableHilltopFloorBox("dead_arrival_hold")
         surfaceCogWaiting3D = false
         surfaceCogTopTries = 0
         surfaceCogTopFirstAt = 0.0
@@ -3774,6 +3842,9 @@ Function PollSurfaceCogWait3D(Actor player)
     if surfaceCogTopAccepted
         float heldFor = now - surfaceCogTopAcceptedAt
         if heldFor < 0.5
+            if SinglePassLandingFade && !surfaceFadeInDone
+                FO4SF_Placement.HoldPlainBlackFrame()
+            endif
             surfaceCogPollBusy = false
             return
         endif
@@ -3792,6 +3863,7 @@ Function PollSurfaceCogWait3D(Actor player)
         ; Declared fixed wait (FL-05): FO4 waits 0.5 s before fade-in (Vault111AlwaysEnableControlsScript.psc:13),
         ; cog top in place within 0.6 s (fact 4), script can read no cog state. Reading only, not a verdict (fact 11).
         Trace("lift_pair surface_cog top hold t=" + heldFor + " pos=" + px + " " + py + " " + pz + " pad_dist=" + padDist)
+        DisableHilltopFloorBox("later_ascent_top")
         surfaceCogWaiting3D = false
         surfaceCogTopTries = 0
         surfaceCogTopFirstAt = 0.0
@@ -3804,6 +3876,9 @@ Function PollSurfaceCogWait3D(Actor player)
     endif
     ; Declared fixed retry spacing (FL-05): >= 0.5 s between tries, up to 3 calls total.
     if now - surfaceCogTopLastAt < 0.5
+        if SinglePassLandingFade && !surfaceFadeInDone
+            FO4SF_Placement.HoldPlainBlackFrame()
+        endif
         surfaceCogPollBusy = false
         return
     endif
@@ -3820,6 +3895,7 @@ Function PollSurfaceCogWait3D(Actor player)
     if surfaceCogTopTries >= 3
         float topWaited = surfaceCogTopLastAt - surfaceCogTopFirstAt
         Trace("lift_pair surface_cog top timeout tries=3 waited=" + topWaited + " state=" + GetPairCogState(pairId))
+        DisableHilltopFloorBox("later_ascent_timeout")
         surfaceCogWaiting3D = false
         surfaceCogTopTries = 0
         surfaceCogTopFirstAt = 0.0
@@ -4281,6 +4357,7 @@ Function EnsureVaultInteractivesRegistered()
         Trace("pistol filter added base=" + VaultPistolBase + " id=" + VaultPistolId)
         RegisterForRemoteEvent(player as ObjectReference, "OnItemAdded")
     endif
+    RegisterVaultBatonFilter(player)
     if !pipboyEquipWatchRegistered && player != None && PipboyWristArmor != None
         pipboyEquipWatchRegistered = true
         AddInventoryEventFilter(PipboyWristArmor)
@@ -4298,7 +4375,11 @@ Function EnsureVaultInteractivesRegistered()
         if cogDoorWatchedRef != None
             cogDoorRegistered = true
             if TestModeGlobal == None || TestModeGlobal.GetValue() == 0.0
-                cogDoorWatchedRef.BlockActivation(True, False)
+                if IsFix1OnlyPortTest()
+                    cogDoorWatchedRef.BlockActivation(True, False)
+                else
+                    cogDoorWatchedRef.BlockActivation(True, True)
+                endif
             endif
             RegisterForRemoteEvent(cogDoorWatchedRef, "OnActivate")
         endif
@@ -4341,7 +4422,7 @@ Event ObjectReference.OnItemRemoved(ObjectReference akSender, Form akBaseItem, i
 EndEvent
 
 Event ObjectReference.OnItemAdded(ObjectReference akSender, Form akBaseItem, int aiItemCount, ObjectReference akItemReference, ObjectReference akSourceContainer, int aiTransferReason)
-    if GetStage() >= 40 || akBaseItem == None || VaultPistolBase == None
+    if GetStage() >= 40 || akBaseItem == None
         return
     endif
     if akBaseItem == VaultPistolBase
@@ -4371,6 +4452,8 @@ Event ObjectReference.OnItemAdded(ObjectReference akSender, Form akBaseItem, int
             endif
             Trace("pistol ammo picked item=" + akBaseItem + " count=" + grantedCount + " base=" + VaultAmmoBase)
         endif
+    else
+        HandleMQ102BatonTake(akBaseItem, aiItemCount)
     endif
 EndEvent
 
@@ -4384,6 +4467,10 @@ Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akAct
         return
     endif
     if akActionRef != player
+        return
+    endif
+    if surfaceCallButtonRef != None && akSender == surfaceCallButtonRef
+        HandleSurfaceCallButtonActivate(player)
         return
     endif
     ObjectReference activeCog = GetPairSurfaceCog(ActiveLiftPairId)
@@ -4477,7 +4564,11 @@ Function ActivateGearDoorConsole()
         if after != 1 && after != 2
             Trace("cog door open failed state=" + after)
             if TestModeGlobal == None || TestModeGlobal.GetValue() == 0.0
-                cogDoor.BlockActivation(True, False)
+                if IsFix1OnlyPortTest()
+                    cogDoor.BlockActivation(True, False)
+                else
+                    cogDoor.BlockActivation(True, True)
+                endif
             endif
             consoleOpening = false
             return
@@ -4493,7 +4584,6 @@ Function ActivateGearDoorConsole()
     consoleOpening = false
     if GetStage() < 30
         AdvanceTo(30, "vault_console")
-        Debug.Notification("Vault door open - follow the catwalk to the elevator platform.")
         Trace("catwalk hint shown")
     endif
 EndFunction
@@ -4923,27 +5013,27 @@ Function ResetSurfaceLiftCog(bool onlyIfLowered = true)
 EndFunction
 
 bool Function SurfaceCogRiseShown()
-{Candidate 2i Repair 2 (owner decision, 1 Dec 2026): the one switch for the visible cog rise (D-LIFT-06, D-LIFT-17).
- false in this build: a declared stand-in, because the rise dropped the rider in 2 of 4 rides (s4-run40/41) and the
- cause is not found. A script constant, not a property or a variable: it needs no plugin rebuild, keeps the 199
- properties, and is never written into a save. true restores the visible rise path in PlaySurfaceCogRise (with
- Repair 2's dead-player guards and Repair 3's refused-ride-down, failure-path and settle changes; recompile the script).}
-    return false
+{D-LIFT-20, D-LIFT-06, D-LIFT-19: true in Phase 2 now that the persistent hilltop CollisionMarker floor box holds the
+ standing player at ArrivalZ while StateB_Play rises underneath on the first exit (retiring S-37 and S-03). Later rides
+ up use StateA_Idle behind black and disable the floor box before fading in.}
+    return true
+EndFunction
+
+bool Function ShouldPlayFirstExitSurfaceRise()
+{First exit only (D-LIFT-19, D-LIFT-20): true when SurfaceCogRiseShown is on, firstExitSurfaceRiseDone is false, not a later ascent, and cog is in state A.}
+    return SurfaceCogRiseShown() && !firstExitSurfaceRiseDone && !laterSurfaceAscent && GetPairCogState(ActiveLiftPairId) == "A"
 EndFunction
 
 Function SkipSurfaceCogRiseSwitchedOff(Actor player)
-{Candidate 2i Repair 3: the rise is switched off. When state B arrived loaded, PollSurfaceCogWait3D already
- sent StateA_Idle behind black and waited 0.5 s (with no extra SetPosition, so a player standing on the hatch
- ends on the cog's rim, fact 5). Fallout 4 keeps its rider standing on solid collision and moves the rider by no
- script (vaultExitCommonWealthSCRIPT.psc:12, 78-80). liftPairUpArriveEventPending is left set on purpose: when this
- runs inside FinishSurface, its own arrival line then does not repeat ours; the next ride sets the flag afresh.}
+{Kill-switch path when SurfaceCogRiseShown is false: ensures floor box is disabled and places an off-pad player on the pad.}
     string pairId = ActiveLiftPairId
     surfaceCogRising = false
     surfaceCogCarryArmed = false
+    DisableHilltopFloorBox("stand_in_off")
     Trace("surface_cog rise skipped reason=stand_in_off")
     EnsureSurfaceLiftCog(player)
     if player == None || player.IsDead()
-        return                                               ; Repair 2: a dead player is never moved, no arrival is declared
+        return
     endif
     PutPlayerOnArrivalPad(player, "stand_in_off")
     arrivedAt = Utility.GetCurrentRealTime()
@@ -4956,9 +5046,36 @@ Function SkipSurfaceCogRiseSwitchedOff(Actor player)
     endif
 EndFunction
 
+Function SkipSurfaceCogRiseLaterAscent(Actor player)
+{D-LIFT-19 / V-52: later rides up already raised the cog behind black with StateA_Idle and disabled the floor box after 0.5 s hold.}
+    string pairId = ActiveLiftPairId
+    firstExitSurfaceRiseDone = true
+    surfaceCogRising = false
+    surfaceCogCarryArmed = false
+    DisableHilltopFloorBox("later_ascent")
+    Trace("surface_cog rise skipped reason=later_ascent")
+    EnsureSurfaceLiftCog(player)
+    if player == None || player.IsDead()
+        return
+    endif
+    PutPlayerOnArrivalPad(player, "later_ascent")
+    arrivedAt = Utility.GetCurrentRealTime()
+    surfaceCogSettle5Logged = false
+    surfaceCogSettle15Logged = false
+    surfaceCogSettle30Logged = false
+    if liftPairUpArriveEventPending
+        Trace("lift_pair ride arrived dir=up z=" + player.GetPositionZ() + " cell=" + player.GetParentCell() + " world=" + player.GetWorldSpace())
+        EmitLiftPairArrived(pairId, "up", player.GetPositionZ())
+    endif
+EndFunction
+
 Function PlaySurfaceCogRise(Actor player)
     if !SurfaceCogRiseShown()
-        SkipSurfaceCogRiseSwitchedOff(player)                ; Repair 2: the visible rise is a stand-in, switched off
+        SkipSurfaceCogRiseSwitchedOff(player)
+        return
+    endif
+    if !ShouldPlayFirstExitSurfaceRise()
+        SkipSurfaceCogRiseLaterAscent(player)
         return
     endif
     string pairId = ActiveLiftPairId
@@ -4966,10 +5083,14 @@ Function PlaySurfaceCogRise(Actor player)
     ObjectReference cog = EnsureSurfaceLiftCog(player)
     if cog == None || !cog.Is3DLoaded()
         surfaceCogRising = false
+        firstExitSurfaceRiseDone = true
         Trace("surface_cog rise skipped reason=not_loaded")
-        PutPlayerOnArrivalPad(player, "not_loaded")          ; fix 2: a skipped rise leaves the player standing on the pad
+        PutPlayerOnArrivalPad(player, "not_loaded")
+        DisableHilltopFloorBox("rise_not_loaded")
         return
     endif
+    bool boxReady = EnsureHilltopFloorBoxAtPad(player, "first_rise_play")
+    PutPlayerOnArrivalPad(player, "first_rise_start")
     string st = GetPairCogState(pairId)
     float pz = 0.0
     if player != None
@@ -4988,57 +5109,31 @@ Function PlaySurfaceCogRise(Actor player)
     surfaceCogRising = true
     RegisterForAnimationEvent(cog, "Done")
     bool played = false
-    if st == "A"
-        if rawClip != ""
-            clipEv = rawClip
-            played = cog.PlayAnimation(clipEv)
-            Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
-        endif
-        if !played && rstEv != "" && rstEv != clipEv
-            clipEv = rstEv
-            played = cog.PlayAnimation(clipEv)
-            Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
-        endif
-    else
+    if rawClip != ""
+        clipEv = rawClip
+        played = cog.PlayAnimation(clipEv)
+        Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
+    endif
+    if !played && rstEv != "" && rstEv != clipEv
         clipEv = rstEv
         played = cog.PlayAnimation(clipEv)
-        Trace("lift_pair surface_cog play state=" + st + " event=" + clipEv + " ok=" + played)
-        if !played
-            cog.Reset()
-            Utility.Wait(0.1)
-            SetPairCogState(pairId, "A")
-            Trace("lift_pair surface_cog reset state=A why=refused")
-            if rawClip != ""
-                clipEv = rawClip
-                played = cog.PlayAnimation(clipEv)
-                Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
-            endif
-            if !played && rstEv != "" && rstEv != clipEv
-                clipEv = rstEv
-                played = cog.PlayAnimation(clipEv)
-                Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
-            endif
-        endif
+        Trace("lift_pair surface_cog play state=A event=" + clipEv + " ok=" + played)
     endif
     if played
-        Utility.Wait(0.1)
-        float ascendRise = PairSurfaceAscendRise(pairId)
-        if player != None && ascendRise > 0.0
-            player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ - ascendRise + 0.3)
-            player.SetAngle(0.0, 0.0, ArrivalHeading)
-            surfaceCogCarryArmed = true                       ; fix 2: from here every tick checks the cog carries
+        if player != None
+            surfaceCogCarryArmed = true
             surfaceCogCarryTopZ = player.GetPositionZ()
+            pz = surfaceCogCarryTopZ
         endif
+        Trace("surface_cog rise started mode=floor_box event=" + clipEv + " box_ready=" + boxReady + " player_z=" + pz)
         return
     endif
     UnregisterForAnimationEvent(cog, "Done")
-    cog.Reset()
     surfaceCogRising = false
+    firstExitSurfaceRiseDone = true
     SetPairCogState(pairId, "A")
-    if player != None
-        player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ)
-        player.SetAngle(0.0, 0.0, ArrivalHeading)
-    endif
+    PutPlayerOnArrivalPad(player, "rise_refused")
+    DisableHilltopFloorBox("rise_refused")
     arrivedAt = Utility.GetCurrentRealTime()
     surfaceCogSettle5Logged = false
     surfaceCogSettle15Logged = false
@@ -5062,12 +5157,15 @@ Function FinishSurfaceCogRise(Actor player)
     surfaceCogDone = false
     surfaceCogCarryLogged = false
     surfaceCogCarryArmed = false
+    firstExitSurfaceRiseDone = true
+    laterSurfaceAscent = false
     SetPairCogState(pairId, "A")
     arrivedAt = Utility.GetCurrentRealTime()
     surfaceCogSettle5Logged = false
     surfaceCogSettle15Logged = false
     surfaceCogSettle30Logged = false
-    PutPlayerOnArrivalPad(player, "rise_end")                ; fix 2: the arrival is declared with the player on the pad
+    PutPlayerOnArrivalPad(player, "rise_end")
+    DisableHilltopFloorBox("first_rise_end")
     float pz = ArrivalZ
     if player != None
         pz = player.GetPositionZ()
@@ -5229,6 +5327,7 @@ Function FailPairedLift(string reason)
     Actor player = Game.GetPlayer()
     if player != None
         if !wasDesc
+            DisableHilltopFloorBox("fail_paired_up")
             ArriveOnInteriorLift(player, "fail_" + reason)
         else
             Game.FadeOutGame(False, True, 0.0, 0.5, False)
@@ -5243,6 +5342,7 @@ Function FailPairedLift(string reason)
                 player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ)
                 player.SetAngle(0.0, 0.0, ArrivalHeading)
             endif
+            DisableHilltopFloorBox("fail_paired_down")
             ResetSurfaceLiftCog()
         endif
     else
@@ -5306,6 +5406,7 @@ bool Function StartPairedLiftRide(Actor player, bool descending)
             Trace("lift_pair refused reason=off_platform dir=up radius=" + PlatformRadius)
             return false
         endif
+        EnableHilltopFloorBoxIfPlaced("ascend_start")
     else
         lift = EnsureSurfaceLiftCog(player)
         playEv = PairSurfacePlayEvent(pairId)
@@ -5320,6 +5421,8 @@ bool Function StartPairedLiftRide(Actor player, bool descending)
             Trace("lift_pair refused reason=off_cog_pad dir=down radius=" + cogPadR)
             return false
         endif
+        firstExitSurfaceRiseDone = true
+        DisableHilltopFloorBox("before_ride_down")
     endif
     liftPairActiveRef = lift
     liftPairStartCell = player.GetParentCell()
@@ -5370,6 +5473,7 @@ bool Function StartPairedLiftRide(Actor player, bool descending)
             retryTopAt = Utility.GetCurrentRealTime()
             ; Declared fixed wait (FL-05): no gap under 0.84 s measured, cog top in place by 0.6 s (facts 4, 7).
             Utility.Wait(1.0)
+            DisableHilltopFloorBox("before_ride_down_retry")
             player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ)
         endif
         liftPairStartX = player.GetPositionX()
@@ -5523,7 +5627,7 @@ Function CheckPairedLiftRide(Actor player)
             if !surfaceCogDone && SurfaceCogRiseDroppedPlayer(player, scWait)
                 return
             endif
-            if surfaceCogDone || scWait >= PairSurfaceAscendSeconds(pairId) + 2.0
+            if surfaceCogDone || scWait >= PairSurfaceAscendSeconds(pairId) + 0.3333
                 FinishSurfaceCogRise(player)
             endif
         endif
@@ -5620,6 +5724,11 @@ Function RecoverPairedLiftOnLoad(Actor player)
             UnregisterForRemoteEvent(prevCog, "OnActivate")
         endif
     endif
+    if surfaceCallButtonRef != None && surfaceCallButtonReg
+        UnregisterForRemoteEvent(surfaceCallButtonRef, "OnActivate")
+    endif
+    surfaceCallButtonRef = None
+    surfaceCallButtonReg = false
     CancelTimer(5)
     UnregisterStartLoadingHook()
     liftPairActive = false
@@ -5657,6 +5766,10 @@ Function RecoverPairedLiftOnLoad(Actor player)
     SetPairSurfaceCog(pairId, None)
     SetPairCogActivationReg(pairId, false)
     SetPairCogLogged(pairId, false)
+    laterSurfaceAscent = false
+    if GetStage() >= 200
+        firstExitSurfaceRiseDone = true
+    endif
     Trace("lift_pair interior state=" + interiorLiftState + " why=load")
     Trace("lift_pair surface_cog state=" + GetPairCogState(pairId) + " why=load")
     if wasMidRide
@@ -5672,11 +5785,19 @@ Function RecoverPairedLiftOnLoad(Actor player)
         if player != None
             isInt = player.IsInInterior()
             if isInt
+                DisableHilltopFloorBox("load_recover_interior")
                 ArriveOnInteriorLift(player, "reload_" + dir)
             else
+                firstExitSurfaceRiseDone = true
                 Game.FadeOutGame(False, True, 0.0, 0.5, False)
                 player.SetPosition(ArrivalX + MergeOffsetX, ArrivalY + MergeOffsetY, ArrivalZ)
-                ResetSurfaceLiftCog(false)
+                ObjectReference midCog = EnsureSurfaceLiftCog(player)
+                if midCog != None && midCog.Is3DLoaded()
+                    SendSurfaceCogToTop(midCog, 1, "load_recover")
+                else
+                    ResetSurfaceLiftCog(false)
+                endif
+                DisableHilltopFloorBox("load_recover_exterior")
             endif
         else
             Game.FadeOutGame(False, True, 0.0, 0.5, False)
@@ -5688,6 +5809,8 @@ Function RecoverPairedLiftOnLoad(Actor player)
     endif
     if player != None && !player.IsInInterior() && GetStage() >= 40
         EnsureSurfaceLiftCog(player)
+        DisableHilltopFloorBox("load_exterior")
+        EnsureSurfaceCallButton(player)
     endif
 EndFunction
 
@@ -5719,6 +5842,8 @@ Function CheckReturnLift(Actor player)
             SetPairCogLogged(ActiveLiftPairId, false)
             EnsureSurfaceLiftCog(player)
             ResetSurfaceLiftCog()
+            DisableHilltopFloorBox("return_surface")
+            EnsureSurfaceCallButton(player)
             EnsurePipboyWristEquipped(player, "surface")
             Trace("return lift arrived surface pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ())
             return
@@ -5790,6 +5915,7 @@ Function CheckReturnLift(Actor player)
         return
     endif
     EnsureSurfaceLiftCog(player)
+    EnsureSurfaceCallButton(player)
     float px = player.GetPositionX()
     float py = player.GetPositionY()
     float pz = player.GetPositionZ()
@@ -5884,6 +6010,282 @@ Function CheckReturnLift(Actor player)
         OpenLiftAttributeAllocation()
         returnAsked = false
     elseif rbtn < 0
+        returnAsked = false
+    endif
+EndFunction
+
+bool Function IsFix1OnlyPortTest()
+{True when FO4SFExitFloor.esm sets constant GLOB FO4SF_ExitFix1OnlyMode (0x000802) >= 0.5 for single-system Fix 1 port testing.}
+    GlobalVariable g = Game.GetFormFromFile(0x000802, "FO4SFExitFloor.esm") as GlobalVariable
+    return g != None && g.GetValue() >= 0.5
+EndFunction
+
+ObjectReference Function ResolveHilltopFloorBox()
+{Resolves primary FO4SFExitFloor.esm:0x000801 (FO4SF_ExitFloorBoxRef), falling back to FO4SFNewGame.esm:0x00082A (FO4SF_ExitFloorFallbackBoxRef).}
+    ObjectReference box = Game.GetFormFromFile(0x000801, "FO4SFExitFloor.esm") as ObjectReference
+    if box != None
+        return box
+    endif
+    return Game.GetFormFromFile(0x00082A, NewGamePlugin) as ObjectReference
+EndFunction
+
+bool Function EnsureHilltopFloorBoxAtPad(Actor player, string why)
+{Fix 1 (D-LIFT-20, V-41, V-42): enables and moves the persistent hilltop CollisionMarker box onto the Fallout 4 platform spot
+ (ArrivalX - 0.957345, ArrivalY + 0.585530, ArrivalZ - 0.188700 m, rotZ 31.249283 deg) via FO4SF_Placement without editing FO4SF_Placement.}
+    if player == None || player.IsInInterior() || !player.Is3DLoaded()
+        return false
+    endif
+    WorldSpace pw = player.GetWorldSpace()
+    if pw == None
+        return false
+    endif
+    ObjectReference box = ResolveHilltopFloorBox()
+    if box == None
+        Trace("surface_cog floor_box missing why=" + why)
+        return false
+    endif
+    float bx = FO4SF_Placement.ToMergedX(ArrivalX - 0.957345, MergeOffsetX)
+    float by = FO4SF_Placement.ToMergedY(ArrivalY + 0.585530, MergeOffsetY)
+    float bz = ArrivalZ - 0.188700
+    FO4SF_Placement.RelocateDiscoveryMarker(box, player, bx, by, bz, "hilltop_floor_box", LogName)
+    box.SetAngle(0.0, 0.0, 31.249283)
+    hilltopFloorBoxPlaced = true
+    bool isOff = box.IsDisabled()
+    Trace("surface_cog floor_box enabled why=" + why + " disabled=" + isOff + " pos=" + box.GetPositionX() + " " + box.GetPositionY() + " " + box.GetPositionZ())
+    return !isOff
+EndFunction
+
+Function EnableHilltopFloorBoxIfPlaced(string why)
+{Fix 1 (V-42): pre-enables an already-placed hilltop floor box when a later ride up starts.}
+    if !hilltopFloorBoxPlaced
+        return
+    endif
+    ObjectReference box = ResolveHilltopFloorBox()
+    if box != None && box.IsDisabled()
+        box.Enable(False)
+        Trace("surface_cog floor_box pre_enabled why=" + why + " disabled=" + box.IsDisabled())
+    endif
+EndFunction
+
+Function DisableHilltopFloorBox(string why)
+{Fix 1 (V-42, V-43, V-52): disables the hilltop CollisionMarker floor box immediately and logs read-back state (FL-04).}
+    ObjectReference box = ResolveHilltopFloorBox()
+    if box != None && !box.IsDisabled()
+        box.Disable(False)
+        Trace("surface_cog floor_box disabled why=" + why + " disabled=" + box.IsDisabled())
+    endif
+    ObjectReference fbBox = Game.GetFormFromFile(0x00082A, NewGamePlugin) as ObjectReference
+    if fbBox != None && fbBox != box && !fbBox.IsDisabled()
+        fbBox.Disable(False)
+    endif
+EndFunction
+
+Weapon Function ResolveVaultBatonBase()
+{Fix 3 (V-17, V-18, D-COMBAT-08): resolves FO4SFCoreValues.esm:0x00089A (FO4_Baton).}
+    return Game.GetFormFromFile(0x00089A, "FO4SFCoreValues.esm") as Weapon
+EndFunction
+
+Function RegisterVaultBatonFilter(Actor player)
+    if batonFilterRegistered || player == None || IsFix1OnlyPortTest()
+        return
+    endif
+    Weapon batonBase = ResolveVaultBatonBase()
+    if batonBase == None
+        return
+    endif
+    batonFilterRegistered = true
+    AddInventoryEventFilter(batonBase)
+    if !itemWatchRegistered
+        RegisterForRemoteEvent(player as ObjectReference, "OnItemAdded")
+    endif
+    Trace("baton filter added base=" + batonBase + " id=2202")
+EndFunction
+
+Function HandleMQ102BatonTake(Form akBaseItem, int aiItemCount)
+{Fix 3 (V-18, D-COMBAT-08): ports MQ102BatonTakeScript + WeapAutoEquip (FavoriteSlot=2, unarmed auto-equip, 0.5 s DrawWeapon timer, VATS unlock).}
+    if IsFix1OnlyPortTest() || akBaseItem == None
+        return
+    endif
+    Weapon batonBase = ResolveVaultBatonBase()
+    if batonBase == None || akBaseItem != batonBase
+        return
+    endif
+    Actor player = Game.GetPlayer()
+    if !vatsUnlockedByBaton
+        vatsUnlockedByBaton = true
+        Trace("BatonTutorial vats_unlocked=true stage=" + GetStage())
+    endif
+    bool firstPickup = false
+    bool autoEquipped = false
+    if !playerHasEquippedBaton && player != None
+        playerHasEquippedBaton = true
+        firstPickup = true
+        bool unarmed = player.GetEquippedWeapon() == None && !player.IsEquipped(akBaseItem)
+        player.MarkItemAsFavorite(akBaseItem, 2)
+        if unarmed
+            player.EquipItem(akBaseItem, False, False)
+            autoEquipped = player.IsEquipped(akBaseItem)
+            StartTimer(0.5, 10)
+        endif
+    endif
+    Trace("baton picked item=" + akBaseItem + " count=" + aiItemCount + " first=" + firstPickup + " equipped=" + autoEquipped + " fav_slot=2")
+EndFunction
+
+Function DrawEquippedBatonAfterPickup(Actor player)
+    if IsFix1OnlyPortTest() || player == None || player.IsDead()
+        return
+    endif
+    if player.GetEquippedWeapon() != None
+        player.DrawWeapon()
+        Trace("baton auto_draw done=true")
+    endif
+EndFunction
+
+Function RecoverVaultInteractivesOnLoad(Actor player, int stageNum)
+{FL-02 load guard: re-applies cog-door hidden Open prompt before stage 30 and ensures baton filter is registered on reloaded vault saves.}
+    if player == None || stageNum >= 40
+        return
+    endif
+    if player.IsInInterior()
+        RegisterVaultBatonFilter(player)
+        if stageNum < 30 && CogDoorId > 0 && (TestModeGlobal == None || TestModeGlobal.GetValue() == 0.0)
+            ObjectReference cogDoor = Game.GetFormFromFile(CogDoorId, VaultPlugin) as ObjectReference
+            if cogDoor != None
+                cogDoorWatchedRef = cogDoor
+                if IsFix1OnlyPortTest()
+                    cogDoorWatchedRef.BlockActivation(True, False)
+                else
+                    cogDoorWatchedRef.BlockActivation(True, True)
+                endif
+            endif
+        endif
+    endif
+EndFunction
+
+Function RecoverInPodDefrostOnLoad(Actor player)
+{Fix 4 (V-06, D-V111-12, FL-02): recovers an in-pod pre-defrost save across pause-reload, death-reload, and quit-relaunch-load without GetCurrentRealTime skew.}
+    float loadNow = Utility.GetCurrentRealTime()
+    podOpenStartedAt = loadNow
+    podStepOutStartedAt = loadNow
+    podAnimRef = Game.GetFormFromFile(PodAnimRefId, PodAnimPlugin) as ObjectReference
+    ObjectReference staticPod = Game.GetFormFromFile(PodStaticRefId, PodStaticRefPlugin) as ObjectReference
+    if staticPod != None && !staticPod.IsDisabled()
+        staticPod.DisableNoWait()
+    endif
+    if podExitPhase <= 1 && !podDoorDone
+        if podHoldLayer == None
+            HoldInPod(player)
+        endif
+        if podAnimRef != None && podAnimRef.Is3DLoaded()
+            podExitPhase = 1
+            RegisterForAnimationEvent(podAnimRef, "Done")
+            bool replayOk = podAnimRef.PlayAnimation(PodOpenEvent)
+            Trace("pod_open reload_replay=" + PodOpenEvent + " ok=" + replayOk)
+            if !replayOk
+                UnregisterForAnimationEvent(podAnimRef, "Done")
+                PodFallback(player, "reload_play_refused")
+                return
+            endif
+            StartTimer(0.1, 8)
+            return
+        endif
+        PodFallback(player, "reload_pod_unloaded")
+        return
+    endif
+    ReleasePodHold()
+    podExitPhase = 2
+    StartTimer(0.1, 8)
+EndFunction
+
+ObjectReference Function EnsureSurfaceCallButton(Actor player)
+{Fix 5 (V-49, D-LIFT-04): resolves and binds OnActivate on hilltop control-pod call button FO4TerrainCore.esm:0x0101247C (base ACTI 0x010A2D6C VltElevatorConButtonStand).}
+    if IsFix1OnlyPortTest() || player == None || !player.Is3DLoaded() || player.IsInInterior()
+        return None
+    endif
+    WorldSpace hostWorld = ResolveHostWorld()
+    if hostWorld == None || player.GetWorldSpace() != hostWorld
+        return None
+    endif
+    float dx = player.GetPositionX() - (ArrivalX + MergeOffsetX)
+    float dy = player.GetPositionY() - (ArrivalY + MergeOffsetY)
+    if dx * dx + dy * dy > 14400.0
+        return surfaceCallButtonRef
+    endif
+    if surfaceCallButtonRef == None || !surfaceCallButtonRef.Is3DLoaded()
+        ObjectReference resolvedBtn = Game.GetFormFromFile(0x01247C, CorePlugin) as ObjectReference
+        if resolvedBtn == None || !resolvedBtn.Is3DLoaded()
+            Form btnBase = Game.GetFormFromFile(0x0A2D6C, CorePlugin)
+            if btnBase != None
+                resolvedBtn = Game.FindClosestReferenceOfType(btnBase, -1259.9692 + MergeOffsetX, 1303.9642 + MergeOffsetY, 128.6167, 2.5)
+            endif
+        endif
+        if resolvedBtn != None
+            if surfaceCallButtonRef != None && surfaceCallButtonRef != resolvedBtn && surfaceCallButtonReg
+                UnregisterForRemoteEvent(surfaceCallButtonRef, "OnActivate")
+                surfaceCallButtonReg = false
+            endif
+            surfaceCallButtonRef = resolvedBtn
+        endif
+    endif
+    if surfaceCallButtonRef != None && !surfaceCallButtonReg
+        RegisterForRemoteEvent(surfaceCallButtonRef, "OnActivate")
+        surfaceCallButtonReg = true
+        Trace("lift_pair call_button ready ref=0x" + HexFormId(surfaceCallButtonRef.GetFormID()) + " base=" + CorePlugin + ":0x0A2D6C")
+    endif
+    return surfaceCallButtonRef
+EndFunction
+
+Function HandleSurfaceCallButtonActivate(Actor player)
+{Fix 5 (V-49, D-LIFT-04): ensures surface cog is raised (StateA_Idle) with floor box off, arms return lift, and offers ride-down-or-stay prompt.}
+    if IsFix1OnlyPortTest() || player == None || player.IsDead() || !player.Is3DLoaded() || player.IsInInterior()
+        return
+    endif
+    WorldSpace hostWorld = ResolveHostWorld()
+    if hostWorld != None && player.GetWorldSpace() != hostWorld
+        return
+    endif
+    if surfaceCallButtonRef != None
+        float bdx = player.GetPositionX() - surfaceCallButtonRef.GetPositionX()
+        float bdy = player.GetPositionY() - surfaceCallButtonRef.GetPositionY()
+        if bdx * bdx + bdy * bdy > 64.0
+            Trace("lift_pair call_button ignored reason=too_far")
+            return
+        endif
+    endif
+    if liftPairActive || liftPairTransferPending || surfaceCogWaiting3D || surfaceCogRising || landingAwaitingFadeIn
+        Trace("lift_pair call_button busy")
+        return
+    endif
+    string pairId = ActiveLiftPairId
+    ObjectReference cog = EnsureSurfaceLiftCog(player)
+    if GetPairCogState(pairId) != "A" && cog != None && cog.Is3DLoaded()
+        SendSurfaceCogToTop(cog, 1, "call_button")
+        Utility.Wait(0.6)
+    endif
+    DisableHilltopFloorBox("call_button")
+    leftArrivalPad = true
+    returnLiftArmed = true
+    returnAsked = true
+    Trace("lift_pair call_button_activated=true cog_state=" + GetPairCogState(pairId))
+    int btnChoice = ShowPausedExitLiftMenu(player, true)
+    if btnChoice < 0 && ReturnMessage != None
+        btnChoice = ReturnMessage.Show()
+    endif
+    Trace("return lift prompt button=" + btnChoice + " source=call_button")
+    if btnChoice == 0
+        PutPlayerOnArrivalPad(player, "call_button")
+        if !StartPairedLiftRide(player, true)
+            if lastLiftRefusalReason == "play_refused" || lastLiftRefusalReason == "cog_unavailable"
+                Trace("lift_pair fallback_move dir=down reason=" + lastLiftRefusalReason)
+                ArriveOnInteriorLift(player, "fallback_move")
+            else
+                returnAsked = false
+            endif
+        endif
+    else
+        if btnChoice == 1
+            OpenLiftAttributeAllocation()
+        endif
         returnAsked = false
     endif
 EndFunction

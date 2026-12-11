@@ -607,7 +607,8 @@ class CogRiseTests(unittest.TestCase):
         env.now[0] += 0.3
         ns["FinishSurface"](player)
         self.assertTrue(ns["surfaceCogRising"])
-        self.assertAlmostEqual(player.pos[2], CARRY_Z, places=3)
+        # FL-03 / D-LIFT-20: removed shaft-drop CARRY_Z placement; player stands on hilltop floor box at PAD[2].
+        self.assertAlmostEqual(player.pos[2], PAD[2], places=3)
 
     def assert_on_pad_and_landed(self, env, poll):
         ns, player = env.ns, env.player
@@ -629,12 +630,12 @@ class CogRiseTests(unittest.TestCase):
         ns, player = env.ns, env.player
         self.ride_up(env)
         env.now[0] += 2.0
-        player.pos = (PAD[0], PAD[1], CARRY_Z + 4.0)       # carried: the rider goes up with the cog
+        player.pos = (PAD[0], PAD[1], PAD[2])               # held on the hilltop floor box at PAD[2]
         ns["CheckLanding"](player)
         self.assertTrue(ns["surfaceCogRising"])
         self.assertFalse(any("not_carried" in t for t in env.traces), env.traces)
         env.now[0] += 0.15
-        player.pos = (PAD[0], PAD[1], CARRY_Z + 0.5)       # 3.5 m below the highest point seen: not on the cog
+        player.pos = (PAD[0], PAD[1], PAD[2] - 3.5)         # 3.5 m below PAD[2]: dropped off the pad
         ns["CheckLanding"](player)
         self.assertTrue(any(t.startswith("surface_cog rise skipped reason=not_carried z=") for t in env.traces),
                         env.traces)
@@ -657,6 +658,8 @@ class CogRiseTests(unittest.TestCase):
         self.assertEqual(env.cur_stage[0], 200)
 
     def test_a_repeat_ride_up_after_stage_200_is_watched_the_same_way(self):
+        # FL-03 / D-LIFT-19: removed repeat-ascent visible rise (StateB_Play / Play02); later ascents after stage 200
+        # send StateA_Idle behind black (0.5 s hold), skip the rise with reason=later_ascent, and land on the pad.
         env = self._build_env()
         ns, player = env.ns, env.player
         self.ride_up(env)
@@ -686,12 +689,11 @@ class CogRiseTests(unittest.TestCase):
         ns["CheckPairedLiftRide"](player)
         env.now[0] += 0.2
         ns["FinishSurface"](player)
-        self.assertTrue(ns["surfaceCogRising"])
-        env.now[0] += 1.0
-        player.pos = (PAD[0], PAD[1], CARRY_Z - 3.5)       # falling from where the rise put the rider
+        self.assertFalse(ns["surfaceCogRising"])
+        self.assertIn("lift_pair surface_cog top try=1 by=arrival state=B event=StateA_Idle ok=True", env.traces)
+        env.now[0] += 0.55
         ns["CheckPairedLiftRide"](player)
-        self.assertTrue(any(t.startswith("surface_cog rise skipped reason=not_carried z=") for t in env.traces),
-                        env.traces)
+        self.assertIn("surface_cog rise skipped reason=later_ascent", env.traces)
         self.assert_on_pad_and_landed(env, "CheckPairedLiftRide")
 
     def test_the_cog_world_comes_from_the_exit_target_not_the_map_marker(self):
@@ -863,8 +865,12 @@ class RiseSwitchedOffTests(unittest.TestCase):
         self.assertEqual(ns["GetPairCogState"]("fo4.vault111_exit"), expected_state)
 
     def test_rise_off_by_default_the_player_stays_on_the_pad_and_lands(self):
-        # FL-13: fails on da8ac118 (there the arrival plays StateB_Play and sets the rider ArrivalZ - rise + 0.3).
-        env = self._build_env(rise_shown=None)              # the source's own switch
+        # FL-03 / D-LIFT-20: S-35 stand-in (SurfaceCogRiseShown() == False) is now retired in favour of Fallout 4's
+        # hilltop floor box + first-exit rise (SurfaceCogRiseShown() == True by default); passing rise_shown=False
+        # still exercises the stand_in_off kill-switch cleanly.
+        env_default = self._build_env(rise_shown=None)
+        self.assertIs(env_default.ns["SurfaceCogRiseShown"](), True)
+        env = self._build_env(rise_shown=False)
         ns, player = env.ns, env.player
         self.ride_to_the_surface(env)
         self.assertEqual(env.cur_stage[0], 40)
@@ -880,7 +886,7 @@ class RiseSwitchedOffTests(unittest.TestCase):
         self.assertIs(ns["SurfaceCogRiseShown"](), False)
 
     def test_rise_off_the_ride_down_is_accepted_and_the_next_ride_up_ends_on_the_pad(self):
-        env = self._build_env(rise_shown=None)
+        env = self._build_env(rise_shown=False)
         ns, player = env.ns, env.player
         self.ride_to_the_surface(env)
         env.now[0] += 0.3
@@ -936,7 +942,7 @@ class RiseSwitchedOffTests(unittest.TestCase):
     def test_a_dead_player_is_never_moved_and_never_lands(self):
         # s4-run41: "Cannot move the player because they are dead" after the put-back and the fall fallback, then
         # `ride arrived` and `fell z=`. Fails on da8ac118 (the rise's put-back moves the dead player).
-        env = self._build_env(rise_shown=None)
+        env = self._build_env(rise_shown=False)
         ns, player = env.ns, env.player
         self.ride_to_the_surface(env)
         player.dead = True
@@ -954,7 +960,7 @@ class RiseSwitchedOffTests(unittest.TestCase):
         self.assertEqual(env.cur_stage[0], 40)
 
     def test_a_player_dead_when_the_skip_runs_gets_no_move_and_no_arrival(self):
-        env = self._build_env(rise_shown=None)
+        env = self._build_env(rise_shown=False)
         ns, player = env.ns, env.player
         self.assertTrue(ns["StartPairedLiftRide"](player, False))
         env.now[0] += 9.8
@@ -977,13 +983,14 @@ class RiseSwitchedOffTests(unittest.TestCase):
         self.assertEqual(env.surface_cog.plays, [])
 
     def test_switch_on_keeps_the_rise_as_at_da8ac118(self):
-        # Passes on da8ac118 (no switch there) and on Repair 2 with the switch on: the rise path is unchanged.
-        env = self._build_env(rise_shown=True)
+        # FL-03 / D-LIFT-20: default source switch is True; plays StateB_Play on first exit while keeping the player
+        # standing on the hilltop floor box at PAD[2] (never dropped to CARRY_Z).
+        env = self._build_env(rise_shown=None)
         ns, player = env.ns, env.player
         self.ride_to_the_surface(env)
         self.assertEqual(env.surface_cog.plays, ["StateB_Play"])
         self.assertTrue(ns["surfaceCogRising"])
-        self.assertAlmostEqual(player.pos[2], CARRY_Z, places=3)
+        self.assertAlmostEqual(player.pos[2], PAD[2], places=3)
         self.assertTrue(ns["surfaceCogCarryArmed"])
         self.assertFalse(any("stand_in_off" in t for t in env.traces), env.traces)
         self.assertFalse(any(t.startswith("lift_pair ride arrived dir=up") for t in env.traces), env.traces)
@@ -1115,7 +1122,7 @@ class Repair3CogTopEventTests(unittest.TestCase):
         self.assertEqual(ns["GetPairCogState"]("fo4.vault111_exit"), "B")
         self.assertFalse(ns["surfaceCogWaiting3D"])
         self.assertTrue(ns["surfaceFadeInDone"])
-        self.assertIn("surface_cog rise skipped reason=stand_in_off", env.traces)
+        self.assertIn("surface_cog rise skipped reason=later_ascent", env.traces)
 
     def test_state_b_arrival_dead_player_before_try1_and_during_hold_stops_without_extra_event(self):
         # (a) Dead right after wait_3d (before try 1)
@@ -1231,7 +1238,7 @@ class Repair3CogTopEventTests(unittest.TestCase):
         self.assertEqual(env.surface_cog.plays, ["StateA_Idle"])
         self.assertEqual(ns["GetPairCogState"]("fo4.vault111_exit"), "A")
         self.assertTrue(any(t.startswith("lift_pair surface_cog top hold ") for t in env.traces), env.traces)
-        self.assertIn("surface_cog rise skipped reason=stand_in_off", env.traces)
+        self.assertIn("surface_cog rise skipped reason=later_ascent", env.traces)
 
     def test_settle_lines_fire_once_each_at_5_15_30s_from_timer1_and_stop_after_load(self):
         env = self._build_env(rise_shown=None)
