@@ -28,8 +28,9 @@ import re
 
 LINE = re.compile(r"FO4SFPA rt=(?P<rt>[-+\d.eE]+) (?P<event>\w+)(?P<rest>.*)$", re.IGNORECASE)
 TOKEN = re.compile(r"(\w+)=(\S*)")
-EVENTS = ("init", "start", "state", "step", "sit")
-ID_KEYS = {"quest", "suitref", "controlref", "pa_race", "orig_race", "race", "cell", "furn"}
+EVENTS = ("init", "start", "state", "step", "sit", "avforms")
+AV_KEYS = (("av_head", 0x2EF), ("av_torso", 0x2F0), ("av_larm", 0x2F1), ("av_rarm", 0x35D), ("av_lleg", 0x35E), ("av_rleg", 0x388))
+ID_KEYS = {"quest", "suitref", "controlref", "pa_race", "orig_race", "race", "cell", "furn"} | {k for k, _ in AV_KEYS}
 CONTROL_M = 1.5          # sat within this many game units of the control reference
 SITTING = 3              # Actor.GetSitState: 3 = sitting (FO4 values: 0 not, 1 wants, 2 going, 3 sitting, 4/5 getting up)
 FIELDS = ("race", "cam", "worn", "inpa", "furn", "pos")
@@ -214,6 +215,7 @@ def summarize(lines, run=-1, papyrus=None):
     out["init"] = next((e for e in r if e["event"] == "init"), None)
     start = next((e for e in reversed(r) if e["event"] == "start"), None)       # the last: the first is logged at load
     out["start"] = start
+    out["avforms"] = next((e for e in reversed(r) if e["event"] == "avforms"), None)
     states = [e for e in r if e["event"] == "state"]
     out["states"] = states
     ok, why = control_read(start, [e for e in r if e["event"] in ("sit", "state")])
@@ -311,6 +313,14 @@ def report(summary):
     elif kw is True:
         lines.append("suit reference HasKeyword(FurnitureTypePowerArmor) before the call: true (a real entry: it can crash the "
                      "game on a null the kit does not supply: throwaway sessions only)")
+    av = summary.get("avforms")
+    if av:
+        found = [(k, want, av.get(k)) for k, want in AV_KEYS]
+        lines.append("power armor condition values by Starfield.esm id at init (GetFormFromFile): " + ", ".join(
+            f"{want:03X} {hexid(got) if k in av else 'not logged'}" for k, want, got in found))
+        if any(k in av and got is None for k, _, got in found):
+            lines.append("a power armor condition value did not resolve by id: a gate-4 body part lookup fault then points at the "
+                         "engine's form lookup, not at the body part data")
     if summary.get("papyrus"):
         lines += ["game Papyrus log: " + e for e in summary["papyrus"]]
     elif not summary.get("papyrus_read"):

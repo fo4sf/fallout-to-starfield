@@ -58,7 +58,8 @@ DEFAULT_CONTROL = "NPCChairTech03_Free_270"
 DEFAULT_FRAME_ART = "Spacesuit_Mark1_Body"      # PC run of #733: pieces with an armature equip, pieces without one are refused
 DEFAULT_PIECE_ART = "Spacesuit_Mark1_Helmet"
 DEFAULT_PACK_ART = "Spacesuit_Mark1_Backpack"     # the second piece: a different slot than the helmet (PC run of #733 at 8fe7c27e: 2 of 3 equipped)
-VARIANTS = ("race", "furniture", "keyword", "armor")
+VARIANTS = ("race", "furniture", "keyword", "armor", "pabptd")
+NOT_DFOB = ("pabptd",)
 STARFIELD = r"D:\SteamLibrary\steamapps\common\Starfield"
 PAPYRUS_LOG = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "Starfield", "Logs", "Script", "Papyrus.0.log")
 LOG = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "Starfield", "Logs", "Script", "User", "FO4SFPAProbe.0.log")
@@ -76,6 +77,9 @@ REQUIRED = {
     "ObjectReference": ["AddItem", "RemoveItem", "GetItemCount"],
 }
 REQUIRED["Actor"] += ["EquipItem", "UnequipItem"]
+BPTD_NOTE = ("\nBody part data (pabptd): BPTD FO4SF_PABodyPartData = a copy of HumanBodyPartData whose head, torso, arm and leg "
+             "parts carry Fallout 4's six power armor condition values (Starfield.esm 0002EF 0002F0 0002F1 00035D 00035E 000388, "
+             "engine-created); FO4SF_PARace points at it.")
 OPT = re.compile(r"^;OPT (?P<name>[\w]+\.[\w]+) ", re.M)
 
 
@@ -280,7 +284,7 @@ this stage: {'yes' if a.with_hand else 'no'}), QUST FO4SF_PAEntryQuest (the entr
 frame and pieces and the value are set; sit on the vanilla chair and they are undone; art: frame {a.frame_art or 'none'}, pieces
 {a.piece_art or 'none'}, pack {a.pack_art or 'none'}), FURN FO4SF_PAEntryFurn, AVIF FO4SF_PAInPowerArmor, ARMO FO4SF_PAFrame / PAPieceHelm / PAPieceTorso. Master Starfield.esm only; adds
 records, overrides none. Checked against Starfield.esm {before}. Re-stage after a game update.
-Variant (default objects overridden): {', '.join(variant) or 'none'}{f' (frame armor: a copy of {a.armor})' if a.armor else ''}.
+Variant (default objects overridden): {', '.join(v for v in variant if v not in NOT_DFOB) or 'none'}{f' (frame armor: a copy of {a.armor})' if a.armor else ''}.{BPTD_NOTE if 'pabptd' in variant else ''}
 Optional readings: {', '.join(f'{k}: {v}' for k, v in fate.items()) or 'none'}; by hand: {', '.join(f'{k}: {v}' for k, v in hand_fate.items()) or 'none'}; entry: {', '.join(f'{k}: {v}' for k, v in entry_fate.items()) or 'none'}.
 Install (the owner's word, game closed; loose scripts are not read, the installer packs them into a ba2):
   python scripts\\planet\\power_armor_probe_install.py install --dir <this folder> --starfield <game dir>
@@ -324,7 +328,7 @@ def main(argv=None):
     s.add_argument("--frame-art", default=DEFAULT_FRAME_ART)
     s.add_argument("--piece-art", default=DEFAULT_PIECE_ART)
     s.add_argument("--pack-art", default=DEFAULT_PACK_ART)
-    s.add_argument("--variant", default="", help="comma list of default objects to override: race, furniture, keyword, armor")
+    s.add_argument("--variant", default="", help="comma list: race, furniture, keyword, armor (default objects to override), pabptd (the race's body part data)")
     s.add_argument("--armor", default="", help="the plain vanilla armor the armor variant copies (editor ID)")
     s.add_argument("--kw-first", action="store_true", help="FurnitureTypePowerArmor first in the suit's keyword list")
     g = sub.add_parser("log")

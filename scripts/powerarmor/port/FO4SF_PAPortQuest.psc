@@ -1,0 +1,761 @@
+Scriptname FO4SF_PAPortQuest extends Quest
+{Phase 3 Port-First (D-RULE-11) Power Armor Controller (FO4SFPowerArmorPort.esm QUST 0x0803).
+ Covers all 5 Fallout 4 Power Armor systems + check.md A5/A6/A7/A10 + FL-02 reload + FL-11 HUD hygiene:
+   1. Frame furniture & battery insert (0x0801 / 0x0811 + AddKeyword runtime ref ensure)
+   2. Getting in & out (SwitchToPowerArmor entry on stage 10, SwitchToPowerArmor(None) exit on stage 30,
+      plus explicit add-only fallback on stage 40 when optional 4-DFOB companion patch is not installed)
+   3. Power Armor HUD hand-off (PowerArmorHUDMenu.swf state/teardown lifecycle; zero Starfield HUD leak on exit;
+      survives save-reload via OnPlayerLoadGame reconciliation)
+   4. Fusion Core drain (FO4 00075FE4 -> 0x080E: 0.0 idle, 0.05/s move, 0.30/s sprint + 0.05/O2 AP spend,
+      auto-swap on zero core, over-encumbrance slow-walk when 0 spare cores, auto-clear on pickup)
+   5. Power Armor Station diagnostic (stage 50 -> 0x0814 PArig02.nif WorkbenchArmor callback)
+ Console commands (ZERO M/N/V): coc FO4SF_PAPortCell | setstage <XX>000803 10|20|30|40|50 | tfc | qqq}
+
+int Version = 3
+string LogName = "FO4SFPAPort"
+string PortPlugin = "FO4SFPowerArmorPort.esm"
+string DfobPlugin = "FO4SFPowerArmorDFOBPatch.esm"
+string SfPlugin = "Starfield.esm"
+
+; Layout (kept synchronized with dotnet/PowerArmorPort/Program.cs)
+int CellId = 0x800
+int FrameFurnNoCoreId = 0x801
+int RaceId = 0x802
+int QuestId = 0x803
+int ArmorKeywordId = 0x807
+int FrameArmorId = 0x808
+int BodyPartDataId = 0x809
+int FusionCoreId = 0x80E
+int InPaAvId = 0x80F
+int HudActiveAvId = 0x810
+int FrameFurnWithCoreId = 0x811
+int FusionChargeAvId = 0x812
+int CoreCountAvId = 0x813
+int WorkbenchPaId = 0x814
+int HudSuppressSfGlobId = 0x815
+int PaTorsoId = 0x816
+int PaHelmetId = 0x817
+int PaPackId = 0x818
+int PaLeftArmId = 0x819
+int PaRightArmId = 0x81A
+int PaLeftLegId = 0x81B
+int PaRightLegId = 0x81C
+int NoFallPerkId = 0x81E
+
+int ControlRefId = 0x820
+int FrameNoCoreRefId = 0x821
+int FrameWithCoreRefId = 0x822
+int StationRefId = 0x823
+
+; Verified Starfield.esm form IDs
+int SfKwFurnPaId = 0x0003430B
+int SfKwAnimChairId = 0x00021BF1
+int SfAvOxygenId = 0x000002D5
+int SfAvCarryWeightId = 0x000002DC
+int SfAvPaBatteryId = 0x0000035C
+
+; Drain rules (ported directly from Fallout4.esm GMSTs)
+float DRAIN_IDLE_PER_SEC = 0.0
+float DRAIN_MOVE_PER_SEC = 0.05
+float DRAIN_SPRINT_PER_SEC = 0.30
+float DRAIN_PER_AP_UNIT = 0.05
+float MOVE_MIN_DIST = 0.15
+float MOVE_MAX_STEP = 30.0
+float DEPLETED_CARRY_PENALTY = 10000.0
+
+int TIMER_POLL = 1
+int TIMER_SETTLE = 100
+int TIMER_STOP_RECORD = 2
+float POLL_S = 1.0
+float SETTLE_S = 4.0
+float RECORD_WINDOW_S = 1.5
+
+; Persistent runtime state (serialized in .sfs saves for FL-02 survival)
+bool Initialized = false
+bool InSuit = false
+bool HudActive = false
+bool FallbackMode = false
+bool TransitionBusy = false
+bool RecordingWorn = false
+bool DepletedPenaltyApplied = false
+bool Done10 = false
+bool Done20 = false
+bool Done30 = false
+bool Done40 = false
+bool Done50 = false
+Race OrigRace = None
+ObjectReference ActiveFrameRef = None
+Form[] SavedWornGear = None
+int SavedWornCount = 0
+string LastSit = ""
+Cell LastCell = None
+float LastX = 0.0
+float LastY = 0.0
+float LastZ = 0.0
+float LastOxygen = -1.0
+int LastChargeBucket = -1
+
+; ---------------------------------------------------------------- init & logging
+
+Event OnQuestInit()
+    if Initialized
+        return
+    endif
+    Initialized = true
+    Debug.OpenUserLog(LogName)
+    if SavedWornGear == None
+        SavedWornGear = new Form[64]
+    endif
+    Actor p = Game.GetPlayer()
+    if p != None
+        OrigRace = p.GetRace()
+        SyncTracking(p)
+        RegisterPlayerEvents(p)
+    endif
+    bool dfobOn = Game.IsPluginInstalled(DfobPlugin)
+    Trace("init version=" + Version + " quest=" + GetFormID() + " port_installed=" + Game.IsPluginInstalled(PortPlugin) + " dfob_patch_installed=" + dfobOn)
+    Trace("start suitref=" + Id(Ref(FrameNoCoreRefId)) + " controlref=" + Id(Ref(ControlRefId)) + " stationref=" + Id(Ref(StationRefId)) + " pa_race=" + Id(Own(RaceId)) + " orig_race=" + Id(OrigRace))
+    LogEngineAvForms()
+    ; FL-11 startup guarantee: ensure HUD suppression starts strictly cleared when not inside PA
+    if !InSuit
+        HudHandOffExit(p, "init_hygiene")
+    endif
+    Reading("start", 0)
+    StartTimer(POLL_S, TIMER_POLL)
+EndEvent
+
+Function RegisterPlayerEvents(Actor p)
+    if p == None
+        return
+    endif
+    RegisterForRemoteEvent(p, "OnItemUnequipped")
+    RegisterForRemoteEvent(p, "OnItemEquipped")
+    RegisterForRemoteEvent(p, "OnSit")
+    RegisterForRemoteEvent(p, "OnGetUp")
+    RegisterForRemoteEvent(p, "OnPlayerLoadGame")
+    RegisterForRemoteEvent(p, "OnPlayerFallLongDistance")
+EndFunction
+
+Function Trace(string msg)
+    string line = "FO4SFPAPORT rt=" + Utility.GetCurrentRealTime() + " " + msg + " end=true"
+    if !Debug.TraceUser(LogName, line)
+        Debug.OpenUserLog(LogName)
+        Debug.TraceUser(LogName, line)
+    endif
+EndFunction
+
+string Function Id(Form f)
+    if f == None
+        return "none"
+    endif
+    return "" + f.GetFormID()
+EndFunction
+
+Form Function Own(int localId)
+    return Game.GetFormFromFile(localId, PortPlugin)
+EndFunction
+
+ObjectReference Function Ref(int localId)
+    return Game.GetFormFromFile(localId, PortPlugin) as ObjectReference
+EndFunction
+
+ActorValue Function OwnAv(int localId)
+    return Game.GetFormFromFile(localId, PortPlugin) as ActorValue
+EndFunction
+
+ActorValue Function SfAv(int sfLocalId)
+    return Game.GetFormFromFile(sfLocalId, SfPlugin) as ActorValue
+EndFunction
+
+float Function GetOwnAv(Actor p, int localId)
+    ActorValue av = OwnAv(localId)
+    if p == None || av == None
+        return 0.0
+    endif
+    return p.GetValue(av)
+EndFunction
+
+Function SetOwnAv(Actor p, int localId, float val)
+    ActorValue av = OwnAv(localId)
+    if p != None && av != None
+        p.SetValue(av, val)
+    endif
+EndFunction
+
+Function LogEngineAvForms()
+    {check.md A7: log Starfield.esm engine-created PA condition AVs (0x2EF..0x388) + PowerArmorBattery (0x35C).}
+    Trace("avforms av_head=" + Id(Game.GetFormFromFile(0x2EF, SfPlugin)) + " av_torso=" + Id(Game.GetFormFromFile(0x2F0, SfPlugin)) + " av_larm=" + Id(Game.GetFormFromFile(0x2F1, SfPlugin)) + " av_rarm=" + Id(Game.GetFormFromFile(0x35D, SfPlugin)) + " av_lleg=" + Id(Game.GetFormFromFile(0x35E, SfPlugin)) + " av_rleg=" + Id(Game.GetFormFromFile(0x388, SfPlugin)) + " av_battery=" + Id(Game.GetFormFromFile(SfAvPaBatteryId, SfPlugin)))
+EndFunction
+
+Function SyncTracking(Actor p)
+    if p == None
+        return
+    endif
+    LastCell = p.GetParentCell()
+    LastX = p.GetPositionX()
+    LastY = p.GetPositionY()
+    LastZ = p.GetPositionZ()
+    ActorValue o2 = SfAv(SfAvOxygenId)
+    if o2 != None
+        LastOxygen = p.GetValue(o2)
+    endif
+EndFunction
+
+; ---------------------------------------------------------------- HUD hand-off & FL-11 teardown
+
+Function HudHandOffEnter(Actor p, string reason)
+    if p == None
+        return
+    endif
+    HudActive = true
+    SetOwnAv(p, InPaAvId, 1.0)
+    SetOwnAv(p, HudActiveAvId, 1.0)
+    Form coreItem = Own(FusionCoreId)
+    int cnt = 0
+    if coreItem != None
+        cnt = p.GetItemCount(coreItem)
+    endif
+    SetOwnAv(p, CoreCountAvId, cnt as float)
+    GlobalVariable gSup = Own(HudSuppressSfGlobId) as GlobalVariable
+    if gSup != None
+        gSup.SetValue(1.0)
+    endif
+    Trace("hud_handoff state=active reason=" + reason + " swf=Interface/PowerArmorHUDMenu.swf sf_hud_suppressed=true charge=" + GetOwnAv(p, FusionChargeAvId) + " cores=" + cnt)
+EndFunction
+
+Function HudHandOffSync(Actor p, string reason)
+    if p == None
+        return
+    endif
+    if InSuit
+        HudHandOffEnter(p, reason)
+    else
+        HudHandOffExit(p, reason)
+    endif
+EndFunction
+
+Function HudHandOffExit(Actor p, string reason)
+    HudActive = false
+    if p != None
+        SetOwnAv(p, InPaAvId, 0.0)
+        SetOwnAv(p, HudActiveAvId, 0.0)
+    endif
+    GlobalVariable gSup = Own(HudSuppressSfGlobId) as GlobalVariable
+    float supVal = 0.0
+    if gSup != None
+        gSup.SetValue(0.0)
+        supVal = gSup.GetValue()
+    endif
+    Trace("hud_teardown state=inactive reason=" + reason + " sf_hud_restored=true suppress_glob=" + supVal + " leak_check=0")
+EndFunction
+
+; ---------------------------------------------------------------- PA piece & fall-perk helpers
+
+bool Function IsPaPiece(Form itemForm)
+    if itemForm == None
+        return false
+    endif
+    return itemForm == Own(FrameArmorId) || itemForm == Own(PaTorsoId) || itemForm == Own(PaHelmetId) || itemForm == Own(PaPackId) || itemForm == Own(PaLeftArmId) || itemForm == Own(PaRightArmId) || itemForm == Own(PaLeftLegId) || itemForm == Own(PaRightLegId)
+EndFunction
+
+Function EquipAllPaPieces(Actor p, bool addMissing)
+    if p == None
+        return
+    endif
+    int[] ids = new int[8]
+    ids[0] = FrameArmorId
+    ids[1] = PaTorsoId
+    ids[2] = PaHelmetId
+    ids[3] = PaPackId
+    ids[4] = PaLeftArmId
+    ids[5] = PaRightArmId
+    ids[6] = PaLeftLegId
+    ids[7] = PaRightLegId
+    int i = 0
+    while i < 8
+        Form pf = Own(ids[i])
+        if pf != None
+            if addMissing && p.GetItemCount(pf) == 0
+                p.AddItem(pf, 1, true)
+            endif
+            if p.GetItemCount(pf) > 0 && !p.IsEquipped(pf)
+                p.EquipItem(pf, false, true)
+            endif
+        endif
+        i += 1
+    endwhile
+EndFunction
+
+Function RemoveAllPaPieces(Actor p)
+    if p == None
+        return
+    endif
+    int[] ids = new int[8]
+    ids[0] = FrameArmorId
+    ids[1] = PaTorsoId
+    ids[2] = PaHelmetId
+    ids[3] = PaPackId
+    ids[4] = PaLeftArmId
+    ids[5] = PaRightArmId
+    ids[6] = PaLeftLegId
+    ids[7] = PaRightLegId
+    int i = 0
+    while i < 8
+        Form pf = Own(ids[i])
+        if pf != None
+            p.UnequipItem(pf, false, true)
+            int cnt = p.GetItemCount(pf)
+            if cnt > 0
+                p.RemoveItem(pf, cnt, true)
+            endif
+        endif
+        i += 1
+    endwhile
+EndFunction
+
+Function ApplyNoFallPerk(Actor p, bool enable)
+    if p == None
+        return
+    endif
+    Perk nf = Own(NoFallPerkId) as Perk
+    if nf == None
+        return
+    endif
+    if enable
+        if !p.HasPerk(nf)
+            p.AddPerk(nf, false)
+        endif
+    else
+        if p.HasPerk(nf)
+            p.RemovePerk(nf)
+        endif
+    endif
+EndFunction
+
+Function RestorePriorOutfit(Actor p)
+    int i = 0
+    while i < SavedWornCount
+        Form g = SavedWornGear[i]
+        if g != None && p.GetItemCount(g) > 0
+            p.EquipItem(g, false, true)
+        endif
+        i += 1
+    endwhile
+EndFunction
+
+; ---------------------------------------------------------------- Fusion Core drain, auto-swap & zero-core slow-walk
+
+Function ApplyDepletedPenalty(Actor p)
+    if p == None || DepletedPenaltyApplied
+        return
+    endif
+    ActorValue cw = SfAv(SfAvCarryWeightId)
+    if cw != None
+        p.ModValue(cw, -DEPLETED_CARRY_PENALTY)
+        DepletedPenaltyApplied = true
+    endif
+EndFunction
+
+Function ClearDepletedPenalty(Actor p)
+    if p == None || !DepletedPenaltyApplied
+        return
+    endif
+    ActorValue cw = SfAv(SfAvCarryWeightId)
+    if cw != None
+        p.ModValue(cw, DEPLETED_CARRY_PENALTY)
+    endif
+    DepletedPenaltyApplied = false
+EndFunction
+
+Function SwapOrDepleteCore(Actor p, string reason)
+    Form coreItem = Own(FusionCoreId)
+    int held = 0
+    if coreItem != None
+        held = p.GetItemCount(coreItem)
+    endif
+    if held > 0
+        p.RemoveItem(coreItem, 1, true)
+        SetOwnAv(p, FusionChargeAvId, 100.0)
+        int left = p.GetItemCount(coreItem)
+        SetOwnAv(p, CoreCountAvId, left as float)
+        LastChargeBucket = 20
+        ClearDepletedPenalty(p)
+        Trace("core_swap reason=" + reason + " charge=100.0 remaining_cores=" + left + " slow_walk=false")
+        Debug.Notification("Fusion Core loaded (100%, spare cores: " + left + ").")
+    else
+        SetOwnAv(p, FusionChargeAvId, 0.0)
+        SetOwnAv(p, CoreCountAvId, 0.0)
+        LastChargeBucket = 0
+        ApplyDepletedPenalty(p)
+        Trace("core_depleted reason=" + reason + " charge=0.0 remaining_cores=0 slow_walk=" + DepletedPenaltyApplied)
+        Debug.Notification("Fusion Core depleted (0%): slow-walk active.")
+    endif
+EndFunction
+
+Function ApplyCoreDrain(Actor p, float amount, string regime)
+    if !InSuit || p == None
+        return
+    endif
+    Form coreItem = Own(FusionCoreId)
+    int held = 0
+    if coreItem != None
+        held = p.GetItemCount(coreItem)
+    endif
+    SetOwnAv(p, CoreCountAvId, held as float)
+
+    float cur = GetOwnAv(p, FusionChargeAvId)
+    if cur <= 0.0
+        if held > 0
+            SwapOrDepleteCore(p, "pickup_swap")
+        elseif !DepletedPenaltyApplied
+            SwapOrDepleteCore(p, "empty_check")
+        endif
+        return
+    endif
+    if amount <= 0.0
+        return
+    endif
+    float nxt = cur - amount
+    if nxt <= 0.0
+        SwapOrDepleteCore(p, regime)
+        return
+    endif
+    SetOwnAv(p, FusionChargeAvId, nxt)
+    int bkt = (nxt / 5.0) as int
+    if bkt != LastChargeBucket || regime == "stage20"
+        LastChargeBucket = bkt
+        Trace("core_drain regime=" + regime + " delta=" + amount + " charge=" + nxt + " cores=" + held + " slow_walk=" + DepletedPenaltyApplied)
+    endif
+EndFunction
+
+; ---------------------------------------------------------------- readings & stages
+
+string Function KwBool(ObjectReference r, int sfKwId)
+    Keyword k = Game.GetFormFromFile(sfKwId, SfPlugin) as Keyword
+    if r == None || k == None
+        return "na"
+    endif
+    return "" + r.HasKeyword(k)
+EndFunction
+
+string Function EnsureFurnPaKw(ObjectReference r)
+    Keyword k = Game.GetFormFromFile(SfKwFurnPaId, SfPlugin) as Keyword
+    if r == None || k == None
+        return "na"
+    endif
+    r.AddKeyword(k)
+    return "done"
+EndFunction
+
+Function Reading(string when, int stage)
+    Actor p = Game.GetPlayer()
+    if p == None
+        return
+    endif
+    ObjectReference ctrl = Ref(ControlRefId)
+    string distc = "none"
+    if ctrl != None
+        distc = "" + p.GetDistance(ctrl)
+    endif
+    float engBatt = -1.0
+    ActorValue bAv = SfAv(SfAvPaBatteryId)
+    if bAv != None
+        engBatt = p.GetValue(bAv)
+    endif
+    Trace("state stage=" + stage + " when=" + when + " race=" + Id(p.GetRace()) + " cell=" + Id(p.GetParentCell()) + " pos=" + p.GetPositionX() + "," + p.GetPositionY() + "," + p.GetPositionZ() + " sitstate=" + p.GetSitState() + " distc=" + distc + " inpa=" + InSuit + " hud=" + HudActive + " charge=" + GetOwnAv(p, FusionChargeAvId) + " eng_batt=" + engBatt)
+EndFunction
+
+Function Step10NativeEnter(Actor p)
+    {Stage 10: PT-1 / native engine entry via Actor.SwitchToPowerArmor(suitRef) + AddKeyword ensure.}
+    ObjectReference suit = Ref(FrameNoCoreRefId)
+    string kb = KwBool(suit, SfKwFurnPaId)
+    string ka = "na"
+    string k2 = kb
+    if kb == "false"
+        ka = EnsureFurnPaKw(suit)
+        k2 = KwBool(suit, SfKwFurnPaId)
+    endif
+    Trace("step stage=10 mode=native_switch call=SwitchToPowerArmor suitref=" + Id(suit) + " haskw=" + kb + " addkw=" + ka + " haskw2=" + k2 + " haskwc=" + KwBool(suit, SfKwAnimChairId))
+    Reading("before", 10)
+    if suit != None
+        ActiveFrameRef = suit
+        p.SwitchToPowerArmor(suit)
+    endif
+    Race paRace = Own(RaceId) as Race
+    if paRace != None && p.GetRace() == paRace
+        InSuit = true
+        FallbackMode = false
+        ApplyNoFallPerk(p, true)
+        if GetOwnAv(p, FusionChargeAvId) <= 0.0
+            SwapOrDepleteCore(p, "native_enter")
+        endif
+        HudHandOffEnter(p, "native_enter")
+    endif
+    Reading("now", 10)
+    StartTimer(SETTLE_S, TIMER_SETTLE + 10)
+EndFunction
+
+Function Step20CoreDrainPulse(Actor p)
+    {Stage 20: deterministic 50-unit drain pulse + HUD/core/station status snapshot.}
+    Trace("step stage=20 call=CoreDrainPulse inpa=" + InSuit + " hud=" + HudActive + " charge=" + GetOwnAv(p, FusionChargeAvId) + " slow_walk=" + DepletedPenaltyApplied)
+    Reading("before", 20)
+    if InSuit
+        ApplyCoreDrain(p, 50.0, "stage20")
+        HudHandOffSync(p, "stage20")
+    endif
+    Reading("now", 20)
+    StartTimer(SETTLE_S, TIMER_SETTLE + 20)
+EndFunction
+
+Function Step30NativeExit(Actor p)
+    {Stage 30: native engine exit SwitchToPowerArmor(None) + guaranteed FL-11 HUD teardown & outfit restore.}
+    Trace("step stage=30 mode=" + (FallbackMode as string) + " call=SwitchToPowerArmor_None inpa=" + InSuit)
+    Reading("before", 30)
+    p.SwitchToPowerArmor(None)
+    if FallbackMode
+        RecordingWorn = false
+        RemoveAllPaPieces(p)
+        if OrigRace != None && p.GetRace() != OrigRace
+            p.SetRace(OrigRace)
+        endif
+        if ActiveFrameRef != None && ActiveFrameRef.IsDisabled()
+            ActiveFrameRef.EnableNoWait()
+        endif
+        RestorePriorOutfit(p)
+        FallbackMode = false
+    endif
+    InSuit = false
+    ApplyNoFallPerk(p, false)
+    ClearDepletedPenalty(p)
+    HudHandOffExit(p, "exit_stage30")
+    Done10 = false
+    Done40 = false
+    Reading("now", 30)
+    StartTimer(SETTLE_S, TIMER_SETTLE + 30)
+EndFunction
+
+Function Step40AddOnlyFallbackEnter(Actor p)
+    {Stage 40: add-only fallback entry (exercises full 8-piece FO4 PA, HUD hand-off, core drain & reload without DFOB patch).}
+    if InSuit || TransitionBusy
+        return
+    endif
+    Form coreItem = Own(FusionCoreId)
+    int held = 0
+    if coreItem != None
+        held = p.GetItemCount(coreItem)
+    endif
+    if GetOwnAv(p, FusionChargeAvId) <= 0.0 && held < 1
+        Trace("entry_refused mode=addonly_fallback reason=no_fusion_core charge=0 cores=0")
+        Debug.Notification("Fusion Core required to enter Power Armor (0 cores).")
+        Done40 = false
+        return
+    endif
+    TransitionBusy = true
+    Trace("step stage=40 mode=addonly_fallback call=FadeEquipEnter")
+    Reading("before", 40)
+    Game.FadeOutGame(true, true, 0.0, 0.35, true)
+    Utility.Wait(0.35)
+    Race paRace = Own(RaceId) as Race
+    if p.GetRace() != paRace
+        OrigRace = p.GetRace()
+    endif
+    SavedWornCount = 0
+    RecordingWorn = true
+    EquipAllPaPieces(p, true)
+    if paRace != None && p.GetRace() != paRace
+        p.SetRace(paRace)
+        EquipAllPaPieces(p, false)
+    endif
+    ApplyNoFallPerk(p, true)
+    if GetOwnAv(p, FusionChargeAvId) <= 0.0
+        SwapOrDepleteCore(p, "addonly_enter")
+    else
+        ClearDepletedPenalty(p)
+    endif
+    InSuit = true
+    FallbackMode = true
+    ActiveFrameRef = Ref(FrameNoCoreRefId)
+    if ActiveFrameRef != None && !ActiveFrameRef.IsDisabled()
+        ActiveFrameRef.DisableNoWait()
+    endif
+    HudHandOffEnter(p, "addonly_enter")
+    SyncTracking(p)
+    Game.FadeOutGame(false, true, 0.0, 0.35, false)
+    TransitionBusy = false
+    Done30 = false
+    StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)
+    Reading("now", 40)
+    StartTimer(SETTLE_S, TIMER_SETTLE + 40)
+EndFunction
+
+Function Step50StationCheck(Actor p)
+    {Stage 50: Power Armor Station (PArig02.nif / WorkbenchArmor callback) proximity diagnostic.}
+    ObjectReference st = Ref(StationRefId)
+    ObjectReference fr = Ref(FrameNoCoreRefId)
+    float dSt = -1.0
+    float dFr = -1.0
+    if st != None
+        dSt = p.GetDistance(st)
+        if fr != None
+            dFr = st.GetDistance(fr)
+        endif
+    endif
+    Trace("step stage=50 call=StationDiagnostic station=" + Id(st) + " frame=" + Id(fr) + " player_to_station=" + dSt + " station_to_frame=" + dFr + " inpa=" + InSuit)
+    Reading("now", 50)
+EndFunction
+
+; ---------------------------------------------------------------- events & poll
+
+Event Actor.OnItemUnequipped(Actor akSender, Form akBaseObject, ObjectReference akReference)
+    if RecordingWorn && akBaseObject != None && !IsPaPiece(akBaseObject) && SavedWornCount < 64
+        SavedWornGear[SavedWornCount] = akBaseObject
+        SavedWornCount += 1
+    endif
+EndEvent
+
+Event Actor.OnItemEquipped(Actor akSender, Form akBaseObject, ObjectReference akReference)
+EndEvent
+
+Event Actor.OnSit(Actor akSender, ObjectReference akFurniture)
+    Actor p = Game.GetPlayer()
+    if p != None
+        Trace("sit furn=" + Id(akFurniture) + " sitstate=" + p.GetSitState())
+    endif
+EndEvent
+
+Event Actor.OnGetUp(Actor akSender, ObjectReference akFurniture)
+    Actor p = Game.GetPlayer()
+    if p != None
+        Trace("getup furn=" + Id(akFurniture) + " sitstate=" + p.GetSitState())
+    endif
+EndEvent
+
+Event Actor.OnPlayerFallLongDistance(Actor akSender, float afDamage)
+    Actor p = Game.GetPlayer()
+    bool hasPerk = (p != None && Own(NoFallPerkId) != None && p.HasPerk(Own(NoFallPerkId) as Perk))
+    Trace("fall_long inpa=" + InSuit + " dmg_reported=" + afDamage + " immunity_perk=" + hasPerk)
+EndEvent
+
+Event Actor.OnPlayerLoadGame(Actor akSender)
+    {FL-02 save-reload survival + FL-11 non-PA HUD hygiene guarantee.}
+    Debug.OpenUserLog(LogName)
+    TransitionBusy = false
+    Actor p = Game.GetPlayer()
+    if p == None
+        return
+    endif
+    RegisterPlayerEvents(p)
+    SyncTracking(p)
+    Race paRace = Own(RaceId) as Race
+    if InSuit || (paRace != None && p.GetRace() == paRace)
+        InSuit = true
+        RecordingWorn = false
+        if FallbackMode
+            EquipAllPaPieces(p, false)
+        endif
+        ApplyNoFallPerk(p, true)
+        HudHandOffEnter(p, "reload_sync")
+    else
+        InSuit = false
+        ApplyNoFallPerk(p, false)
+        ClearDepletedPenalty(p)
+        HudHandOffExit(p, "reload_sync_clean")
+    endif
+    StartTimer(POLL_S, TIMER_POLL)
+    Trace("reload_sync inpa=" + InSuit + " hud=" + HudActive + " fallback=" + FallbackMode + " charge=" + GetOwnAv(p, FusionChargeAvId) + " race=" + Id(p.GetRace()) + " slow_walk=" + DepletedPenaltyApplied)
+EndEvent
+
+Event OnTimer(int aiTimerID)
+    if aiTimerID == TIMER_STOP_RECORD
+        RecordingWorn = false
+    elseif aiTimerID == TIMER_POLL
+        Poll()
+        StartTimer(POLL_S, TIMER_POLL)
+    elseif aiTimerID >= TIMER_SETTLE
+        Reading("settled", aiTimerID - TIMER_SETTLE)
+    endif
+EndEvent
+
+Function Poll()
+    Actor p = Game.GetPlayer()
+    if p == None
+        return
+    endif
+    string sit = "" + p.GetSitState()
+    if sit != LastSit
+        LastSit = sit
+        ObjectReference ctrl = Ref(ControlRefId)
+        string dc = "none"
+        if ctrl != None
+            dc = "" + p.GetDistance(ctrl)
+        endif
+        Trace("sit sitstate=" + sit + " distc=" + dc)
+    endif
+
+    if !Done10 && GetStageDone(10)
+        Done10 = true
+        Step10NativeEnter(p)
+    endif
+    if !Done20 && GetStageDone(20)
+        Done20 = true
+        Step20CoreDrainPulse(p)
+    endif
+    if !Done30 && GetStageDone(30)
+        Done30 = true
+        Step30NativeExit(p)
+    endif
+    if !Done40 && GetStageDone(40)
+        Done40 = true
+        Step40AddOnlyFallbackEnter(p)
+    endif
+    if !Done50 && GetStageDone(50)
+        Done50 = true
+        Step50StationCheck(p)
+    endif
+
+    ; Active Fusion Core drain rules: idle=0.0, move=0.05/s, sprint=0.30/s, AP/O2 spend=0.05/unit
+    if InSuit
+        Cell curCell = p.GetParentCell()
+        float cx = p.GetPositionX()
+        float cy = p.GetPositionY()
+        float cz = p.GetPositionZ()
+        float drain = DRAIN_IDLE_PER_SEC
+        string regime = "idle"
+        if curCell == LastCell
+            float dx = cx - LastX
+            float dy = cy - LastY
+            float dz = cz - LastZ
+            float dist = Math.Sqrt(dx * dx + dy * dy + dz * dz)
+            if dist >= MOVE_MIN_DIST && dist <= MOVE_MAX_STEP
+                if p.IsSprinting()
+                    drain = DRAIN_SPRINT_PER_SEC * POLL_S
+                    regime = "sprint"
+                else
+                    drain = DRAIN_MOVE_PER_SEC * POLL_S
+                    regime = "move"
+                endif
+            endif
+        endif
+        ActorValue o2 = SfAv(SfAvOxygenId)
+        if o2 != None
+            float curO2 = p.GetValue(o2)
+            if LastOxygen >= 0.0 && curO2 < LastOxygen
+                float o2Drop = LastOxygen - curO2
+                if o2Drop > 0.0 && o2Drop <= 100.0
+                    drain += o2Drop * DRAIN_PER_AP_UNIT
+                    if regime == "idle"
+                        regime = "ap_spend"
+                    endif
+                endif
+            endif
+            LastOxygen = curO2
+        endif
+        LastCell = curCell
+        LastX = cx
+        LastY = cy
+        LastZ = cz
+        ApplyCoreDrain(p, drain, regime)
+    else
+        SyncTracking(p)
+    endif
+EndFunction

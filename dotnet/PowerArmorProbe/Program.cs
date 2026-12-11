@@ -83,7 +83,7 @@ catch (PowerArmorProbe.Refusal r)
     Console.Error.WriteLine("refused: " + r.Message);
     return 1;
 }
-Console.Error.WriteLine("usage: PowerArmorProbe build <Starfield.esm> <out dir> [--control <edid>] [--with-hand] [--frame-art <edid>] [--piece-art <edid>] [--pack-art <edid>] [--variant race,furniture,keyword,armor] [--armor <edid>] [--kw-first] | " +
+Console.Error.WriteLine("usage: PowerArmorProbe build <Starfield.esm> <out dir> [--control <edid>] [--with-hand] [--frame-art <edid>] [--piece-art <edid>] [--pack-art <edid>] [--variant race,furniture,keyword,armor,pabptd] [--armor <edid>] [--kw-first] | " +
                         "check <plugin> <Starfield.esm> [same options] | fixture <out dir>");
 return 2;
 
@@ -121,13 +121,32 @@ static class PowerArmorProbe
         ["race"] = "PowerArmorRace_DO", ["furniture"] = "PowerArmorDefaultFrameFurniture_DO", ["keyword"] = "PowerArmorArmorKeyword_DO",
         ["armor"] = "PowerArmorDefaultFrameArmor_DO",
     };
+    const string BptdVariant = "pabptd";
+    const uint BodyPartDataId = 0x812;
+    const string BodyPartDataEdid = "FO4SF_PABodyPartData", HumanBptdEdid = "HumanBodyPartData";
+    static readonly (uint Av, string Name, BodyPart.PartType[] Parts)[] PaConditions =
+    {
+        (0x2EF, "PowerArmorHeadCondition", new[] { BodyPart.PartType.Head1 }),
+        (0x2F0, "PowerArmorTorsoCondition", new[] { BodyPart.PartType.Torso }),
+        (0x2F1, "PowerArmorLeftArmCondition", new[] { BodyPart.PartType.LeftArm1 }),
+        (0x35D, "PowerArmorRightArmCondition", new[] { BodyPart.PartType.RightArm1 }),
+        (0x35E, "PowerArmorLeftLegCondition", new[] { BodyPart.PartType.LeftLeg1, BodyPart.PartType.LeftFoot }),
+        (0x388, "PowerArmorRightLegCondition", new[] { BodyPart.PartType.RightLeg1, BodyPart.PartType.RightFoot }),
+    };
+    static FormKey? PaAvFor(BodyPart.PartType t)
+    {
+        foreach (var (av, _, parts) in PaConditions) if (parts.Contains(t)) return Sf(av);
+        return null;
+    }
+    static string Hex(FormKey? k) => k is { } f && !f.IsNull ? $"{f.ID:X6}:{f.ModKey.FileName}" : "none";
     public static List<string> ParseVariants(string list)
     {
         var v = list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToList();
-        var bad = v.Where(x => !Dobj.ContainsKey(x)).ToList();
-        if (bad.Count > 0) throw new Refusal($"unknown variant {string.Join(", ", bad)} (race, furniture, keyword, armor)");
+        var bad = v.Where(x => !Dobj.ContainsKey(x) && x != BptdVariant).ToList();
+        if (bad.Count > 0) throw new Refusal($"unknown variant {string.Join(", ", bad)} (race, furniture, keyword, armor, pabptd)");
         return v;
     }
+    static List<string> DobjVariants(List<string> variants) => variants.Where(Dobj.ContainsKey).ToList();
     static FormKey Target(string variant) => variant switch
     {
         "race" => Own(RaceId), "furniture" => Own(SuitId), "armor" => Own(FrameArmorId), _ => Own(ArmorKeywordId),
@@ -215,6 +234,32 @@ static class PowerArmorProbe
         race.Name = RaceName;
         mod.Races.Add(race);
 
+        string bptdNote = "";
+        if (variants.Contains(BptdVariant))
+        {
+            var humanBptd = One(sf.BodyParts, HumanBptdEdid, "BPTD");
+            if (humanRace.BodyPartData.FormKey != humanBptd.FormKey)
+                throw new Refusal($"{HumanRaceEdid} uses body part data {humanRace.BodyPartData.FormKey}, not {HumanBptdEdid} {humanBptd.FormKey}: the copy would not be the race's own");
+            var bptd = (BodyPartData)humanBptd.Duplicate(Own(BodyPartDataId));
+            bptd.EditorID = BodyPartDataEdid;
+            var set = new List<string>();
+            foreach (var (av, name, types) in PaConditions)
+            {
+                var hits = bptd.Parts.Where(p => types.Contains(p.Type)).ToList();
+                if (hits.Count == 0)
+                    throw new Refusal($"{HumanBptdEdid} has no part of type {string.Join("/", types)} for {name} {av:X3}");
+                foreach (var part in hits)
+                {
+                    set.Add($"{part.PartNode} ({part.Type}) {part.ActorValue.FormKeyNullable?.ToString() ?? "none"} -> {Sf(av)}");
+                    part.ActorValue.SetTo(Sf(av));
+                }
+            }
+            mod.BodyParts.Add(bptd);
+            race.BodyPartData.SetTo(bptd.FormKey);
+            bptdNote = $"; BPTD {BodyPartDataEdid} {bptd.FormKey} = copy of {humanBptd.EditorID} {humanBptd.FormKey} ({bptd.Parts.Count} parts), " +
+                       $"set: {string.Join("; ", set)}; RACE {RaceEdid} body part data -> {bptd.FormKey}";
+        }
+
         // the entry kit (FAL-361): a furniture of ours that is the control's fields and no keyword, the value, the frame and the pieces
         var entry = (Furniture)control.Duplicate(Own(EntryFurnId), new Furniture.TranslationMask(defaultOn: true) { Name = false });
         entry.EditorID = EntryFurnEdid;
@@ -265,7 +310,7 @@ static class PowerArmorProbe
         // the default objects a variant overrides: the vanilla record, only its Object pointing at ours
         if (variants.Contains("keyword"))
             mod.Keywords.Add(new Keyword(Own(ArmorKeywordId), Release) { EditorID = ArmorKeywordEdid });
-        foreach (var v in variants)
+        foreach (var v in DobjVariants(variants))
         {
             var d = One(sf.DefaultObjects, Dobj[v], "DFOB");
             var o = d.DeepCopy();                                        // the same FormKey: an override
@@ -358,7 +403,8 @@ static class PowerArmorProbe
         Console.WriteLine($"wrote {path} ({new FileInfo(path).Length:N0} bytes): CELL {CellEdid} {cell.FormKey}, FURN {SuitEdid} = copy of " +
                           $"{control.EditorID} {control.FormKey} + {kw.EditorID} {kw.FormKey}, control reference of {control.EditorID}, " +
                           $"RACE {RaceEdid} = copy of {humanRace.EditorID} {humanRace.FormKey}, QUST {HandQuestEdid} (start game enabled: {WithHand}), QUST {EntryQuestEdid}, FURN {EntryFurnEdid}, AVIF {InPaEdid}, ARMO {FrameEdid} / {PieceHelmEdid} / {PieceTorsoEdid} (art: frame {FrameArt ?? "none"}, pieces {PieceArt ?? "none"}), QUST {QuestEdid} stages [{string.Join(",", Stages)}]" +
-                          frameNote + (variants.Count == 0 ? "" : "; variant " + string.Join(",", variants) + ": " + string.Join(", ", variants.Select(v => $"{Dobj[v]} -> {Target(v)}"))));
+                          frameNote + bptdNote + (variants.Count == 0 ? "" : "; variant " + string.Join(",", variants) + ": " +
+                          string.Join(", ", DobjVariants(variants).Select(v => $"{Dobj[v]} -> {Target(v)}"))));
         return 0;
     }
 
@@ -430,8 +476,9 @@ static class PowerArmorProbe
             Need(fa.ArmorRating == tmpl.ArmorRating && fa.Value == tmpl.Value, "the frame armor's rating or value differs from the armor it copies");
         }
         var dobjs = mod.DefaultObjects.ToList();
-        Need(dobjs.Count == variants.Count, $"{dobjs.Count} default object override(s), {variants.Count} variant(s) ({string.Join(",", variants)})");
-        foreach (var v in variants)
+        var dv = DobjVariants(variants);
+        Need(dobjs.Count == dv.Count, $"{dobjs.Count} default object override(s), {dv.Count} default object variant(s) ({string.Join(",", dv)})");
+        foreach (var v in dv)
         {
             var vanilla = One(sf.DefaultObjects, Dobj[v], "DFOB");
             var got = dobjs.FirstOrDefault(d => d.FormKey == vanilla.FormKey);
@@ -462,7 +509,42 @@ static class PowerArmorProbe
 
         var race = mod.Races.SingleOrDefault();
         Need(race?.FormKey == Own(RaceId) && race.EditorID == RaceEdid, "not exactly our RACE");
-        if (race != null) Console.WriteLine($"  RACE {race.EditorID} {race.FormKey} (copy of {humanRace.EditorID} {humanRace.FormKey}) name {race.Name?.String}");
+        if (race != null) Console.WriteLine($"  RACE {race.EditorID} {race.FormKey} (copy of {humanRace.EditorID} {humanRace.FormKey}) name {race.Name?.String} body part data {race.BodyPartData.FormKeyNullable?.ToString() ?? "none"}");
+
+        var bptds = mod.BodyParts.ToList();
+        bool wantBptd = variants.Contains(BptdVariant);
+        Need(bptds.Count == (wantBptd ? 1 : 0), $"{bptds.Count} body part data record(s) of ours, {(wantBptd ? 1 : 0)} expected");
+        if (!wantBptd && race != null)
+            Need(race.BodyPartData.FormKeyNullable == humanRace.BodyPartData.FormKeyNullable, $"{RaceEdid}'s body part data is not {HumanRaceEdid}'s own");
+        if (wantBptd && bptds.Count == 1)
+        {
+            var humanBptd = One(sf.BodyParts, HumanBptdEdid, "BPTD");
+            var b = bptds[0];
+            var allowed = PaConditions.Select(c => Sf(c.Av)).ToHashSet();
+            var vparts = humanBptd.Parts.ToList();
+            var parts = b.Parts.ToList();
+            Console.WriteLine($"  BPTD {b.EditorID} {b.FormKey} (copy of {humanBptd.EditorID} {humanBptd.FormKey}) {parts.Count} parts (vanilla {vparts.Count})");
+            Need(b.FormKey == Own(BodyPartDataId) && b.EditorID == BodyPartDataEdid, "not exactly our BPTD");
+            Need(race?.BodyPartData.FormKeyNullable == Own(BodyPartDataId), $"{RaceEdid} does not point at {BodyPartDataEdid} {Own(BodyPartDataId)}");
+            Need(humanRace.BodyPartData.FormKeyNullable == humanBptd.FormKey, $"{HumanRaceEdid} does not use {HumanBptdEdid}: the copy is not the race's own");
+            Need(parts.Count == vparts.Count, "the BPTD's part count differs from the vanilla one");
+            var seen = new HashSet<FormKey>();
+            for (int i = 0; i < Math.Min(parts.Count, vparts.Count); i++)
+            {
+                var (p, v) = (parts[i], vparts[i]);
+                var got = p.ActorValue.FormKeyNullable;
+                var want = PaAvFor(p.Type) ?? v.ActorValue.FormKeyNullable;
+                Console.WriteLine($"    part {i} {p.PartNode} type {p.Type} ({(int)p.Type}) actor value {Hex(got)} (vanilla {Hex(v.ActorValue.FormKeyNullable)})");
+                Need(p.Type == v.Type && p.PartNode == v.PartNode, $"part {i} is not the vanilla part {v.PartNode} ({v.Type})");
+                Need(got == want, $"part {i} {p.PartNode} ({p.Type}) actor value {Hex(got)}, {Hex(want)} expected");
+                if (got is { } g && g != v.ActorValue.FormKeyNullable)
+                    Need(allowed.Contains(g), $"part {i} {p.PartNode} carries {Hex(g)}: only the six raw Starfield.esm ids 2EF 2F0 2F1 35D 35E 388 are allowed");
+                if (got is { } h && allowed.Contains(h)) seen.Add(h);
+            }
+            var missing = allowed.Where(a => !seen.Contains(a)).ToList();
+            Need(missing.Count == 0, $"the BPTD lacks {string.Join(", ", missing.Select(m => Hex(m)))} (all six power armor values are needed)");
+            Console.WriteLine($"  BPTD power armor values: {string.Join(", ", PaConditions.Select(c => $"{c.Name} {Hex(Sf(c.Av))} on [{string.Join(", ", parts.Where(p => p.ActorValue.FormKeyNullable == Sf(c.Av)).Select(p => p.PartNode))}]"))}");
+        }
 
         // the entry kit (FAL-361): the furniture is the control's fields and NO keyword, the value, the frame and the pieces
         var entry = mod.Furniture.FirstOrDefault(f => f.FormKey == Own(EntryFurnId));
@@ -578,7 +660,22 @@ static class PowerArmorProbe
         mod.DefaultObjects.Add(new DefaultObject(Sf(0x05C254), Release) { EditorID = "PowerArmorRace_DO" });
         mod.DefaultObjects.Add(new DefaultObject(Sf(0x22BC97), Release) { EditorID = "PowerArmorDefaultFrameFurniture_DO" });
         mod.DefaultObjects.Add(new DefaultObject(Sf(0x140C44), Release) { EditorID = "PowerArmorArmorKeyword_DO" });
-        mod.Races.Add(new Race(Sf(0x013746), Release) { EditorID = HumanRaceEdid });
+        var hbptd = new BodyPartData(Sf(0x003481), Release) { EditorID = HumanBptdEdid };
+        foreach (var (node, type, av) in new (string, int, uint)[]
+        {
+            ("COM", 19, 0), ("C_BackPack", 20, 0x373), ("R_Thigh", 13, 0x38E), ("L_Thigh", 10, 0x38D), ("L_Biceps", 6, 0x38B),
+            ("R_Biceps", 8, 0x38C), ("C_Neck", 3, 0), ("R_Foot", 24, 0x38E), ("L_Foot", 23, 0x38D), ("Camera", 21, 0),
+            ("C_Spine", 0, 0x38F), ("C_Head", 1, 0x38A), ("Root", 18, 0),
+        })
+        {
+            var part = new BodyPart { PartNode = node, Type = (BodyPart.PartType)type, HealthPercent = new Percent(1.0) };
+            if (av != 0) part.ActorValue.SetTo(Sf(av));
+            hbptd.Parts.Add(part);
+        }
+        mod.BodyParts.Add(hbptd);
+        var hrace = new Race(Sf(0x013746), Release) { EditorID = HumanRaceEdid };
+        hrace.BodyPartData.SetTo(hbptd.FormKey);
+        mod.Races.Add(hrace);
         mod.Armors.Add(new Armor(Sf(0x0A0001), Release) { EditorID = "SynthPlainArmor", ArmorRating = 7, Value = 33,
             Keywords = new ExtendedList<IFormLinkGetter<IKeywordGetter>> { new FormLink<IKeywordGetter>(other.FormKey) } });
         mod.DefaultObjects.Add(new DefaultObject(Sf(0x15503E), Release) { EditorID = "PowerArmorDefaultFrameArmor_DO" });

@@ -19,7 +19,7 @@ Scriptname FO4SF_PAProbeQuest extends Quest
 
 ; ---------------------------------------------------------------- the layout (dotnet/PowerArmorProbe/Program.cs)
 
-int Version = 1
+int Version = 2            ; 2: the avforms reading at init (PT-1)
 string LogName = "FO4SFPAProbe"
 string ProbePlugin = "FO4SFPowerArmorProbe.esm"
 int CellId = 0x800          ; CELL FO4SF_PAProbeCell
@@ -48,6 +48,7 @@ Event OnInit()
     OrigRace = p.GetRace()
     Trace("init version=" + Version + " quest=" + GetFormID() + " installed=" + Game.IsPluginInstalled(ProbePlugin))
     Trace("start suitref=" + Id(Ref(SuitRefId)) + " controlref=" + Id(Ref(ControlRefId)) + " pa_race=" + Id(Game.GetFormFromFile(RaceId, ProbePlugin)) + " orig_race=" + Id(OrigRace))
+    AvForms()
     Reading("start", 0)
     StartTimer(POLL_S, TIMER_POLL)
 EndEvent
@@ -75,6 +76,12 @@ ObjectReference Function Ref(int id)
 EndFunction
 
 ; ---------------------------------------------------------------- readings
+
+Function AvForms()
+    {PT-1 init reading: check whether the six engine-created power armor condition actor values resolve via Starfield.esm ids.}
+    string sf = "Starfield.esm"
+    Trace("avforms av_head=" + Id(Game.GetFormFromFile(0x2EF, sf)) + " av_torso=" + Id(Game.GetFormFromFile(0x2F0, sf)) + " av_larm=" + Id(Game.GetFormFromFile(0x2F1, sf)) + " av_rarm=" + Id(Game.GetFormFromFile(0x35D, sf)) + " av_lleg=" + Id(Game.GetFormFromFile(0x35E, sf)) + " av_rleg=" + Id(Game.GetFormFromFile(0x388, sf)))
+EndFunction
 
 int Function WornCount(Actor p)
     {The number of armor slots with an item worn, -1 when Actor.GetWornItem is not declared or does not compile.}
