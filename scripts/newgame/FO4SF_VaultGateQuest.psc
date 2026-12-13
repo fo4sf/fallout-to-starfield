@@ -29,7 +29,8 @@ int Property OldGateId = 0x001317 Auto Const
 string Property OldGatePlugin = "FO4Port.esm" Auto Const
 
 float Property OpenRadius = 2.2 Auto Const
-{Metres from the gate's line at which it opens. A run covers about 0.7 m per look.}
+{Metres from the gate's line at which it opens. A look is the interval plus about five frames of reads (the two cell
+ reads and the player's position): near 0.2 s at 60 frames a second, about 1 m of a run. UNPROVEN in game.}
 float Property CloseRadius = 3.5 Auto Const
 float Property SideReach = 1.0 Auto Const
 {How far past either hinge, along the gate's line, still counts as walking at the gate.}
@@ -48,6 +49,11 @@ string LogName = "fo4sf_gate"
 bool captured = False
 float closedA = 0.0
 float closedB = 0.0
+float hingeAX = 0.0
+float hingeAY = 0.0
+float hingeAZ = 0.0
+float hingeBX = 0.0
+float hingeBY = 0.0
 bool open = False
 int openSide = 0
 float leftAt = -1.0
@@ -92,18 +98,26 @@ float Function Look(Actor player)
         captured = True
         closedA = LeafA.GetAngleZ()
         closedB = LeafB.GetAngleZ()
-        Trace("closed angles a=" + closedA + " b=" + closedB)
+        hingeAX = LeafA.GetPositionX()
+        hingeAY = LeafA.GetPositionY()
+        hingeAZ = LeafA.GetPositionZ()
+        hingeBX = LeafB.GetPositionX()
+        hingeBY = LeafB.GetPositionY()
+        Trace("closed angles a=" + closedA + " b=" + closedB + " hinge_a=" + hingeAX + " " + hingeAY + " " + hingeAZ + " hinge_b=" + hingeBX + " " + hingeBY)
     endif
-    float ax = LeafA.GetPositionX()
-    float ay = LeafA.GetPositionY()
-    float bx = LeafB.GetPositionX()
-    float by = LeafB.GetPositionY()
+    ; the hinges never move (a leaf turns about its own origin): read once, with the closed angles. Each read of a
+    ; reference is answered about once a frame (FO4SF_MapMarkers, 31 Oct), so a look that read both leaves every time
+    ; took ten frames and a running player covered well over a metre between looks (second reader, 13 Dec)
+    float ax = hingeAX
+    float ay = hingeAY
+    float bx = hingeBX
+    float by = hingeBY
     float px = player.GetPositionX()
     float py = player.GetPositionY()
     float across = GateAcross(ax, ay, bx, by, px, py)
     float along = GateAlong(ax, ay, bx, by, px, py)
     float half = GateHalfWidth(ax, ay, bx, by)
-    float dz = player.GetPositionZ() - LeafA.GetPositionZ()
+    float dz = player.GetPositionZ() - hingeAZ
     float reach = across
     if reach < 0.0
         reach = -reach
