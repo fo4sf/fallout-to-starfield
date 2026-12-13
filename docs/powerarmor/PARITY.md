@@ -1,0 +1,38 @@
+# Power armor and Concord roof: parity lines (D-RULE-13)
+
+One line per behaviour copied from Fallout 4, or deliberately not copied, in the 13 Dec 2026 trace build (lane
+"pa-concord"). Evidence ids are `n=` lines of the owner's Fallout 4 run of 13 Dec 2026 (the logger's own counter)
+and Fallout 4 script names; the run, its frames and the script sources are private and are not in this repository.
+A line counts once a second reader has it: none of these has one yet, and none has been run in the game.
+
+Scripts: `scripts/powerarmor/port/FO4SF_PAPortQuest.psc` (PA lines), `scripts/mission/FO4SF_Min00Quest.psc` (MI lines).
+Checks: `tests/test_trace_pa_concord.py`.
+
+## The roof armor and the suit
+
+| id | Fallout 4 | evidence | ours | known gap |
+|---|---|---|---|---|
+| PA-01 | The museum-roof armor is a furniture the player can press, in every mode; only its objective lines are mission | n=2270 (first press from about 1.5 m behind it), n=2276 (the furniture's own script answers) | Near the roof the port's frame furniture is stood on the scenery armor's spot with its heading, and the scenery is switched off and kept off. No mission stage is read | Never run in game. The prompt text is whatever the game shows for this furniture (Fallout 4: "ENTER / TRANSFER"). The frame is not a container: no list of its parts, no TRANSFER |
+| PA-02 | Press 1 with a core in the pack and none in the armor: one core goes in, the weapon is put away, every control but looking is off, free again after 3.4 s; its own safety timer frees after 16 s; a second item event is not a second core | n=2271 (stage at the instant the core lands), n=2272 (weapon away), n=2273 (controls), n=2276-2277 (free); PowerArmorBatteryInsertScript (16 s, the double-count guard) | Same order and the same numbers on timers: one core removed (the port's item first, else the first build's), charge set to 100, weapon sheathed, the same control set locked for 3.4 s, 16 s safety, a second event ignored while the first runs, a save or load frees the controls | No hand animation (the 3.4 s is a timer, not the animation's end). The core is a number on the player, not an item in the armor, so it cannot be taken back out |
+| PA-03 | Press 2 with a core in the armor: moving, camera switch and menus off, a 7.1 s climb-in, then the suit; does nothing in another suit or with no core in the armor | n=2278-2280 (press, controls), n=2285-2304 (climb-in, pieces on), n=2305-2312 (dials, control); MQ102PowerArmorScript | The same three controls locked for 7.1 s, then the port's add-only entry (short black, pieces on, race swapped); refused in a suit; with no core it is press 1 or a one-line refusal | No climb-in animation: 7.1 s standing, then a 0.35 s black. Fallout 4 frees the player 8.3 s after the press, ours about 7.5 s. Pieces come from nothing, not from the armor |
+| PA-04 | The mission is told at the press, not at the end of the climb | n=2278-2279 (both quests' stages at the second press), n=2283 | The mission's function is called by name at press 1, at press 2 and again when the suit is on; the mission also looks for itself once a second | The call is by name and nothing waits for it; if the mission script is absent nothing happens (wanted in modes without missions) |
+| PA-05 | Leaving the suit: hold the use key | NOT IN THE RUN (only the hint "Hold [E] to exit" was seen, n=2308; the owner never left the suit, n=2559) | One guarded way out: nothing unless in the suit; the frame is stood 1.2 m behind the player facing the player's way; presses are ignored for 2 s; the core stays in the frame, so one press re-enters. The test stages are one-shot (the old enter, exit, enter loop is gone) | Fallout 4's order, timing and where it leaves the frame are UNPROVEN: 1.2 m and 2 s are our own numbers. A script cannot read a held key: nothing in the game calls the way out yet (it waits for a native caller of `RequestExitGlobal`) |
+| PA-06 | The Vertibird minigun: below Strength 8 a message and nothing else, and it can be tried again; otherwise the prop goes, 1290 rounds and the gun are given without a notice, the gun is put in the hands; the mission is told only if it runs | n=2316 (pressed), n=2317-2324 (30 + 60 + 1200 rounds, gun added and equipped, stage); MQ03MinigunScript | The prop already on the roof is listened to; in the suit (either build's) it is switched off, 1290 rounds and the minigun are given silently and equipped, the mission is told by name; out of the suit a line is shown and it can be tried again | "In the suit" stands in for Strength 8. No mount or fail sound. Our own refusal words, not Fallout 4's message |
+
+## The mission's roof steps
+
+| id | Fallout 4 | evidence | ours | known gap |
+|---|---|---|---|---|
+| MI-01 | At the end of Preston's talk the pack is looked at once: any fusion core held sends the player straight to the armor; the gate line is closed without being shown, "Get a Fusion Core" is shown already ticked; the gate is not required | n=2223-2229 (four stage changes inside 0.18 s), n=2236 (objective states); QF_Min00 stages 45 and 50 | Same: talk end with a core held runs 40, 45, 50 at once, closes the gate line unshown, shows the core line ticked and "Put the Fusion Core in the Power Armor". A core picked after the talk no longer waits for the gate; one picked before the talk waits for the talk only | Both builds' core items count; a core of any other kind would not |
+| MI-02 | Core lands in the armor: "Put the Fusion Core in the Power Armor" ticked, "Enter the Power Armor" shown | n=2271, n=2283 | Same, on the armor's call or on the once-a-second look (a charge above 0) | If the core is taken back out Fallout 4 steps back; ours cannot (PA-02) |
+| MI-03 | Second press: "Enter the Power Armor" ticked, "Grab the Minigun" shown, skipped if a minigun is already held | n=2278-2283; QF_Min00 stage 60 | Same, stage 60 | The lines "Enter the Power Armor", "Grab the Minigun" and "Clear Concord of Hostiles" are new in the plugin builder; a mission plugin built before them counts the steps but shows nothing for these three |
+| MI-04 | Minigun taken: "Grab the Minigun" ticked, "Clear Concord of Hostiles" shown | n=2323-2329 | Same, stage 65 | As MI-03: not shown with a plugin built before these lines |
+| MI-05 | The street raiders attack when the roof is left; the Deathclaw follows; when it and every named raider are dead: "Clear Concord of Hostiles" ticked, "Report back to Preston" shown | n=2344-2345 (roof left), n=2393 (Deathclaw), n=2421-2427, n=2462-2470 (all dead) | Stage 80 when the roof has been left and every hostile the mission tracks is dead (the street and museum raiders). The roof is a plain box around it | The second street wave and the Deathclaw are NOT BUILT, so today the line ticks as soon as the roof is left. The box's edges are our own: Fallout 4's trigger box was not read; only the point where it fired is known |
+| MI-06 | Report to Preston: reward talk, then the group leaves for Sanctuary | n=2490-2535 | Pressing Preston at stage 80 runs the reward step that was written but never called; the group's walk starts when the player is next outdoors | Fallout 4 moves the group to the lobby and plays a scene first; ours does neither. Never run in game |
+
+## Not copied
+
+- The roof door stays a three-step move (one load in Fallout 4, n=2258-2267): pointing it at the roof itself is refused
+  by the shared placement guard, and the door scripts are outside this lane.
+- Preston's two room doors are opened by the mission as before. When the Concord mission is not running (modes without
+  story missions, D-WORLD-21) the power armor script opens their locks, because nothing else would.

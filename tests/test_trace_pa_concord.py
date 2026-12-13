@@ -923,5 +923,22 @@ class RoofMinigunAndNoStoryDoors(unittest.TestCase):
         self.assertTrue(h.room_door.locked and h.exit_door.locked)
 
 
+class ParityLines(unittest.TestCase):
+    """D-RULE-13: a line per behaviour copied from Fallout 4, each with its evidence and its known gap."""
+
+    def test_every_copied_behaviour_has_a_parity_line_with_evidence(self):
+        text = PARITY_MD.read_text(encoding="utf-8")
+        rows = [ln for ln in text.splitlines() if re.match(r"\|\s*(PA|MI)-\d\d\s*\|", ln)]
+        ids = [re.match(r"\|\s*((?:PA|MI)-\d\d)", ln).group(1) for ln in rows]
+        for want in ("PA-01", "PA-02", "PA-03", "PA-04", "PA-05", "PA-06", "MI-01", "MI-02", "MI-03", "MI-04", "MI-05", "MI-06"):
+            self.assertIn(want, ids)
+        for ln in rows:
+            cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+            self.assertEqual(len(cells), 5, ln)
+            self.assertTrue(all(cells), ln)
+            self.assertRegex(cells[2], r"n=\d+|NOT IN THE RUN", ln)
+        self.assertNotRegex(text, r"0x[0-9A-Fa-f]{7,}")           # no program addresses in Git
+
+
 if __name__ == "__main__":
     unittest.main()
