@@ -293,8 +293,12 @@ static class Mission
     public static readonly ushort[] FullStages = { 10, 20, 30, 35, 40, 45, 50, 60, 65, 70, 75, 80, 90, 100, 150, 200 };
     public static readonly ushort[] CodsworthFullStages = { 10, 20, 22, 24, 30, 32, 34, 36, 38, 40, 50, 100 };
     public static readonly short[] CodsworthFullChoiceEndStages = { 20, 22, 24, 30 };
+    // Trace-world lane (13 Dec 2026): Fallout 4 swaps "Go home" for "Talk to Codsworth" about 17 m from him; the script
+    // shows this objective only when the quest's TalkObjective property names it (scripts/mission/PARITY.md).
+    public const ushort CodsworthTalkObjective = 20;
     public static readonly (ushort Index, string Text)[] CodsworthFullExtraObjectives =
     {
+        (CodsworthTalkObjective, "Talk to Codsworth"),
         (30, "Search the Neighborhood with Codsworth"),
         (32, "Kill the Insects"),
         (34, "Kill the Insects"),
@@ -2096,7 +2100,10 @@ static class Mission
             cwScript.Properties.Add(CodsworthProp("CodsworthReply2Msg", new FormKey(modKey, CodsworthReply2MsgId)));
             cwScript.Properties.Add(CodsworthProp("TalkUseMessageBox", new FormKey(modKey, MissionTalkUseMessageBoxGlobId)));
             if (r11FullMission)
+            {
                 cwScript.Properties.Add(new SF.ScriptBoolProperty { Name = "EnableS3HouseSearch", Flags = SF.ScriptProperty.Flag.Edited, Data = true });
+                cwScript.Properties.Add(new SF.ScriptIntProperty { Name = "TalkObjective", Flags = SF.ScriptProperty.Flag.Edited, Data = CodsworthTalkObjective });
+            }
             cwScript.Properties.Add(BoolProp("MuteDuplicateObjectiveToasts", startCfg.MuteDuplicateObjectiveToasts));
             cwScript.Properties.Add(StrProp("LandingHandoff", startCfg.LandingHandoff));
             codsworthQuest.VirtualMachineAdapter = Adapter(cwScript);
@@ -3038,11 +3045,16 @@ static class Mission
                     {
                         Need(!cprops.ContainsKey("EnableS3HouseSearch"),
                              $"default build (--r11-full-mission 0) must not leak EnableS3HouseSearch onto {CodsworthQuestEdid}");
+                        Need(!cprops.ContainsKey("TalkObjective"),
+                             $"default build (--r11-full-mission 0) has no objective {CodsworthTalkObjective}: TalkObjective must not be on {CodsworthQuestEdid}");
                     }
                     else
                     {
                         Need(cprops.TryGetValue("EnableS3HouseSearch", out var es3) && es3 is SF.IScriptBoolPropertyGetter es3b && es3b.Data,
                              $"R11 full mission lacks EnableS3HouseSearch == true on {CodsworthQuestEdid}");
+                        Need(cprops.TryGetValue("TalkObjective", out var tko) && tko is SF.IScriptIntPropertyGetter tkoi && tkoi.Data == CodsworthTalkObjective &&
+                             cwq.Objectives.Any(o => o.Index == CodsworthTalkObjective),
+                             $"R11 full mission lacks TalkObjective == {CodsworthTalkObjective} (with its objective) on {CodsworthQuestEdid}");
                     }
                     var wantCfgCw = LoadMissionStartConfig();
                     Need(cprops.TryGetValue("MuteDuplicateObjectiveToasts", out var cwMute) &&
@@ -3488,6 +3500,11 @@ static class Mission
                 {
                     var p = (SF.ScriptBoolProperty)m.Quests[new FormKey(m.ModKey, CodsworthQuestId)].VirtualMachineAdapter!.Scripts[0].Properties.First(x => x.Name == "EnableS3HouseSearch");
                     p.Data = false;
+                }),
+                ("Codsworth01 TalkObjective points at no objective", m =>
+                {
+                    var p = (SF.ScriptIntProperty)m.Quests[new FormKey(m.ModKey, CodsworthQuestId)].VirtualMachineAdapter!.Scripts[0].Properties.First(x => x.Name == "TalkObjective");
+                    p.Data = 21;
                 }),
                 ("DiamondCityMapMarker MapMarker data cleared", m =>
                 {
