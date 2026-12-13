@@ -28,3 +28,23 @@ The rows above describe modes 1 and 2. They stay in the script as switch values.
 | a second "Vault 111" | one marker | the dedicated marker is never enabled, shown or moved in this mode, and is switched off if an earlier build's ride enabled it: the game skips a disabled marker | PORT of the outcome | Starfield check READ by two readers; no game row yet |
 | other locations at the exit | undiscovered until found | no other marker is put into the world by the trip, and the only one in range of the exit spot is Vault 111 (D-WORLD-05) | PORT | distances computed by one reader from the installed data |
 | if the trip cannot run | n/a | nothing is marked; one log line gives the reason; the game may discover the marker later, as before these changes | DEVIATION, logged | offline tests only |
+
+## Pip-Boy pickup, door console, lift arrival (pip-exit lane, 13 Dec 2026)
+
+Fallout 4 side: the owner's reference run of 13 Dec 2026 with our logger. `n=` is a line of that run's raw trace
+(private, not in Git). One reader per line unless said. Nothing below has run in our game.
+No hold of ours reads a mission stage (D-WORLD-21); each has a safety timer (timer 11) and is dropped on a load.
+
+### Pip-Boy pickup (`HandlePipboyPickup`)
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| controls from the press | move, camera switch and menu OFF 0.8 s after the press; look, fight, activate, jump, VATS, sneak stay on (n=1367) | the same three off, on our own input layer, at the press (`BeginSceneHold` kind 1) | PORT. Gap: ours locks 0.8 s earlier | none yet |
+| weapon | put away 0.7 s after the press (n=1366) | `SheatheWeapon` at the press, first person forced | PORT | none yet |
+| the hand animation | 14.7 s on a pickup furniture (n=1369 to n=1372) | Starfield's examine-watch idle once and a 2 s wait (`PipboyPickupHold`) | DEVIATION, stand-in S-45 until the animation is converted (D-PIP-14) | none yet |
+| arm up and boot film | 8.5 s, played by the game (n=1373 to n=1376) | not built: the Pip-Boy plugin has no "open from a script" route. The script asks through the hook `RequestPipboyPlugin(2)`; with no route it logs `reason=no_plugin_route` and goes on | GAP, needs a plugin change (S-45) | none yet |
+| first open | the game opens the Pip-Boy itself with the menu control still off (n=1376) | asked through the same hook; until the plugin answers it the Pip-Boy does not open by itself | GAP (same plugin change) | none yet |
+| controls back | every control on 0.7 s after the player's first close (n=1383 to n=1387) | the hold ends at the first close that lasts 1 s (`PipboyCloseSettle`: the boot film closes and reopens the menu). With no plugin route the hold ends after the 2 s wait | PORT of the order; the 1 s settle is a DEVIATION | none yet |
+| autosave | after the first close ("Autosaving..." with controls back) | `TriggerVaultPickupAutosave` only from `FinishPipboyPickup`, after the hold is dropped | PORT (the build before saved at the press) | none yet |
+| refused in combat | yes (Fallout 4 script source, pickup object) | not copied: a stuck combat state would make the Pip-Boy impossible to take | DEVIATION, on purpose | none yet |
+| a way out if something stalls | none seen in the trace (UNPROVEN whether Fallout 4 has one) | timer 11 after 150 s, timer 12 when the asked-for open does not come within 6 s, and every load | DEVIATION (safety) | offline tests |

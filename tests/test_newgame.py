@@ -2304,7 +2304,7 @@ class Phase2BeginningRealTests(unittest.TestCase):
         self.assertIn('Trace("pistol filter added base=" + VaultPistolBase + " id=" + VaultPistolId)', psc)
         self.assertIn("if akBaseItem == VaultPistolBase", psc)
         self.assertIn('Trace("console refused: no pipboy")', psc)
-        self.assertIn('Trace("pipboy pickup equipped flag=1 worn=" + worn)', psc)
+        self.assertIn('Trace("pipboy pickup equipped flag=1 worn=" + worn + " held=" + held)', psc)
         self.assertEqual(psc.count('Trace("pistol picked '), 1)
         z = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
         z.close()

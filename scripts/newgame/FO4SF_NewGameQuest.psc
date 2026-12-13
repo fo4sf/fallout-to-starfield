@@ -121,6 +121,21 @@ Message Property StartPickMsg Auto Const
 {N2 pre-world appearance prompt (0x802): 0 Use preset look, 1 Create character.}
 Message Property NoPipboyMsg Auto Const Mandatory
 {X2 / A16 (0x817): shown when activating the Vault 111 console before picking up the Pip-Boy.}
+; ---- pip-exit lane (13 Dec 2026): scripted holds. No hold depends on a mission stage (D-WORLD-21); every hold has a
+; ---- safety timer (timer 11) and is dropped on a load. Times are Fallout 4's, from the 13 Dec reference run (PARITY.md).
+float Property PipboyPickupHold = 2.0 Auto Const
+{Seconds the player is held after the pickup before the first open is asked for. Stand-in for Fallout 4's hand animation.}
+float Property PipboyFirstOpenWait = 6.0 Auto Const
+{Seconds to wait for the Pip-Boy menu to open after the script asked the plugin for it.}
+float Property PipboyCloseSettle = 1.0 Auto Const
+{Seconds a close must last before it counts as the first close (the boot film closes and reopens the menu).}
+float Property PipboyPickupSafety = 150.0 Auto Const
+{Safety timer: the pickup hold never outlives this many seconds.}
+string Property PipboyMenuName = "FO4SF_PipboyMenu" Auto Const
+{The Pip-Boy plugin's menu name, watched for the first open and the first close.}
+int Property PipboyOpenRequestId = 0 Auto Const
+{HOOK pipboy-plugin-request: form id of the global the Pip-Boy plugin watches for script requests. 0 = no such route yet.}
+string Property PipboyOpenRequestPlugin = "FO4SFCoreValues.esm" Auto Const
 
 string Property VaultPlugin = "FO4Port.esm" Auto Const
 int Property VaultAnchorId Auto Const Mandatory
@@ -501,6 +516,12 @@ bool pipboyEquipWatchRegistered = false
 bool pipboyPickedUp = false
 bool pipboyGranted = false
 bool pipboyPickupAutosaved = false
+InputEnableLayer sceneHoldLayer = None                       ; pip-exit lane: the one scripted hold (pickup, console, lift)
+string sceneHoldWhy = ""
+float sceneHoldStartedAt = 0.0
+bool pipboyFirstOpenPending = false                          ; pickup done, first close not yet seen
+bool pipboyFirstOpenSeen = false
+bool pipboyMenuOpenNow = false
 bool itemWatchRegistered = false
 bool pistolPickedLogged = false
 bool ammoPickedLogged = false
@@ -1312,6 +1333,14 @@ EndEvent
 
 ; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw.
 Event OnTimer(int aiTimerID)
+    if aiTimerID == 11
+        SceneHoldSafetyRelease()                             ; pip-exit lane: no scripted hold outlives its safety timer
+        return
+    endif
+    if aiTimerID == 12
+        HandlePipboyOpenTimer()
+        return
+    endif
     if aiTimerID == 10
         DrawEquippedBatonAfterPickup(Game.GetPlayer())
         return
@@ -3289,6 +3318,7 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
         Trace("return lift reload recovered")
     endif
     EnsurePipboyWristEquipped(akSender, "load")
+    RecoverSceneHoldOnLoad()                                 ; pip-exit lane: a load never keeps a scripted hold
     RecoverVaultInteractivesOnLoad(akSender, st)
     RecoverPairedLiftOnLoad(akSender)
     if podExitDone && PodAnimReady() && !podFellBack
@@ -4427,6 +4457,10 @@ EndFunction
 
 ; Shared OnMenuOpenCloseEvent ownership: single LoadingMenu handler (start UI, surface landing, and plain-black death-reload cover) + ChargenMenu close.
 Event OnMenuOpenCloseEvent(string asMenuName, bool abOpening)
+    if asMenuName == PipboyMenuName
+        HandlePipboyMenuEvent(abOpening)                     ; pip-exit lane: first open and first close after the pickup
+        return
+    endif
     if asMenuName == "LoadingMenu"
         if landingLoadingMode
             if h00SkipLoading
@@ -4901,6 +4935,13 @@ Function HandlePipboyPickup(Actor player)
     if PipboyCorpseRef != None
         UnregisterForRemoteEvent(PipboyCorpseRef, "OnActivate")
     endif
+    ; DON'T REPEAT (pip-exit lane, 13 Dec 2026):
+    ; 1. The build before this one equipped, played one idle and autosaved at once: no hold, autosave before the first
+    ;    close. Fallout 4 holds the player from the press to the first close and saves after it (PARITY.md).
+    ; 2. Do not wait on an animation event to give control back (OPEN-02): every wait here is a timer, and timer 11
+    ;    drops the hold whatever happens.
+    ; 3. Do not fake the first open: the plugin has no script route yet. RequestPipboyPlugin is the hook.
+    bool held = BeginSceneHold("pipboy_pickup", 1, PipboyPickupSafety)
     bool worn = EnsurePipboyWristEquipped(player, "pickup")
     ; [HOOK:Worker1] Shared map setup call spot after pickup equip: QueueSharedMapSetup("pickup")
     Game.ForceFirstPerson()
@@ -4921,10 +4962,170 @@ Function HandlePipboyPickup(Actor player)
             staticPipboy.DisableNoWait(False)
         endif
     endif
-    Trace("pipboy pickup equipped flag=1 worn=" + worn)
+    Trace("pipboy pickup equipped flag=1 worn=" + worn + " held=" + held)
     QueueSharedMapSetup("pickup")
-    TriggerVaultPickupAutosave(GetStage())
     Trace("pipboy pickup examine_idle=" + examinePlayed)
+    pipboyFirstOpenPending = true
+    pipboyFirstOpenSeen = false
+    pipboyMenuOpenNow = false
+    RegisterForMenuOpenCloseEvent(PipboyMenuName)
+    if PipboyPickupHold > 0.0
+        Utility.Wait(PipboyPickupHold)                       ; stand-in for the 14.7 s hand animation (STAND-INS S-45)
+    endif
+    if !pipboyFirstOpenPending
+        return                                               ; the safety timer or a load ended the pickup meanwhile
+    endif
+    if pipboyFirstOpenSeen
+        return                                               ; the player opened it himself: the first close ends it
+    endif
+    bool openAsked = RequestPipboyPlugin(2.0, "first_open_boot")
+    if openAsked && held
+        StartTimer(PipboyFirstOpenWait, 12)
+        return
+    endif
+    if !openAsked
+        FinishPipboyPickup("no_plugin_route")
+    else
+        FinishPipboyPickup("no_lock")
+    endif
+EndFunction
+
+bool Function RequestPipboyPlugin(float code, string what)
+{HOOK pipboy-plugin-request. Asks the Pip-Boy plugin to act for a script: 2 = open on STAT with the boot film,
+ 3 = show the door console's two lines on the glass. The plugin has NO such route today (PipboyOpenRequestId = 0):
+ this returns false and the caller carries on without it. It needs a global the plugin polls and zeroes.}
+    GlobalVariable req = None
+    if PipboyOpenRequestId > 0
+        req = Game.GetFormFromFile(PipboyOpenRequestId, PipboyOpenRequestPlugin) as GlobalVariable
+    endif
+    if req == None
+        Trace("pipboy plugin request=" + what + " sent=False reason=no_plugin_route hook=PipboyOpenRequestId")
+        return false
+    endif
+    req.SetValue(code)
+    Trace("pipboy plugin request=" + what + " sent=True code=" + code)
+    return true
+EndFunction
+
+Function HandlePipboyMenuEvent(bool abOpening)
+{First open and first close of the Pip-Boy after the pickup. A close counts only once it has lasted PipboyCloseSettle:
+ the plugin's boot film hides the menu and shows it again at once.}
+    if !pipboyFirstOpenPending
+        UnregisterForMenuOpenCloseEvent(PipboyMenuName)
+        return
+    endif
+    pipboyMenuOpenNow = abOpening
+    if abOpening
+        CancelTimer(12)
+        if !pipboyFirstOpenSeen
+            pipboyFirstOpenSeen = true
+            Trace("pipboy first open seen held=" + (sceneHoldLayer != None))
+        endif
+        return
+    endif
+    if pipboyFirstOpenSeen
+        StartTimer(PipboyCloseSettle, 12)
+    endif
+EndFunction
+
+Function HandlePipboyOpenTimer()
+{Timer 12: either the asked-for open never came, or a close has lasted long enough to be the first close.}
+    if !pipboyFirstOpenPending
+        return
+    endif
+    if !pipboyFirstOpenSeen
+        FinishPipboyPickup("open_not_seen")
+        return
+    endif
+    if pipboyMenuOpenNow
+        return                                               ; reopened (boot film handing over to the page)
+    endif
+    FinishPipboyPickup("first_close")
+EndFunction
+
+Function FinishPipboyPickup(string why)
+{The end of the pickup, once: controls back first, then the autosave (Fallout 4: controls at close + 0.7 s, then the save).}
+    if !pipboyFirstOpenPending
+        return
+    endif
+    pipboyFirstOpenPending = false
+    CancelTimer(12)
+    UnregisterForMenuOpenCloseEvent(PipboyMenuName)
+    if sceneHoldWhy == "pipboy_pickup"
+        EndSceneHold("pipboy_" + why)
+    endif
+    Trace("pipboy pickup finished why=" + why + " first_open_seen=" + pipboyFirstOpenSeen)
+    TriggerVaultPickupAutosave(GetStage())
+EndFunction
+
+bool Function BeginSceneHold(string why, int kind, float safetySeconds)
+{One scripted hold at a time, on our own input layer, with a safety timer. kind 1 = pickup (move, camera switch, menu),
+ 2 = door console (those and VATS), 3 = lift ride (those, fighting, activate, favourites), 4 = arrival (everything).
+ False when another hold is running or the game gives no layer; the caller then goes on without a hold.}
+    if sceneHoldLayer != None
+        Trace("scene hold refused why=" + why + " held_by=" + sceneHoldWhy)
+        return false
+    endif
+    sceneHoldLayer = InputEnableLayer.Create()
+    if sceneHoldLayer == None
+        Trace("scene hold failed why=" + why + " reason=no_input_layer")
+        return false
+    endif
+    sceneHoldWhy = why
+    sceneHoldStartedAt = Utility.GetCurrentRealTime()
+    ApplySceneHoldControls(kind)
+    StartTimer(safetySeconds, 11)
+    Trace("scene hold begin why=" + why + " kind=" + kind + " safety_s=" + safetySeconds)
+    return true
+EndFunction
+
+Function ApplySceneHoldControls(int kind)
+{Order of the eleven switches: move, fight, camera switch, look, sneak, menu, activate, journal, VATS, favourites, run.}
+    if sceneHoldLayer == None
+        return
+    endif
+    if kind == 1
+        sceneHoldLayer.DisablePlayerControls(true, false, true, false, false, true, false, false, false, false, false)
+    elseif kind == 2
+        sceneHoldLayer.DisablePlayerControls(true, false, true, false, false, true, false, false, true, false, false)
+    elseif kind == 3
+        sceneHoldLayer.DisablePlayerControls(true, true, true, false, false, true, true, false, true, true, false)
+    else
+        sceneHoldLayer.DisablePlayerControls(true, true, true, true, true, true, true, false, true, true, true)
+    endif
+EndFunction
+
+bool Function EndSceneHold(string why)
+{Controls back and the layer gone. True when a hold was released. Safe to call at any time.}
+    CancelTimer(11)
+    if sceneHoldLayer == None
+        return false
+    endif
+    float heldFor = Utility.GetCurrentRealTime() - sceneHoldStartedAt
+    sceneHoldLayer.EnablePlayerControls()
+    sceneHoldLayer.Delete()
+    sceneHoldLayer = None
+    Trace("scene hold end why=" + why + " was=" + sceneHoldWhy + " held_s=" + heldFor)
+    sceneHoldWhy = ""
+    return true
+EndFunction
+
+Function SceneHoldSafetyRelease()
+{Timer 11. The hold goes whatever state its scene is in. A pickup whose Pip-Boy is still open keeps its autosave for the
+ close; any other pickup state is finished here.}
+    Trace("scene hold safety timer why=" + sceneHoldWhy)
+    if pipboyFirstOpenPending && !(pipboyFirstOpenSeen && pipboyMenuOpenNow)
+        FinishPipboyPickup("safety_timer")
+    endif
+    EndSceneHold("safety_timer")
+EndFunction
+
+Function RecoverSceneHoldOnLoad()
+{A load never keeps a scripted hold: the scene that owned it is not running any more.}
+    if pipboyFirstOpenPending
+        FinishPipboyPickup("load")
+    endif
+    EndSceneHold("load")
 EndFunction
 
 Function OpenLiftAttributeAllocation()

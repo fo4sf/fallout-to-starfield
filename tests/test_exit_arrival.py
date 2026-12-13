@@ -51,6 +51,24 @@ def _rewrite_outside_strings(expr: str, fn) -> str:
     return "".join(parts)
 
 
+# Pip-exit lane (13 Dec 2026): the scripted holds (Pip-Boy pickup, door console, lift ride, arrival beat). Their helper
+# functions, script variables and switch values go with every translation, so the older harnesses run the real bodies.
+PIPEXIT_HELPERS = (
+    "BeginSceneHold", "ApplySceneHoldControls", "EndSceneHold", "SceneHoldSafetyRelease", "RecoverSceneHoldOnLoad",
+    "RequestPipboyPlugin", "HandlePipboyMenuEvent", "HandlePipboyOpenTimer", "FinishPipboyPickup",
+)
+PIPEXIT_VARS = (
+    "sceneHoldLayer", "sceneHoldWhy", "sceneHoldStartedAt", "pipboyFirstOpenPending", "pipboyFirstOpenSeen",
+    "pipboyMenuOpenNow",
+)
+PIPEXIT_DEFAULTS = (
+    ("sceneHoldLayer", None), ("sceneHoldWhy", ""), ("sceneHoldStartedAt", 0.0), ("pipboyFirstOpenPending", False),
+    ("pipboyFirstOpenSeen", False), ("pipboyMenuOpenNow", False),
+    ("PipboyPickupHold", 2.0), ("PipboyFirstOpenWait", 6.0), ("PipboyCloseSettle", 1.0), ("PipboyPickupSafety", 150.0),
+    ("PipboyMenuName", "FO4SF_PipboyMenu"), ("PipboyOpenRequestId", 0), ("PipboyOpenRequestPlugin", "FO4SFCoreValues.esm"),
+)
+
+
 def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     clean_text = re.sub(r"\{[^}]*\}", "", text)
     # Candidate 2i fix 1: every move to the surface resolves its target through ExitTargetRef; translate the production
@@ -66,7 +84,24 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
             names = names + (helper,)
     if "PutPlayerOnArrivalPad" in names and "Near" not in names:
         names = names + ("Near",)
+    # Pip-exit lane (13 Dec 2026): the scripted holds go with any list (absent at 87bf95be and earlier: left out).
+    for helper in PIPEXIT_HELPERS:
+        if helper not in names and re.search(r"(?m)^(?:bool )?Function " + helper + r"\(", clean_text):
+            names = names + (helper,)
     out = [
+        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS,),
+        "    if _k not in globals(): globals()[_k] = _v",
+        "if 'InputEnableLayer' not in globals():",
+        "    class _PipexitLayer:",
+        "        def DisablePlayerControls(self, *a): pass",
+        "        def EnablePlayerControls(self, *a): pass",
+        "        def EnableLocationDiscovery(self, *a): pass",
+        "        def Delete(self): pass",
+        "    globals()['InputEnableLayer'] = type('_IEL', (), {'Create': staticmethod(lambda: _PipexitLayer())})()",
+        "for _fn in ('StartTimer', 'CancelTimer'):",
+        "    if _fn not in globals(): globals()[_fn] = lambda *_a: None",
+        "if 'Utility' not in globals(): globals()['Utility'] = type('_Util', (), {'Wait': staticmethod(lambda *_a: None), 'GetCurrentRealTime': staticmethod(lambda: 0.0)})()",
+    ] + [
         "class _PStr(str):",
         "    def __add__(self, other): return _PStr(super().__add__(str(other)))",
         "    def __radd__(self, other): return _PStr(str(other) + str(self))",
@@ -226,7 +261,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "returnVaultAsked", "returnSurfacePending", "returnHasExteriorSample", "returnLastExteriorX", "returnLastExteriorY",
                     "arrivalHopPhase", "arrivalHopAt", "arrivalHopInRoomAt", "arrivalHopWorld", "arrivalHopSameWorld",
                     "arrivalHopNote", "arrivalDiscoveryLayer",
-                )
+                ) + PIPEXIT_VARS
                 if v not in existing_vars
             ]
             out.append("    global " + ", ".join([variables] + extra_vars))
