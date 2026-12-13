@@ -95,6 +95,51 @@ float LastZ = 0.0
 float LastOxygen = -1.0
 int LastChargeBucket = -1
 
+; ---------------------------------------------------------------- world frames (13 Dec trace build; PARITY.md PA-01..PA-06)
+; DON'T REPEAT
+;   1. The roof armor was left as a static with no prompt (FO4TerrainCore.esm ref 0x008913): both owner runs ended
+;      there (owner-run-20261213-review, fault 3). A frame the player cannot press is scenery.
+;   2. Do not place the stand-in chair frame (FO4SFPowerArmor.esm 0x801, a tech-chair model) on the roof; this
+;      plugin's frame (0x801, Fallout 4's own furniture model) is the one to use.
+;   3. Do not make the frame or its lock depend on a mission stage: survival and Warfare run no story missions
+;      (D-WORLD-21). The mission is only told what happened (NotifyMission), it is never asked.
+string TerrainPlugin = "FO4TerrainCore.esm"
+string CorePaPlugin = "FO4SFPowerArmor.esm"
+string MissionPlugin = "FO4SFMission.esm"
+string MissionScript = "FO4SF_Min00Quest"
+int MissionQuestId = 0x000800
+int WorldMarkerRefId = 0x0A775B
+int RoofStaticRefId = 0x008913
+int RoofStaticBaseId = 0x00221D
+int CoreFusionCoreId = 0x000809
+
+; Museum roof armor, merged frame (first-missions-places.md, roof section): record position + (-1200, -2700).
+float ROOF_X = -1995.73
+float ROOF_Y = -1723.10
+float ROOF_Z = 97.54
+float ROOF_HEADING = 351.07
+float ROOF_NEAR = 120.0
+float ROOF_STATIC_RADIUS = 3.0
+int ROOF_STATIC_TRIES = 5
+
+; Fallout 4, 13 Dec run: press 1 to free 3.4 s (n=2271-2277); its own safety timer 16 s
+; (PowerArmorBatteryInsertScript InsertFailTimeout); press 2 to "pieces on" 7.1 s (n=2278-2304).
+float PRESS1_LOCK_S = 3.4
+float PRESS1_SAFETY_S = 16.0
+float PRESS2_LOCK_S = 7.1
+int TIMER_PRESS1 = 3
+int TIMER_PRESS1_SAFETY = 4
+int TIMER_PRESS2 = 5
+
+ObjectReference RoofFrameRef = None
+bool RoofFramePlaced = false
+int RoofStaticMisses = 0
+bool RoofStaticLogged = false
+ObjectReference PressFrameRef = None
+ObjectReference PendingEnterFrame = None
+int PressPhase = 0
+InputEnableLayer PressLayer = None
+
 ; ---------------------------------------------------------------- init & logging
 
 Event OnQuestInit()
@@ -537,6 +582,8 @@ EndFunction
 Function Step40AddOnlyFallbackEnter(Actor p)
     {Stage 40: add-only fallback entry (exercises full 8-piece FO4 PA, HUD hand-off, core drain & reload without DFOB patch).}
     if InSuit || TransitionBusy
+        PendingEnterFrame = None
+        Trace("entry_ignored stage=40 reason=in_suit_or_busy inpa=" + InSuit + " busy=" + TransitionBusy)
         return
     endif
     Form coreItem = Own(FusionCoreId)
@@ -545,6 +592,7 @@ Function Step40AddOnlyFallbackEnter(Actor p)
         held = p.GetItemCount(coreItem)
     endif
     if GetOwnAv(p, FusionChargeAvId) <= 0.0 && held < 1
+        PendingEnterFrame = None
         Trace("entry_refused mode=addonly_fallback reason=no_fusion_core charge=0 cores=0")
         Debug.Notification("Fusion Core required to enter Power Armor (0 cores).")
         Done40 = false
@@ -574,7 +622,12 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     endif
     InSuit = true
     FallbackMode = true
-    ActiveFrameRef = Ref(FrameNoCoreRefId)
+    ; The frame being entered: the pressed world frame when there is one, else the test cell's.
+    ActiveFrameRef = PendingEnterFrame
+    PendingEnterFrame = None
+    if ActiveFrameRef == None
+        ActiveFrameRef = Ref(FrameNoCoreRefId)
+    endif
     if ActiveFrameRef != None && !ActiveFrameRef.IsDisabled()
         ActiveFrameRef.DisableNoWait()
     endif
@@ -603,6 +656,236 @@ Function Step50StationCheck(Actor p)
     Trace("step stage=50 call=StationDiagnostic station=" + Id(st) + " frame=" + Id(fr) + " player_to_station=" + dSt + " station_to_frame=" + dFr + " inpa=" + InSuit)
     Reading("now", 50)
 EndFunction
+
+; ---------------------------------------------------------------- world frames: place, two presses, mission notice
+
+ObjectReference Function FindRoofStatic()
+    {The scenery armor on the museum roof: by its own reference first, else the nearest reference of its base
+     within ROOF_STATIC_RADIUS of the roof spot (the route FO4SF_Min00Quest.HideOverlappingCoreStatic uses).}
+    ObjectReference st = Game.GetFormFromFile(RoofStaticRefId, TerrainPlugin) as ObjectReference
+    if st != None
+        float sx = st.GetPositionX() - ROOF_X
+        float sy = st.GetPositionY() - ROOF_Y
+        if sx * sx + sy * sy <= ROOF_STATIC_RADIUS * ROOF_STATIC_RADIUS
+            return st
+        endif
+    endif
+    Form stBase = Game.GetFormFromFile(RoofStaticBaseId, TerrainPlugin)
+    if stBase == None
+        return None
+    endif
+    return Game.FindClosestReferenceOfType(stBase, ROOF_X, ROOF_Y, ROOF_Z, ROOF_STATIC_RADIUS)
+EndFunction
+
+bool Function InCommonwealthWorld(Actor p)
+    {True when the player's world is the one the Vault 111 marker stands in (the same test the mission script uses).}
+    if p == None || p.IsInInterior()
+        return false
+    endif
+    ObjectReference mk = Game.GetFormFromFile(WorldMarkerRefId, TerrainPlugin) as ObjectReference
+    if mk == None
+        return false
+    endif
+    WorldSpace mw = mk.GetWorldSpace()
+    return mw != None && p.GetWorldSpace() == mw
+EndFunction
+
+Function AdoptWorldFrame(ObjectReference frame)
+    {Our handler owns this frame's presses: the game's own furniture use is blocked, the prompt stays.}
+    if frame == None
+        return
+    endif
+    frame.BlockActivation(true, false)
+    RegisterForRemoteEvent(frame, "OnActivate")
+EndFunction
+
+Function EnsureWorldFrames(Actor p)
+    {Runs in every mode, once a second. Near the museum roof: stand this plugin's frame where the scenery armor
+     is and switch the scenery off. No mission stage is read (D-WORLD-21).}
+    if p == None || p.IsInInterior()
+        return
+    endif
+    float dx = p.GetPositionX() - ROOF_X
+    float dy = p.GetPositionY() - ROOF_Y
+    float dz = p.GetPositionZ() - ROOF_Z
+    if dx * dx + dy * dy + dz * dz > ROOF_NEAR * ROOF_NEAR
+        return
+    endif
+    ObjectReference st = FindRoofStatic()
+    if RoofFramePlaced
+        ; keep the scenery off (a cell reload may bring it back) for as long as our frame exists
+        if st != None && !st.IsDisabled()
+            st.DisableNoWait(false)
+            Trace("roof_static hidden_again ref=" + Id(st))
+        endif
+        return
+    endif
+    bool byCoords = false
+    if st == None
+        RoofStaticMisses += 1
+        if RoofStaticMisses < ROOF_STATIC_TRIES || !InCommonwealthWorld(p)
+            if !RoofStaticLogged
+                RoofStaticLogged = true
+                Trace("roof_frame waiting reason=static_not_found misses=" + RoofStaticMisses)
+            endif
+            return
+        endif
+        byCoords = true
+    endif
+    Form frameBase = Own(FrameFurnNoCoreId)
+    if frameBase == None
+        return
+    endif
+    ObjectReference fr = p.PlaceAtMe(frameBase, 1, true, true, false, None, None, false)
+    if fr == None
+        Trace("roof_frame failed reason=placeatme_none")
+        return
+    endif
+    if byCoords
+        fr.MoveTo(p, -dx, -dy, -dz, false, false)
+        fr.SetAngle(0.0, 0.0, ROOF_HEADING)
+    else
+        fr.MoveTo(st, 0.0, 0.0, 0.0, true, false)
+        st.DisableNoWait(false)
+    endif
+    AdoptWorldFrame(fr)
+    fr.EnableNoWait(false)
+    RoofFrameRef = fr
+    RoofFramePlaced = true
+    Trace("roof_frame placed ref=" + Id(fr) + " by_coords=" + byCoords + " static=" + Id(st) + " pos=" + fr.GetPositionX() + "," + fr.GetPositionY() + "," + fr.GetPositionZ() + " heading=" + fr.GetAngleZ())
+EndFunction
+
+bool Function IsWorldFrame(ObjectReference r)
+    return r != None && r == RoofFrameRef
+EndFunction
+
+Form Function HeldFusionCore(Actor p)
+    {Any fusion core in the pack: this plugin's (0x80E) or the first build's (FO4SFPowerArmor.esm 0x809, the one
+     the museum generator gives). None when the pack holds neither.}
+    if p == None
+        return None
+    endif
+    Form own = Own(FusionCoreId)
+    if own != None && p.GetItemCount(own) > 0
+        return own
+    endif
+    Form other = Game.GetFormFromFile(CoreFusionCoreId, CorePaPlugin)
+    if other != None && p.GetItemCount(other) > 0
+        return other
+    endif
+    return None
+EndFunction
+
+Function NotifyMission(string fn)
+    {Tell the Concord mission what happened, if it is running. A late call by name: this script does not need
+     the mission script to compile or to exist, and nothing here waits for an answer.}
+    Quest mq = Game.GetFormFromFile(MissionQuestId, MissionPlugin) as Quest
+    if mq == None || !mq.IsRunning()
+        return
+    endif
+    ScriptObject so = mq.CastAs(MissionScript)
+    if so == None
+        return
+    endif
+    Var[] args = new Var[1]
+    args[0] = "pa_port"
+    so.CallFunctionNoWait(fn, args)
+EndFunction
+
+Function ReleasePress(string why)
+    CancelTimer(TIMER_PRESS1)
+    CancelTimer(TIMER_PRESS1_SAFETY)
+    CancelTimer(TIMER_PRESS2)
+    if PressLayer != None
+        PressLayer.Reset()
+        PressLayer.Delete()
+        PressLayer = None
+    endif
+    if PressPhase != 0
+        Trace("press_end phase=" + PressPhase + " why=" + why)
+    endif
+    PressPhase = 0
+    PressFrameRef = None
+EndFunction
+
+Function HandleFramePress(ObjectReference frame)
+    {Fallout 4's order on the roof armor. Press 1 with a core in the pack and none in the frame: the core goes in,
+     the weapon is put away, every control but looking is off for PRESS1_LOCK_S (safety PRESS1_SAFETY_S).
+     Press 2 with a core in the frame: moving, camera switch and menus off for PRESS2_LOCK_S, then the suit.
+     The core in the frame is the charge number (above 0 while the player is out of the suit).}
+    Actor p = Game.GetPlayer()
+    if p == None || frame == None
+        return
+    endif
+    if PressPhase != 0
+        Trace("press_ignored reason=busy phase=" + PressPhase)
+        return
+    endif
+    if InSuit || TransitionBusy
+        Trace("press_ignored reason=in_suit_or_busy inpa=" + InSuit)
+        return
+    endif
+    if GetOwnAv(p, FusionChargeAvId) <= 0.0
+        Form coreItem = HeldFusionCore(p)
+        if coreItem == None
+            Trace("press_refused reason=no_fusion_core frame=" + Id(frame))
+            Debug.Notification("The Power Armor needs a Fusion Core.")
+            return
+        endif
+        PressPhase = 1
+        PressFrameRef = frame
+        p.RemoveItem(coreItem, 1, true)
+        SetOwnAv(p, FusionChargeAvId, 100.0)
+        LastChargeBucket = 20
+        ClearDepletedPenalty(p)
+        if p.IsWeaponDrawn()
+            p.SheatheWeapon()
+        endif
+        PressLayer = InputEnableLayer.Create()
+        if PressLayer != None
+            PressLayer.DisablePlayerControls(true, true, true, false, false, true, true, false, true, true, false)
+            PressLayer.EnableJumping(false)
+        endif
+        StartTimer(PRESS1_LOCK_S, TIMER_PRESS1)
+        StartTimer(PRESS1_SAFETY_S, TIMER_PRESS1_SAFETY)
+        Trace("press1 core_in frame=" + Id(frame) + " core=" + Id(coreItem) + " lock_s=" + PRESS1_LOCK_S + " safety_s=" + PRESS1_SAFETY_S)
+        NotifyMission("OnPowerArmorCoreInserted")
+        return
+    endif
+    PressPhase = 2
+    PressFrameRef = frame
+    PressLayer = InputEnableLayer.Create()
+    if PressLayer != None
+        PressLayer.DisablePlayerControls(true, false, true, false, false, true, false, false, false, false, false)
+    endif
+    StartTimer(PRESS2_LOCK_S, TIMER_PRESS2)
+    Trace("press2 entering frame=" + Id(frame) + " lock_s=" + PRESS2_LOCK_S + " charge=" + GetOwnAv(p, FusionChargeAvId))
+    NotifyMission("OnPowerArmorEntering")
+EndFunction
+
+Function FinishPress2()
+    Actor p = Game.GetPlayer()
+    ObjectReference frame = PressFrameRef
+    ReleasePress("press2_done")
+    if p == None || frame == None || InSuit
+        return
+    endif
+    PendingEnterFrame = frame
+    Step40AddOnlyFallbackEnter(p)
+    Trace("press2 entered=" + InSuit + " frame=" + Id(frame))
+    if InSuit
+        NotifyMission("OnPowerArmorEntered")
+    endif
+EndFunction
+
+Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akActionRef)
+    if akSender == None || akActionRef != (Game.GetPlayer() as ObjectReference)
+        return
+    endif
+    if IsWorldFrame(akSender)
+        HandleFramePress(akSender)
+    endif
+EndEvent
 
 ; ---------------------------------------------------------------- events & poll
 
@@ -646,6 +929,12 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
     endif
     RegisterPlayerEvents(p)
     SyncTracking(p)
+    ; A press cut short by a save or a load must never leave the controls off: free them; the player presses again.
+    ReleasePress("reload")
+    PendingEnterFrame = None
+    if RoofFrameRef != None
+        AdoptWorldFrame(RoofFrameRef)
+    endif
     Race paRace = Own(RaceId) as Race
     if InSuit || (paRace != None && p.GetRace() == paRace)
         InSuit = true
@@ -671,6 +960,18 @@ Event OnTimer(int aiTimerID)
     elseif aiTimerID == TIMER_POLL
         Poll()
         StartTimer(POLL_S, TIMER_POLL)
+    elseif aiTimerID == TIMER_PRESS1 || aiTimerID == TIMER_PRESS1_SAFETY
+        if PressPhase == 1
+            if aiTimerID == TIMER_PRESS1_SAFETY
+                ReleasePress("press1_safety")
+            else
+                ReleasePress("press1_done")
+            endif
+        endif
+    elseif aiTimerID == TIMER_PRESS2
+        if PressPhase == 2
+            FinishPress2()
+        endif
     elseif aiTimerID >= TIMER_SETTLE
         Reading("settled", aiTimerID - TIMER_SETTLE)
     endif
@@ -691,6 +992,7 @@ Function Poll()
         endif
         Trace("sit sitstate=" + sit + " distc=" + dc)
     endif
+    EnsureWorldFrames(p)
 
     if !Done10 && GetStageDone(10)
         Done10 = true

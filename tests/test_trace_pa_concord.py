@@ -1,0 +1,600 @@
+"""13 Dec trace build, lane "pa-concord": the museum-roof power armor, leaving the suit, the roof steps of the
+Concord mission, the roof minigun and the way up when no story mission runs.
+
+Pure stdlib. The Papyrus functions under test are the real ones: they are translated to Python by the mission tests'
+own translator (tests/test_r11_cell_independent_quest.py) and run against small fakes. Every class here fails on the
+scripts as they stood before this build (commit 87bf95be plus the power armor port as installed) and passes after.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from tests import test_r11_cell_independent_quest as r11  # noqa: E402
+
+PORT_PSC = REPO_ROOT / "scripts" / "powerarmor" / "port" / "FO4SF_PAPortQuest.psc"
+MIN00_PSC = REPO_ROOT / "scripts" / "mission" / "FO4SF_Min00Quest.psc"
+PROGRAM_CS = REPO_ROOT / "dotnet" / "Mission" / "Program.cs"
+PLACES_MD = REPO_ROOT / "docs" / "quests" / "first-missions-places.md"
+PARITY_MD = REPO_ROOT / "docs" / "powerarmor" / "PARITY.md"
+
+ROOF = (-1995.73, -1723.10, 97.54)
+PORT = "FO4SFPowerArmorPort.esm"
+CORE = "FO4SFPowerArmor.esm"
+TERRAIN = "FO4TerrainCore.esm"
+
+# Local types the shared translator does not know: declare them as plain variables for the test run.
+_EXTRA_TYPES = r"WorldSpace|ScriptObject|ActorValue|Race|InputEnableLayer|Keyword|Perk"
+
+
+def _port_source() -> str:
+    text = PORT_PSC.read_text(encoding="utf-8")
+    text = re.sub(rf"^(\s*)(?:{_EXTRA_TYPES})\s+(\w+)\s*=", r"\1var \2 =", text, flags=re.M)
+    return text.replace("Var[] ", "var[] ").replace("new Var[", "new var[")
+
+
+def _state_value(text: str, name: str) -> str:
+    m = re.search(rf"^(?:int|float|bool|string)\s+{re.escape(name)}\s*=\s*(.+?)\s*$", text, re.M)
+    if not m:
+        raise AssertionError(f"script value {name} not found")
+    return m.group(1)
+
+
+class _Form:
+    """A base form (an item, a furniture, a static): only its identity and a name matter here."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+class _Ref:
+    """A placed thing or the player: position, heading, world, switched on or off, pack, lock, numbers."""
+
+    def __init__(self, name, x=0.0, y=0.0, z=0.0, world="Commonwealth", interior=False, cell="Exterior", base=None):
+        self.name, self.x, self.y, self.z = name, float(x), float(y), float(z)
+        self.world, self.interior, self.cell, self.base = world, interior, cell, base
+        self.heading = 0.0
+        self.disabled = False
+        self.blocked = None
+        self.items: dict = {}
+        self.equipped: list = []
+        self.values: dict = {}
+        self.locked = False
+        self.lock_level = 0
+        self.weapon_drawn = False
+        self.sheathed = 0
+        self.race = "human"
+        self.placed: list[_Ref] = []
+        self.switch_calls: list = []
+
+    def GetPositionX(self):
+        return self.x
+
+    def GetPositionY(self):
+        return self.y
+
+    def GetPositionZ(self):
+        return self.z
+
+    def GetAngleZ(self):
+        return self.heading
+
+    def SetAngle(self, _x, _y, z):
+        self.heading = float(z)
+
+    def MoveTo(self, target, ox=0.0, oy=0.0, oz=0.0, match_rotation=True, _rotate_offset=False):
+        self.x, self.y, self.z = target.x + float(ox), target.y + float(oy), target.z + float(oz)
+        self.world, self.interior, self.cell = target.world, target.interior, target.cell
+        if match_rotation:
+            self.heading = target.heading
+
+    def PlaceAtMe(self, base, _count=1, _persist=False, disabled=False, *_rest):
+        r = _Ref(f"placed_{getattr(base, 'name', base)}", self.x, self.y, self.z, self.world, self.interior, self.cell, base)
+        r.disabled = bool(disabled)
+        self.placed.append(r)
+        return r
+
+    def IsDisabled(self):
+        return self.disabled
+
+    def DisableNoWait(self, _fade=False):
+        self.disabled = True
+
+    def EnableNoWait(self, _fade=False):
+        self.disabled = False
+
+    def BlockActivation(self, blocked=True, hide=False):
+        self.blocked = (bool(blocked), bool(hide))
+
+    def IsInInterior(self):
+        return self.interior
+
+    def GetWorldSpace(self):
+        return self.world
+
+    def GetParentCell(self):
+        return self.cell
+
+    def GetItemCount(self, form):
+        return self.items.get(form, 0)
+
+    def AddItem(self, form, count=1, _silent=False):
+        self.items[form] = self.items.get(form, 0) + int(count)
+
+    def RemoveItem(self, form, count=1, _silent=False, _other=None):
+        self.items[form] = self.items.get(form, 0) - int(count)
+
+    def EquipItem(self, form, *_a):
+        self.equipped.append(form)
+
+    def IsEquipped(self, form):
+        return form in self.equipped
+
+    def IsWeaponDrawn(self):
+        return self.weapon_drawn
+
+    def SheatheWeapon(self):
+        self.weapon_drawn = False
+        self.sheathed += 1
+
+    def GetValue(self, av):
+        return self.values.get(av, 0.0)
+
+    def SetValue(self, av, val):
+        self.values[av] = float(val)
+
+    def GetRace(self):
+        return self.race
+
+    def SetRace(self, race):
+        self.race = race
+
+    def SwitchToPowerArmor(self, suit):
+        self.switch_calls.append(suit)
+
+    def GetSitState(self):
+        return 0
+
+    def IsSprinting(self):
+        return False
+
+    def GetDistance(self, other):
+        return math.dist((self.x, self.y, self.z), (other.x, other.y, other.z))
+
+    def IsLocked(self):
+        return self.locked
+
+    def Lock(self, lock=True, *_a):
+        self.locked = bool(lock)
+
+    def SetLockLevel(self, level):
+        self.lock_level = int(level)
+
+
+class _Layer:
+    def __init__(self, log):
+        self.log = log
+        self.disabled = None
+        self.jumping = True
+        self.deleted = False
+
+    def DisablePlayerControls(self, *args):
+        self.disabled = tuple(bool(a) for a in args)
+        self.log.append(("disable", self.disabled))
+
+    def EnableJumping(self, enable=True):
+        self.jumping = bool(enable)
+
+    def Reset(self):
+        self.log.append(("reset",))
+
+    def Delete(self):
+        self.deleted = True
+        self.log.append(("delete",))
+
+
+class _MissionQuest:
+    """Stands for FO4SFMission.esm 0x800 with FO4SF_Min00Quest attached; records the calls made by name."""
+
+    def __init__(self, running=True, script="FO4SF_Min00Quest"):
+        self.running, self.script = running, script
+        self.calls: list[tuple[str, list]] = []
+
+    def IsRunning(self):
+        return self.running
+
+    def CastAs(self, name):
+        return self if name == self.script else None
+
+    def CallFunctionNoWait(self, fn, args):
+        self.calls.append((fn, list(args)))
+
+
+_PORT_FUNCTIONS = [
+    "FindRoofStatic", "InCommonwealthWorld", "AdoptWorldFrame", "EnsureWorldFrames", "IsWorldFrame",
+    "HeldFusionCore", "NotifyMission", "ReleasePress", "HandleFramePress", "FinishPress2",
+    "ObjectReference.OnActivate", "EnsureRoofMinigun", "InAnySuit", "HandleMinigunPress",
+    "KeepRoofRouteOpenWithoutStory", "UnlockPlaceDoor",
+    "ExitSuit", "LeaveFrameBehind", "RequestExit",
+    "Step10NativeEnter", "Step30NativeExit", "Step40AddOnlyFallbackEnter", "OnTimer", "Poll",
+]
+# Enough of the script as it stood before this build to show the enter/exit loop on it.
+_OLD_FUNCTIONS = ["Step10NativeEnter", "Step30NativeExit", "Step40AddOnlyFallbackEnter", "OnTimer", "Poll"]
+
+_PORT_STATE = {
+    "InSuit", "HudActive", "FallbackMode", "TransitionBusy", "RecordingWorn", "DepletedPenaltyApplied",
+    "Done10", "Done20", "Done30", "Done40", "Done50", "OrigRace", "ActiveFrameRef", "SavedWornCount", "LastSit",
+    "LastCell", "LastX", "LastY", "LastZ", "LastOxygen", "LastChargeBucket",
+    "RoofFrameRef", "RoofFramePlaced", "RoofStaticMisses", "RoofStaticLogged", "PressFrameRef", "PendingEnterFrame",
+    "PressPhase", "PressLayer", "ReentryHoldUntil", "MinigunTaken", "MinigunPropRef",
+}
+
+
+class _Port:
+    """FO4SF_PAPortQuest run in Python against a small fake world."""
+
+    def __init__(self, psc_text: str | None = None, functions=None):
+        text = psc_text if psc_text is not None else _port_source()
+        self.text = text
+        self.logs: list[str] = []
+        self.notes: list[str] = []
+        self.layer_log: list = []
+        self.layers: list[_Layer] = []
+        self.timers: dict[int, float] = {}
+        self.registered: list[tuple] = []
+        self.clock = 1000.0
+        self.done_stages: set[int] = set()
+        self.enter_count = 0
+        self.exit_count = 0
+        self.mission = _MissionQuest()
+
+        self.player = _Ref("player", ROOF[0] - 4.0, ROOF[1] + 1.0, ROOF[2])
+        self.static = _Ref("roof_static", *ROOF)
+        self.static.heading = 351.07
+        self.static_base = _Form(name="FO4Core_powerarmorfurniture")
+        self.world_marker = _Ref("v111_marker", -2400.0, -1300.0, 100.0)
+        self.frame_base = _Form(name="FO4SF_PAFrameFurnitureNoCore")
+        self.test_frame = _Ref("test_cell_frame", 1.5, -1.5, 0.0, world=None, interior=True, cell="PortCell")
+        self.port_core = _Form(name="port_core")
+        self.core_core = _Form(name="core_core")
+        self.charge_av, self.inpa_av, self.core_inpa_av = "charge_av", "inpa_av", "core_inpa_av"
+        self.minigun_prop = _Ref("vertibird_minigun", -2004.72, -1715.40, 102.68)
+        self.minigun = _Form(name="FO4_Minigun")
+        self.ammo5mm = _Form(name="FO4_Ammo5mm")
+        self.museum = "MuseumCell"
+        self.room_door = _Ref("preston_door", cell=self.museum, interior=True)
+        self.exit_door = _Ref("preston_exit_door", cell=self.museum, interior=True)
+        for d in (self.room_door, self.exit_door):
+            d.locked, d.lock_level = True, 255
+        self.pa_race = "pa_race"
+        self.static_ref_resolves = True
+        self.closest_finds = True
+
+        def get_form(fid, plugin):
+            table = {
+                (0x008913, TERRAIN): self.static if self.static_ref_resolves else None,
+                (0x00221D, TERRAIN): self.static_base,
+                (0x0A775B, TERRAIN): self.world_marker,
+                (0x005119, TERRAIN): self.minigun_prop,
+                (0x000809, CORE): self.core_core,
+                (0x00080A, CORE): self.core_inpa_av,
+                (0x000800, "FO4SFMission.esm"): self.mission,
+                (0x0008A0, "FO4SFCoreValues.esm"): self.minigun,
+                (0x00089F, "FO4SFCoreValues.esm"): self.ammo5mm,
+                (0x00E2F4, "FO4Port.esm"): self.museum,
+                (0x00EFA9, "FO4Port.esm"): self.room_door,
+                (0x00EFAA, "FO4Port.esm"): self.exit_door,
+            }
+            return table.get((int(fid), plugin))
+
+        def own(local_id):
+            return {0x801: self.frame_base, 0x80E: self.port_core, 0x802: self.pa_race}.get(int(local_id))
+
+        def find_closest(base, x, y, z, radius):
+            if not self.closest_finds or base is not self.static_base:
+                return None
+            if math.dist((x, y, z), (self.static.x, self.static.y, self.static.z)) <= radius:
+                return self.static
+            return None
+
+        def make_layer():
+            layer = _Layer(self.layer_log)
+            self.layers.append(layer)
+            return layer
+
+        ns = {
+            "Game": SimpleNamespace(
+                GetPlayer=lambda: self.player, GetFormFromFile=get_form, FindClosestReferenceOfType=find_closest,
+                FadeOutGame=lambda *_a: None,
+            ),
+            "Utility": SimpleNamespace(GetCurrentRealTime=lambda: self.clock, Wait=lambda _s: None),
+            "Debug": SimpleNamespace(Notification=lambda m: self.notes.append(str(m))),
+            "InputEnableLayer": SimpleNamespace(Create=make_layer),
+            "Trace": lambda m: self.logs.append(str(m)),
+            "Id": lambda f: "none" if f is None else getattr(f, "name", str(f)),
+            "Own": own,
+            "Ref": lambda local_id: {0x821: self.test_frame}.get(int(local_id)),
+            "SfAv": lambda _id: None,
+            "GetOwnAv": lambda p, local_id: p.GetValue({0x812: self.charge_av, 0x80F: self.inpa_av}.get(int(local_id), local_id)),
+            "SetOwnAv": lambda p, local_id, v: p.SetValue({0x812: self.charge_av, 0x80F: self.inpa_av}.get(int(local_id), local_id), v),
+            "ClearDepletedPenalty": lambda _p: None,
+            "ApplyNoFallPerk": lambda *_a: None,
+            "RemoveAllPaPieces": lambda _p: None,
+            "RestorePriorOutfit": lambda _p: None,
+            "EquipAllPaPieces": lambda *_a: None,
+            "SwapOrDepleteCore": lambda *_a: None,
+            "ApplyCoreDrain": lambda *_a: None,
+            "SyncTracking": lambda _p: None,
+            "Reading": lambda *_a: None,
+            "KwBool": lambda *_a: "true",
+            "EnsureFurnPaKw": lambda *_a: "done",
+            "Step20CoreDrainPulse": lambda _p: None,
+            "Step50StationCheck": lambda _p: None,
+            "HudHandOffEnter": self._hud_enter,
+            "HudHandOffExit": self._hud_exit,
+            "StartTimer": lambda sec, tid: self.timers.__setitem__(int(tid), float(sec)),
+            "CancelTimer": lambda tid: self.timers.pop(int(tid), None),
+            "RegisterForRemoteEvent": lambda obj, ev: self.registered.append((obj, str(ev))),
+            "GetStageDone": lambda st: int(st) in self.done_stages,
+        }
+        for name in sorted(_PORT_STATE):
+            ns[name] = False
+        ns.update({
+            "OrigRace": "human", "ActiveFrameRef": None, "SavedWornCount": 0, "LastSit": "", "LastCell": None,
+            "LastX": 0.0, "LastY": 0.0, "LastZ": 0.0, "LastOxygen": -1.0, "LastChargeBucket": -1,
+            "RoofFrameRef": None, "RoofStaticMisses": 0, "PressFrameRef": None, "PendingEnterFrame": None,
+            "PressPhase": 0, "PressLayer": None, "ReentryHoldUntil": 0.0, "MinigunPropRef": None,
+        })
+        # Every plain value the script declares (ids, plugin names, seconds, the roof spot) comes from the script.
+        for m in re.finditer(r"^(int|float|string)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*$", text, re.M):
+            kind, name, raw = m.groups()
+            if name in _PORT_STATE:
+                continue
+            ns[name] = raw.strip('"') if kind == "string" else (int(raw, 0) if kind == "int" else float(raw))
+        # Only what the script has: a test that needs a missing function fails on its own call, by name.
+        wanted = [f for f in (functions or _PORT_FUNCTIONS)
+                  if re.search(rf"^(?:\w+\s+)?(?:Function|Event)\s+{re.escape(f)}\s*\(", text, re.M)]
+        r11._compile_papyrus(text, wanted, set(_PORT_STATE), ns)
+        ns["Math"] = SimpleNamespace(
+            sin=lambda d: math.sin(math.radians(d)), cos=lambda d: math.cos(math.radians(d)), Sqrt=math.sqrt)
+        self.ns = ns
+
+    def _hud_enter(self, _p, _reason):
+        self.enter_count += 1
+
+    def _hud_exit(self, _p, _reason):
+        self.exit_count += 1
+
+    def poll(self, n=1):
+        for _ in range(n):
+            self.ns["Poll"]()
+            self.clock += 1.0
+
+    def fire(self, timer_name):
+        tid = self.ns[timer_name]
+        self.assert_timer(tid)
+        del self.timers[tid]
+        self.ns["OnTimer"](tid)
+
+    def assert_timer(self, tid):
+        if tid not in self.timers:
+            raise AssertionError(f"timer {tid} is not running: {self.timers}")
+
+    def press(self, ref):
+        self.ns["ObjectReference_OnActivate"](ref, self.player)
+
+    @property
+    def frame(self):
+        return self.ns["RoofFrameRef"]
+
+    @property
+    def charge(self):
+        return self.player.GetValue(self.charge_av)
+
+
+def _roof_ready(with_core=True) -> _Port:
+    h = _Port()
+    if with_core:
+        h.player.items[h.core_core] = 1
+    h.poll()
+    return h
+
+
+class RoofFramePlacement(unittest.TestCase):
+    """Step 1: the roof armor is a frame the player can press, in every mode (DIFFERENCES 3.1, card 01)."""
+
+    def test_roof_spot_matches_the_places_note(self):
+        text = PORT_PSC.read_text(encoding="utf-8")
+        row = next(ln for ln in PLACES_MD.read_text(encoding="utf-8").splitlines() if "0x008913" in ln and "merged" in ln)
+        merged = re.search(r"merged \*\*`\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)`", row)
+        self.assertIsNotNone(merged, row)
+        for name, want in zip(("ROOF_X", "ROOF_Y", "ROOF_Z"), merged.groups()):
+            self.assertAlmostEqual(float(_state_value(text, name)), float(want), places=2)
+        self.assertEqual(int(_state_value(text, "RoofStaticRefId"), 16), 0x008913)
+
+    def test_frame_stands_on_the_scenery_armor_and_the_scenery_is_hidden(self):
+        h = _roof_ready()
+        self.assertIsNotNone(h.frame)
+        self.assertIs(h.frame.base, h.frame_base)
+        self.assertLess(math.dist((h.frame.x, h.frame.y, h.frame.z), ROOF), 2.0)
+        self.assertAlmostEqual(h.frame.heading, 351.07, places=2)
+        self.assertFalse(h.frame.disabled)
+        self.assertTrue(h.static.disabled)
+        self.assertEqual(h.frame.blocked, (True, False))          # our handler owns the press; the prompt stays
+        self.assertIn((h.frame, "OnActivate"), h.registered)
+
+    def test_placed_once_and_the_scenery_stays_hidden(self):
+        h = _roof_ready()
+        first = h.frame
+        h.static.disabled = False                                 # a cell reload brought the scenery back
+        h.poll(5)
+        self.assertIs(h.frame, first)
+        self.assertEqual(len(h.player.placed), 1)
+        self.assertTrue(h.static.disabled)
+
+    def test_nothing_is_placed_far_from_the_roof_or_indoors(self):
+        h = _Port()
+        h.player.x -= 500.0
+        h.poll(3)
+        self.assertIsNone(h.frame)
+        h2 = _Port()
+        h2.player.interior = True
+        h2.poll(3)
+        self.assertIsNone(h2.frame)
+        self.assertFalse(h2.static.disabled)
+
+    def test_scenery_found_by_its_base_when_its_own_reference_does_not_resolve(self):
+        h = _Port()
+        h.static_ref_resolves = False
+        h.poll()
+        self.assertIsNotNone(h.frame)
+        self.assertTrue(h.static.disabled)
+
+    def test_placed_by_the_written_spot_when_the_scenery_is_never_found(self):
+        h = _Port()
+        h.static_ref_resolves = False
+        h.closest_finds = False
+        h.poll(4)
+        self.assertIsNone(h.frame)                                # waits a few checks first
+        h.poll(2)
+        self.assertIsNotNone(h.frame)
+        self.assertLess(math.dist((h.frame.x, h.frame.y, h.frame.z), ROOF), 0.01)
+        self.assertAlmostEqual(h.frame.heading, 351.07, places=2)
+
+    def test_never_by_the_written_spot_in_another_world(self):
+        h = _Port()
+        h.static_ref_resolves = False
+        h.closest_finds = False
+        h.player.world = "SomeOtherPlanet"
+        h.poll(10)
+        self.assertIsNone(h.frame)
+
+    def test_works_without_the_mission(self):
+        # D-WORLD-21: survival and Warfare run no story missions. Nothing here may read a mission stage.
+        for running in (False, True):
+            h = _Port()
+            h.mission.running = running
+            h.player.items[h.core_core] = 1
+            h.poll()
+            h.press(h.frame)
+            h.fire("TIMER_PRESS1")
+            h.press(h.frame)
+            h.fire("TIMER_PRESS2")
+            self.assertTrue(h.ns["InSuit"], f"mission running={running}")
+        body = r11._extract_fn(_port_source(), "EnsureWorldFrames")[1] + r11._extract_fn(_port_source(), "HandleFramePress")[1]
+        for banned in ("GetStage", "IsRunning", "GetStageDone", "MissionQuestId"):
+            self.assertNotIn(banned, body)
+        self.assertNotRegex(PORT_PSC.read_text(encoding="utf-8"), r"\bas\s+FO4SF_Min00Quest\b")
+
+
+class RoofFrameTwoPresses(unittest.TestCase):
+    """Step 1: Fallout 4's order on the roof armor (13 Dec run n=2271-2312)."""
+
+    def test_press_1_takes_one_core_puts_the_weapon_away_and_locks_all_but_looking(self):
+        h = _roof_ready(with_core=False)
+        h.player.items[h.core_core] = 2
+        h.player.weapon_drawn = True
+        h.press(h.frame)
+        self.assertEqual(h.player.items[h.core_core], 1)
+        self.assertEqual(h.charge, 100.0)
+        self.assertEqual(h.player.sheathed, 1)
+        # movement, fighting, camera switch, looking, sneaking, menu, activate, journal tabs, VATS, favorites, running
+        self.assertEqual(h.layers[0].disabled, (True, True, True, False, False, True, True, False, True, True, False))
+        self.assertFalse(h.layers[0].jumping)
+        self.assertAlmostEqual(h.timers[h.ns["TIMER_PRESS1"]], 3.4)
+        self.assertAlmostEqual(h.timers[h.ns["TIMER_PRESS1_SAFETY"]], 16.0)
+        self.assertFalse(h.ns["InSuit"])
+        self.assertEqual([c[0] for c in h.mission.calls], ["OnPowerArmorCoreInserted"])
+
+    def test_the_port_core_is_taken_first_and_either_core_will_do(self):
+        h = _roof_ready(with_core=False)
+        h.player.items[h.port_core] = 1
+        h.player.items[h.core_core] = 1
+        h.press(h.frame)
+        self.assertEqual((h.player.items[h.port_core], h.player.items[h.core_core]), (0, 1))
+
+    def test_press_1_is_freed_after_3_4_s_and_the_safety_timer_also_frees(self):
+        h = _roof_ready()
+        h.press(h.frame)
+        h.fire("TIMER_PRESS1")
+        self.assertEqual(h.ns["PressPhase"], 0)
+        self.assertTrue(h.layers[0].deleted)
+        self.assertNotIn(h.ns["TIMER_PRESS1_SAFETY"], h.timers)
+        h2 = _roof_ready()
+        h2.press(h2.frame)
+        del h2.timers[h2.ns["TIMER_PRESS1"]]                      # the 3.4 s timer is lost
+        h2.fire("TIMER_PRESS1_SAFETY")
+        self.assertEqual(h2.ns["PressPhase"], 0)
+        self.assertTrue(h2.layers[0].deleted)
+
+    def test_a_second_event_during_press_1_is_not_a_second_core(self):
+        h = _roof_ready(with_core=False)
+        h.player.items[h.core_core] = 3
+        h.press(h.frame)
+        h.press(h.frame)                                          # Fallout 4's item event fires twice
+        self.assertEqual(h.player.items[h.core_core], 2)
+        self.assertEqual(len(h.layers), 1)
+        self.assertFalse(h.ns["InSuit"])
+
+    def test_press_2_locks_moving_camera_and_menus_for_7_1_s_then_the_suit(self):
+        h = _roof_ready()
+        h.press(h.frame)
+        h.fire("TIMER_PRESS1")
+        h.press(h.frame)
+        self.assertEqual(h.layers[1].disabled, (True, False, True, False, False, True, False, False, False, False, False))
+        self.assertAlmostEqual(h.timers[h.ns["TIMER_PRESS2"]], 7.1)
+        self.assertFalse(h.ns["InSuit"])
+        # Fallout 4 sets the stage at the press, not at the end of the climb (n=2278-2279).
+        self.assertEqual([c[0] for c in h.mission.calls], ["OnPowerArmorCoreInserted", "OnPowerArmorEntering"])
+        h.fire("TIMER_PRESS2")
+        self.assertTrue(h.ns["InSuit"])
+        self.assertTrue(h.ns["FallbackMode"])
+        self.assertIs(h.ns["ActiveFrameRef"], h.frame)
+        self.assertTrue(h.frame.disabled)                         # the frame is on the player now
+        self.assertTrue(h.layers[1].deleted)
+        self.assertEqual(h.player.items[h.core_core], 0)          # no second core taken on entry
+        self.assertEqual(h.mission.calls[-1][0], "OnPowerArmorEntered")
+
+    def test_no_core_anywhere_is_refused_with_a_line_and_no_lock(self):
+        h = _roof_ready(with_core=False)
+        h.press(h.frame)
+        self.assertEqual(h.layers, [])
+        self.assertEqual(h.timers.get(h.ns["TIMER_PRESS1"]), None)
+        self.assertEqual(h.notes, ["The Power Armor needs a Fusion Core."])
+        self.assertEqual(h.mission.calls, [])
+
+    def test_a_press_in_another_suit_does_nothing(self):
+        h = _roof_ready()
+        h.ns["InSuit"] = True
+        h.press(h.frame)
+        self.assertEqual(h.layers, [])
+        self.assertEqual(h.player.items[h.core_core], 1)
+
+    def test_a_load_in_the_middle_of_a_press_frees_the_controls(self):
+        text = _port_source()
+        body = r11._extract_fn(text, "Actor.OnPlayerLoadGame")[1]
+        self.assertIn('ReleasePress("reload")', body)
+        self.assertIn("AdoptWorldFrame(RoofFrameRef)", body)
+        h = _roof_ready()
+        h.press(h.frame)
+        h.ns["ReleasePress"]("reload")
+        self.assertTrue(h.layers[0].deleted)
+        self.assertEqual((h.ns["PressPhase"], h.timers), (0, {}))
+
+    def test_only_the_player_and_only_our_frames(self):
+        h = _roof_ready()
+        h.ns["ObjectReference_OnActivate"](h.frame, _Ref("npc"))
+        h.ns["ObjectReference_OnActivate"](h.test_frame, h.player)
+        self.assertEqual(h.layers, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
