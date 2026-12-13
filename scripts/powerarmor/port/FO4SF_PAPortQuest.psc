@@ -101,7 +101,10 @@ int LastChargeBucket = -1
 ;      there (owner-run-20261213-review, fault 3). A frame the player cannot press is scenery.
 ;   2. Do not place the stand-in chair frame (FO4SFPowerArmor.esm 0x801, a tech-chair model) on the roof; this
 ;      plugin's frame (0x801, Fallout 4's own furniture model) is the one to use.
-;   3. Do not make the frame or its lock depend on a mission stage: survival and Warfare run no story missions
+;   3. Do not clear Done10/Done40 after an exit or Done30 after an entry: GetStageDone stays true for good, so the
+;      1 s poll ran the other step again at once (enter, exit, enter ...). A stage is a one-shot test command.
+;   4. Do not drop the frame on the player's own spot on exit, and do not take a press in the first 2 s after it.
+;   5. Do not make the frame or its lock depend on a mission stage: survival and Warfare run no story missions
 ;      (D-WORLD-21). The mission is only told what happened (NotifyMission), it is never asked.
 string TerrainPlugin = "FO4TerrainCore.esm"
 string CorePaPlugin = "FO4SFPowerArmor.esm"
@@ -127,6 +130,10 @@ int ROOF_STATIC_TRIES = 5
 float PRESS1_LOCK_S = 3.4
 float PRESS1_SAFETY_S = 16.0
 float PRESS2_LOCK_S = 7.1
+; Not from Fallout 4 (leaving the suit is not in the run): our own numbers.
+float REENTRY_HOLD_S = 2.0
+float EXIT_STEP_BACK = 1.2
+
 int TIMER_PRESS1 = 3
 int TIMER_PRESS1_SAFETY = 4
 int TIMER_PRESS2 = 5
@@ -139,6 +146,7 @@ ObjectReference PressFrameRef = None
 ObjectReference PendingEnterFrame = None
 int PressPhase = 0
 InputEnableLayer PressLayer = None
+float ReentryHoldUntil = 0.0
 
 ; ---------------------------------------------------------------- init & logging
 
@@ -512,6 +520,10 @@ EndFunction
 
 Function Step10NativeEnter(Actor p)
     {Stage 10: PT-1 / native engine entry via Actor.SwitchToPowerArmor(suitRef) + AddKeyword ensure.}
+    if InSuit || TransitionBusy || PressPhase != 0
+        Trace("entry_ignored stage=10 reason=in_suit_or_busy inpa=" + InSuit + " busy=" + TransitionBusy + " press=" + PressPhase)
+        return
+    endif
     ObjectReference suit = Ref(FrameNoCoreRefId)
     string kb = KwBool(suit, SfKwFurnPaId)
     string ka = "na"
@@ -554,7 +566,22 @@ EndFunction
 
 Function Step30NativeExit(Actor p)
     {Stage 30: native engine exit SwitchToPowerArmor(None) + guaranteed FL-11 HUD teardown & outfit restore.}
-    Trace("step stage=30 mode=" + (FallbackMode as string) + " call=SwitchToPowerArmor_None inpa=" + InSuit)
+    ExitSuit(p, "exit_stage30")
+    Reading("now", 30)
+    StartTimer(SETTLE_S, TIMER_SETTLE + 30)
+EndFunction
+
+bool Function ExitSuit(Actor p, string reason)
+    {The one way out of the suit (stage 30, RequestExit). Guarded: does nothing unless the player is in the suit
+     and no entry or press is under way. Leaves the frame one step behind the player and holds presses for
+     REENTRY_HOLD_S. Never clears Done10/Done40 (DON'T REPEAT 3). Fallout 4's own exit order is UNPROVEN:
+     the 13 Dec run never left the suit (last STATE n=2559 power_armor=1).}
+    if p == None || !InSuit || TransitionBusy || PressPhase != 0
+        Trace("exit_ignored reason=" + reason + " inpa=" + InSuit + " busy=" + TransitionBusy + " press=" + PressPhase)
+        return false
+    endif
+    TransitionBusy = true
+    Trace("step stage=30 mode=" + (FallbackMode as string) + " call=SwitchToPowerArmor_None inpa=" + InSuit + " reason=" + reason)
     Reading("before", 30)
     p.SwitchToPowerArmor(None)
     if FallbackMode
@@ -563,20 +590,44 @@ Function Step30NativeExit(Actor p)
         if OrigRace != None && p.GetRace() != OrigRace
             p.SetRace(OrigRace)
         endif
-        if ActiveFrameRef != None && ActiveFrameRef.IsDisabled()
-            ActiveFrameRef.EnableNoWait()
-        endif
+        LeaveFrameBehind(p)
         RestorePriorOutfit(p)
         FallbackMode = false
     endif
     InSuit = false
     ApplyNoFallPerk(p, false)
     ClearDepletedPenalty(p)
-    HudHandOffExit(p, "exit_stage30")
-    Done10 = false
-    Done40 = false
-    Reading("now", 30)
-    StartTimer(SETTLE_S, TIMER_SETTLE + 30)
+    HudHandOffExit(p, reason)
+    ReentryHoldUntil = Utility.GetCurrentRealTime() + REENTRY_HOLD_S
+    TransitionBusy = false
+    Trace("exit_complete reason=" + reason + " frame=" + Id(ActiveFrameRef) + " charge_kept=" + GetOwnAv(p, FusionChargeAvId) + " reentry_hold_s=" + REENTRY_HOLD_S)
+    return true
+EndFunction
+
+Function LeaveFrameBehind(Actor p)
+    {Stand the frame EXIT_STEP_BACK m behind the player, facing the way the player faces, and switch it back on.}
+    if p == None || ActiveFrameRef == None
+        return
+    endif
+    float h = p.GetAngleZ()
+    float bx = -Math.sin(h) * EXIT_STEP_BACK
+    float by = -Math.cos(h) * EXIT_STEP_BACK
+    ActiveFrameRef.MoveTo(p, bx, by, 0.0, true, false)
+    ActiveFrameRef.EnableNoWait()
+    Trace("frame_left ref=" + Id(ActiveFrameRef) + " behind_m=" + EXIT_STEP_BACK + " heading=" + h + " offset=" + bx + "," + by)
+EndFunction
+
+bool Function RequestExit(string how)
+    {Entry point for whatever reads the held use key (not readable from a script; see PARITY.md PA-05).}
+    return ExitSuit(Game.GetPlayer(), "request_" + how)
+EndFunction
+
+Function RequestExitGlobal() Global
+    {No-argument global form of RequestExit, for a native caller that can only run global functions.}
+    FO4SF_PAPortQuest q = Game.GetFormFromFile(0x000803, "FO4SFPowerArmorPort.esm") as FO4SF_PAPortQuest
+    if q != None
+        q.RequestExit("held_use_key")
+    endif
 EndFunction
 
 Function Step40AddOnlyFallbackEnter(Actor p)
@@ -595,7 +646,6 @@ Function Step40AddOnlyFallbackEnter(Actor p)
         PendingEnterFrame = None
         Trace("entry_refused mode=addonly_fallback reason=no_fusion_core charge=0 cores=0")
         Debug.Notification("Fusion Core required to enter Power Armor (0 cores).")
-        Done40 = false
         return
     endif
     TransitionBusy = true
@@ -635,7 +685,6 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     SyncTracking(p)
     Game.FadeOutGame(false, true, 0.0, 0.35, false)
     TransitionBusy = false
-    Done30 = false
     StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)
     Reading("now", 40)
     StartTimer(SETTLE_S, TIMER_SETTLE + 40)
@@ -819,6 +868,10 @@ Function HandleFramePress(ObjectReference frame)
     endif
     if PressPhase != 0
         Trace("press_ignored reason=busy phase=" + PressPhase)
+        return
+    endif
+    if Utility.GetCurrentRealTime() < ReentryHoldUntil
+        Trace("press_ignored reason=reentry_hold")
         return
     endif
     if InSuit || TransitionBusy

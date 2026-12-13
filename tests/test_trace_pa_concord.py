@@ -596,5 +596,95 @@ class RoofFrameTwoPresses(unittest.TestCase):
         self.assertEqual(h.layers, [])
 
 
+class FrameExit(unittest.TestCase):
+    """Step 2: leaving the suit (DIFFERENCES 3.3, card 03). Fallout 4's own order is not in the 13 Dec run."""
+
+    def _in_suit(self) -> _Port:
+        h = _roof_ready()
+        h.press(h.frame)
+        h.fire("TIMER_PRESS1")
+        h.press(h.frame)
+        h.fire("TIMER_PRESS2")
+        self.assertTrue(h.ns["InSuit"])
+        return h
+
+    def test_frame_is_left_a_step_behind_the_player(self):
+        for heading in (0.0, 90.0, 200.0, 351.0):
+            h = self._in_suit()
+            h.player.x, h.player.y, h.player.heading = -2050.0, -1650.0, heading
+            self.assertTrue(h.ns["RequestExit"]("test"))
+            self.assertFalse(h.ns["InSuit"])
+            f = h.frame
+            self.assertFalse(f.disabled)
+            off = (f.x - h.player.x, f.y - h.player.y)
+            self.assertGreaterEqual(math.hypot(*off), 1.0)
+            self.assertAlmostEqual(math.hypot(*off), float(_state_value(h.text, "EXIT_STEP_BACK")), places=3)
+            fwd = (math.sin(math.radians(heading)), math.cos(math.radians(heading)))
+            self.assertLess(off[0] * fwd[0] + off[1] * fwd[1], -0.99, f"not behind at heading {heading}")
+            self.assertAlmostEqual(f.heading, heading)
+
+    def test_presses_are_ignored_for_2_s_after_leaving_then_one_press_enters(self):
+        h = self._in_suit()
+        h.ns["RequestExit"]("test")
+        self.assertAlmostEqual(h.ns["ReentryHoldUntil"] - h.clock, 2.0)
+        h.clock += 1.9
+        h.press(h.frame)
+        self.assertEqual(h.ns["PressPhase"], 0)
+        self.assertNotIn(h.ns["TIMER_PRESS2"], h.timers)
+        h.clock += 0.2
+        h.press(h.frame)                                          # the core is still in the frame: press 2 at once
+        self.assertEqual(h.ns["PressPhase"], 2)
+        h.fire("TIMER_PRESS2")
+        self.assertTrue(h.ns["InSuit"])
+        self.assertEqual(h.player.items[h.core_core], 0)
+
+    def test_exit_does_nothing_when_not_in_the_suit_or_mid_press(self):
+        h = _roof_ready()
+        self.assertFalse(h.ns["RequestExit"]("test"))
+        self.assertEqual(h.exit_count, 0)
+        h.press(h.frame)
+        self.assertFalse(h.ns["RequestExit"]("test"))
+        self.assertEqual(h.player.switch_calls, [])
+
+    def test_no_enter_exit_loop_once_both_test_stages_were_ever_set(self):
+        # The fault Gemini confirmed in text: the exit step cleared Done10/Done40 and the entry step cleared
+        # Done30, while GetStageDone stays true for good, so the 1 s check ran enter, exit, enter ...
+        h = _Port()
+        h.player.x -= 500.0
+        h.player.items[h.port_core] = 0
+        h.player.SetValue(h.charge_av, 80.0)
+        h.done_stages.update({40})
+        h.poll(2)
+        self.assertEqual(h.enter_count, 1)
+        h.done_stages.add(30)
+        h.poll(10)
+        self.assertEqual((h.enter_count, h.exit_count), (1, 1))
+        self.assertFalse(h.ns["InSuit"])
+
+    def test_the_old_script_does_loop(self):
+        # Same check on the lines this build replaces, kept here so the check is known to bite.
+        old = _port_source()
+        old = old.replace("    ExitSuit(p, \"exit_stage30\")\n", "    InSuit = False\n    HudHandOffExit(p, \"exit_stage30\")\n    Done10 = False\n    Done40 = False\n")
+        old = old.replace("    TransitionBusy = false\n    StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)", "    TransitionBusy = false\n    Done30 = false\n    StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)")
+        h = _Port(old)
+        h.player.x -= 500.0
+        h.player.SetValue(h.charge_av, 80.0)
+        h.done_stages.update({40})
+        h.poll(2)
+        h.done_stages.add(30)
+        h.poll(10)
+        self.assertGreater(h.enter_count, 2)
+
+    def test_no_step_gives_a_test_stage_back(self):
+        text = PORT_PSC.read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^\s+Done\d0\s*=\s*false", text, re.M | re.I), [])
+        self.assertIn("if InSuit || TransitionBusy || PressPhase != 0", r11._extract_fn(_port_source(), "Step10NativeEnter")[1])
+
+    def test_a_caller_that_can_only_run_global_functions_has_an_entry(self):
+        text = PORT_PSC.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^Function RequestExitGlobal\(\) Global$")
+        self.assertIn('q.RequestExit("held_use_key")', text)
+
+
 if __name__ == "__main__":
     unittest.main()
