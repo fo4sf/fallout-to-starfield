@@ -584,5 +584,17 @@ class Step3LiftHoldAndArrivalBeatTests(Harness):
                 self.assertNotIn(word, text, "%s must work with no story mission (D-WORLD-21)" % name)
 
 
+class Step4RepoIniTests(unittest.TestCase):
+    """DIFFERENCES 1.4: the repo's Pip-Boy ini keeps "no Pip-Boy before the pickup", as the installed game has it."""
+
+    def test_the_repo_ini_requires_the_pickup(self):
+        import os
+
+        from tests.test_newgame import ROOT
+        ini = read(os.path.join(ROOT, "sfse", "FO4SFPipboyMenu", "FO4SFPipboyMenu.ini"))
+        values = re.findall(r"(?m)^RequirePickup=(\S+)\s*$", ini)
+        self.assertEqual(values, ["1"], "one RequirePickup line, and it says 1")
+
+
 if __name__ == "__main__":
     unittest.main()

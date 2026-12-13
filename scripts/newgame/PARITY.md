@@ -49,6 +49,12 @@ No hold of ours reads a mission stage (D-WORLD-21); each has a safety timer (tim
 | refused in combat | yes (Fallout 4 script source, pickup object) | not copied: a stuck combat state would make the Pip-Boy impossible to take | DEVIATION, on purpose | none yet |
 | a way out if something stalls | none seen in the trace (UNPROVEN whether Fallout 4 has one) | timer 11 after 150 s, timer 12 when the asked-for open does not come within 6 s, and every load | DEVIATION (safety) | offline tests |
 
+### Pip-Boy key before the pickup (`sfse/FO4SFPipboyMenu/FO4SFPipboyMenu.ini`, `RequirePickup`)
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| Pip-Boy key before the pickup | dead from the first second to the first close after the pickup: every controls line from n=144 to n=1367 has the menu off, first on at n=1387 | `RequirePickup=1` in the repo ini (it was 0; the installed game has had 1 since 12 Dec). The plugin's own built-in default is still 0 and is not changed in this lane | PORT. Gap: between the pickup and the first close our key already works (the plugin does not read the game's menu-control switch) | none yet |
+
 ### Door console (`ActivateGearDoorConsole`)
 
 Seconds are after the press. Fallout 4 drives this scene with animation events; ours uses timed waits only (known
