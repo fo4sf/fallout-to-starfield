@@ -389,7 +389,7 @@ LIFT_OFF = (True, True, True, False, False, True, True, False, True, True, False
 ALL_OFF = (True, True, True, True, True, True, True, False, True, True, True)
 ARRIVAL_FUNCS = (
     "PrepareForLiftPlatform", "BeginLiftHold", "BeginArrivalBeat", "ArrivalBeatHolding", "FinishArrivalBeat",
-    "ShowArrivalRadioLines", "ResetArrivalBeat", "CheckLanding", "CompleteLandingFadeIn", "AdvanceTo", "ApplyStage",
+    "ShowArrivalRadioLines", "ResetArrivalBeat", "ReleaseLiftHoldAfterLaterRide", "CheckLanding", "CompleteLandingFadeIn", "AdvanceTo", "ApplyStage",
 )
 
 
@@ -542,6 +542,48 @@ class Step3LiftHoldAndArrivalBeatTests(Harness):
         self.assertLess(took, 1.0)
         self.assertNotIn("note", self.kinds())
         self.assertFalse(self.held())
+
+    def test_a_later_ride_up_at_stage_200_is_freed_by_timer_1_because_check_landing_never_runs_there(self):
+        """Second reader, 13 Dec 2026: a real later ride lands with our stage at 200. Timer 1 runs CheckLanding only at
+        stage 40, so the ride's hold stood until timer 11 (120 s). Timer 1 now frees it once no ride state is left."""
+        psc = read(PSC)
+        timer = body_of(psc, "OnTimer")
+        at_200 = timer[timer.index("elseif stage == 200"):]
+        self.assertNotIn("CheckLanding(", at_200.split("if GetStage() < 200")[0], "the premise: no CheckLanding at 200")
+        self.assertLess(at_200.index("CheckReturnLift(player)"), at_200.index("ReleaseLiftHoldAfterLaterRide()"))
+        self.assertLess(at_200.index("ReleaseLiftHoldAfterLaterRide()"), at_200.index("if GetStage() < 200"))
+        ride_flags = dict(liftPairActive=False, liftPairTransferPending=False, surfaceMovedAt=0.0,
+                          landingAwaitingFadeIn=False, surfaceCogWaiting3D=False, surfaceCogRising=False,
+                          interiorLiftDescending=False)
+        self.ns.update(ride_flags, firstExitSurfaceRiseDone=True, surfaceCogRisePending=False, applied=200)
+        self.stage = 200
+        release = self.ns["ReleaseLiftHoldAfterLaterRide"]
+        release()                                             # no hold: nothing happens
+        self.assertEqual(self.log, [])
+        for flag, busy in (("liftPairActive", True), ("liftPairTransferPending", True), ("surfaceMovedAt", 5.0),
+                           ("landingAwaitingFadeIn", True), ("surfaceCogWaiting3D", True), ("surfaceCogRising", True),
+                           ("interiorLiftDescending", True)):
+            self.ns.update(ride_flags)
+            self.ns[flag] = busy
+            if not self.held():
+                self.ns["BeginLiftHold"](self.player)
+            release()
+            self.assertTrue(self.held(), "the ride is still running: " + flag)
+        self.ns.update(ride_flags)
+        self.ns["surfaceFadeInDone"] = False
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        self.assertFalse(self.ns["ArrivalBeatHolding"](), "a later ride has no beat")
+        self.assertTrue(self.held(), "the black lifting alone does not free the player")
+        release()
+        self.assertFalse(self.held())
+        self.assertNotIn("note", self.kinds())                # no radio lines on a later ride
+        self.assertEqual(self.stage, 200)
+        self.ns["sceneHoldLayer"], self.ns["sceneHoldWhy"] = Layer(self.log), "door_console"
+        release()
+        self.assertTrue(self.held(), "another scene's hold is not this function's to end")
+        text = re.sub(r"\{.*?\}", "", body_of(psc, "ReleaseLiftHoldAfterLaterRide"), flags=re.S)
+        for word in ("GetStage", "IsRunning", "GetStageDone"):
+            self.assertNotIn(word, text)
 
     def test_the_beat_clock(self):
         self.ns["arrivalBeatStartedAt"] = self.now

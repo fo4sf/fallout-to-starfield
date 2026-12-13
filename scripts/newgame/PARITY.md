@@ -35,6 +35,13 @@ Fallout 4 side: the owner's reference run of 13 Dec 2026 with our logger. `n=` i
 (private, not in Git). One reader per line unless said. Nothing below has run in our game.
 No hold of ours reads a mission stage (D-WORLD-21); each has a safety timer (timer 11) and is dropped on a load.
 
+Second reader, 13 Dec 2026 (offline only): re-read the trace lines n=1364 to n=1408 and n=1433 to n=1469 against the
+three tables. The control sets, the 11.2 s console total, the 3.5 / 4.7 / 0.6 / 0.8 / 1.6 s console steps and the
+8.9 s beat agree with the trace. Frame reads and the Fallout 4 script-source lines were not re-read, except that the
+console's "Stage3" call is in Fallout 4's quest script. One defect found and fixed: a later ride up (our stage already
+200) kept the ride's hold until timer 11; see the "later rides up" line. The "second reader" column below still says
+"none yet" for every line that needs a game row.
+
 ### Pip-Boy pickup (`HandlePipboyPickup`)
 
 | behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
@@ -91,4 +98,5 @@ landing check wait longer before the release.
 | controls back | 0.5 s after the clip's end (n=1469) | right after the objective update and the radio lines, in the same script call | PORT of the order | offline tests |
 | Vault 111 banner | none in this run (the marker starts discovered) | ours is kept (D-WORLD-22): the game's discovery is released just before the objective update, so the banner and the objective arrive together | DEVIATION, decided | Fix B's own tests still pass |
 | image effects, music swell, bright exposure | two image effects and a music cue 8 s in (lift script) | not built | GAP | none yet |
+| later rides up | UNPROVEN (the run has one ride) | held for the ride as the first; no beat and no radio lines; the hold ends at the first timer-1 pass after the black lifts and no ride state is left (`ReleaseLiftHoldAfterLaterRide`), since the landing check only runs on the first exit | DEVIATION (ours has a two-way lift) | second reader, offline test |
 | a way out if something stalls | the lift script deletes its layer at the clip's end | a failed exit, a failed ride, every load, and timer 11 (120 s for the ride, re-armed to beat + 30 s at the top) | DEVIATION (safety) | offline tests |

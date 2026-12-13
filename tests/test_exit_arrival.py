@@ -58,7 +58,7 @@ PIPEXIT_HELPERS = (
     "RequestPipboyPlugin", "HandlePipboyMenuEvent", "HandlePipboyOpenTimer", "FinishPipboyPickup",
     "ShowConsoleRemoteAccess", "EndConsoleHold",
     "PrepareForLiftPlatform", "BeginLiftHold", "BeginArrivalBeat", "ArrivalBeatHolding", "FinishArrivalBeat",
-    "ShowArrivalRadioLines", "ResetArrivalBeat",
+    "ShowArrivalRadioLines", "ResetArrivalBeat", "ReleaseLiftHoldAfterLaterRide",
 )
 PIPEXIT_VARS = (
     "sceneHoldLayer", "sceneHoldWhy", "sceneHoldStartedAt", "pipboyFirstOpenPending", "pipboyFirstOpenSeen",

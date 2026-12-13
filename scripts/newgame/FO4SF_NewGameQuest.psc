@@ -1615,6 +1615,7 @@ Event OnTimer(int aiTimerID)
         else
             CheckReturnLift(player)
         endif
+        ReleaseLiftHoldAfterLaterRide()                      ; pip-exit second reader: CheckLanding never runs at stage 200
     endif
     if GetStage() < 200 && ticks % 5 == 0
         Trace("status stage=" + GetStage() + " pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " cell=" + player.GetParentCell() + " world=" + player.GetWorldSpace())
@@ -2652,6 +2653,23 @@ Function ResetArrivalBeat(string why)
     if sceneHoldWhy == "lift_ride" || sceneHoldWhy == "arrival_beat"
         EndSceneHold(why)
     endif
+EndFunction
+
+Function ReleaseLiftHoldAfterLaterRide()
+{Second reader, 13 Dec 2026. DON'T REPEAT: the ride's hold was released only from CheckLanding, which timer 1 runs at
+ our stage 40. A later ride up lands with our stage already at 200, so its hold stood until timer 11 (up to 120 s).
+ Timer 1 calls this at stage 200 after its ride check: no ride state left and no beat running = the ride is over.}
+    if sceneHoldWhy != "lift_ride" && sceneHoldWhy != "arrival_beat"
+        return
+    endif
+    if liftPairActive || liftPairTransferPending || surfaceMovedAt > 0.0 || landingAwaitingFadeIn || surfaceCogWaiting3D || surfaceCogRising || interiorLiftDescending
+        return
+    endif
+    if ArrivalBeatHolding()
+        return
+    endif
+    Trace("lift hold release later_ride=True was=" + sceneHoldWhy)
+    FinishArrivalBeat()
 EndFunction
 
 ObjectReference Function ResolveArrivalDiscoveryMarker()
