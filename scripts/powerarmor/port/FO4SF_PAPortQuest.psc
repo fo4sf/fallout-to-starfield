@@ -115,6 +115,19 @@ int WorldMarkerRefId = 0x0A775B
 int RoofStaticRefId = 0x008913
 int RoofStaticBaseId = 0x00221D
 int CoreFusionCoreId = 0x000809
+int CoreInPaAvId = 0x00080A
+string ValuesPlugin = "FO4SFCoreValues.esm"
+string PlacesPlugin = "FO4Port.esm"
+int MinigunPropRefId = 0x005119
+int MinigunWeaponId = 0x0008A0
+int Ammo5mmId = 0x00089F
+; Fallout 4 gave 30 + 60 + 1200 rounds with the gun (13 Dec run n=2317-2324).
+int MINIGUN_AMMO = 1290
+int MuseumCellId = 0x00E2F4
+int MuseumRoomDoorRefId = 0x00EFA9
+int MuseumExitDoorRefId = 0x00EFAA
+bool MinigunTaken = false
+ObjectReference MinigunPropRef = None
 
 ; Museum roof armor, merged frame (first-missions-places.md, roof section): record position + (-1200, -2700).
 float ROOF_X = -1995.73
@@ -760,6 +773,7 @@ Function EnsureWorldFrames(Actor p)
     if dx * dx + dy * dy + dz * dz > ROOF_NEAR * ROOF_NEAR
         return
     endif
+    EnsureRoofMinigun()
     ObjectReference st = FindRoofStatic()
     if RoofFramePlaced
         ; keep the scenery off (a cell reload may bring it back) for as long as our frame exists
@@ -937,8 +951,101 @@ Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akAct
     endif
     if IsWorldFrame(akSender)
         HandleFramePress(akSender)
+    elseif akSender == MinigunPropRef
+        HandleMinigunPress(akSender)
     endif
 EndEvent
+
+; ---------------------------------------------------------------- roof minigun and the way up without story missions
+
+Function EnsureRoofMinigun()
+    {The Vertibird's minigun is an activator already standing on the roof with no script. Listen to it (again on
+     every check near the roof: it is not a kept reference) and keep it off once taken.}
+    ObjectReference prop = Game.GetFormFromFile(MinigunPropRefId, TerrainPlugin) as ObjectReference
+    if prop == None
+        return
+    endif
+    if MinigunTaken
+        if !prop.IsDisabled()
+            prop.DisableNoWait(false)
+        endif
+        return
+    endif
+    if prop != MinigunPropRef
+        Trace("roof_minigun listening ref=" + Id(prop))
+    endif
+    MinigunPropRef = prop
+    RegisterForRemoteEvent(prop, "OnActivate")
+EndFunction
+
+bool Function InAnySuit(Actor p)
+    {In this build's suit, or in the first build's (its own number on the player, FO4SFPowerArmor.esm 0x80A).}
+    if InSuit
+        return true
+    endif
+    ActorValue otherAv = Game.GetFormFromFile(CoreInPaAvId, CorePaPlugin) as ActorValue
+    return p != None && otherAv != None && p.GetValue(otherAv) >= 1.0
+EndFunction
+
+Function HandleMinigunPress(ObjectReference prop)
+    {Fallout 4 (MQ03MinigunScript; 13 Dec run n=2317-2324): below Strength 8 a message and nothing else, and it
+     can be tried again; otherwise the prop goes, 1290 rounds of 5mm and the minigun are given without a notice,
+     the minigun is put in the hands, and the mission is told if it runs. Ours: being in the suit stands in for
+     Strength 8 (a stand-in until the SPECIAL numbers reach this script).}
+    Actor p = Game.GetPlayer()
+    if p == None || prop == None || MinigunTaken
+        return
+    endif
+    if !InAnySuit(p)
+        Trace("minigun_refused reason=not_in_power_armor")
+        Debug.Notification("You are not strong enough to tear the minigun free.")
+        return
+    endif
+    Form gun = Game.GetFormFromFile(MinigunWeaponId, ValuesPlugin)
+    Form roundsForm = Game.GetFormFromFile(Ammo5mmId, ValuesPlugin)
+    if gun == None
+        Trace("minigun_refused reason=weapon_form_missing")
+        return
+    endif
+    MinigunTaken = true
+    prop.DisableNoWait(false)
+    if roundsForm != None
+        p.AddItem(roundsForm, MINIGUN_AMMO, true)
+    endif
+    p.AddItem(gun, 1, true)
+    p.EquipItem(gun, false, true)
+    Trace("minigun_taken rounds=" + MINIGUN_AMMO + " ammo_ok=" + (roundsForm != None) + " equipped=" + p.IsEquipped(gun))
+    NotifyMission("OnMinigunTaken")
+EndFunction
+
+Function KeepRoofRouteOpenWithoutStory(Actor p)
+    {D-WORLD-21: survival and Warfare run no story missions, and only the Concord mission ever opens Preston's
+     two room doors (lock 255 in the place data). When that mission is not running, nobody would: open the
+     locks here. With the mission running this does nothing, so the story order is untouched.}
+    if p == None || !p.IsInInterior()
+        return
+    endif
+    Cell museum = Game.GetFormFromFile(MuseumCellId, PlacesPlugin) as Cell
+    if museum == None || p.GetParentCell() != museum
+        return
+    endif
+    Quest mq = Game.GetFormFromFile(MissionQuestId, MissionPlugin) as Quest
+    if mq != None && mq.IsRunning()
+        return
+    endif
+    UnlockPlaceDoor(MuseumRoomDoorRefId)
+    UnlockPlaceDoor(MuseumExitDoorRefId)
+EndFunction
+
+Function UnlockPlaceDoor(int localId)
+    ObjectReference d = Game.GetFormFromFile(localId, PlacesPlugin) as ObjectReference
+    if d == None || !d.IsLocked()
+        return
+    endif
+    d.SetLockLevel(0)
+    d.Lock(false, false, false)
+    Trace("door_unlocked ref=" + Id(d) + " reason=no_story_mission")
+EndFunction
 
 ; ---------------------------------------------------------------- events & poll
 
@@ -1046,6 +1153,7 @@ Function Poll()
         Trace("sit sitstate=" + sit + " distc=" + dc)
     endif
     EnsureWorldFrames(p)
+    KeepRoofRouteOpenWithoutStory(p)
 
     if !Done10 && GetStageDone(10)
         Done10 = true

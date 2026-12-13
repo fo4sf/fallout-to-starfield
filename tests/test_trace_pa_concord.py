@@ -867,5 +867,61 @@ class MissionRoofSteps(unittest.TestCase):
             self.assertIn(want, got)
 
 
+class RoofMinigunAndNoStoryDoors(unittest.TestCase):
+    """Steps 4 and 5, the parts that need no new plugin data: the minigun press and Preston's two room doors."""
+
+    def test_minigun_needs_the_suit_and_can_be_tried_again(self):
+        h = _roof_ready()
+        self.assertIn((h.minigun_prop, "OnActivate"), h.registered)
+        h.press(h.minigun_prop)
+        self.assertFalse(h.ns["MinigunTaken"])
+        self.assertFalse(h.minigun_prop.disabled)
+        self.assertEqual(h.player.items.get(h.minigun, 0), 0)
+        self.assertEqual(len(h.notes), 1)
+        h.ns["InSuit"] = True
+        h.press(h.minigun_prop)
+        self.assertTrue(h.ns["MinigunTaken"])
+        self.assertTrue(h.minigun_prop.disabled)
+        self.assertEqual(h.player.items[h.minigun], 1)
+        self.assertEqual(h.player.items[h.ammo5mm], 1290)         # 30 + 60 + 1200 (n=2317-2324)
+        self.assertIn(h.minigun, h.player.equipped)
+        self.assertEqual(h.mission.calls[-1][0], "OnMinigunTaken")
+        h.press(h.minigun_prop)
+        self.assertEqual(h.player.items[h.minigun], 1)
+
+    def test_the_first_builds_suit_counts_and_no_mission_is_needed(self):
+        h = _roof_ready()
+        h.mission.running = False
+        h.player.SetValue(h.core_inpa_av, 1.0)
+        h.press(h.minigun_prop)
+        self.assertEqual(h.player.items[h.minigun], 1)
+        self.assertEqual(h.mission.calls, [])
+
+    def test_taken_minigun_prop_stays_off(self):
+        h = _roof_ready()
+        h.ns["InSuit"] = True
+        h.press(h.minigun_prop)
+        h.minigun_prop.disabled = False
+        h.poll()
+        self.assertTrue(h.minigun_prop.disabled)
+
+    def test_room_doors_are_unlocked_only_when_the_mission_does_not_run(self):
+        h = _Port()
+        h.player.interior, h.player.cell = True, h.museum
+        h.poll()
+        self.assertTrue(h.room_door.locked and h.exit_door.locked)   # story mode: the mission opens them itself
+        h.mission.running = False
+        h.poll()
+        self.assertFalse(h.room_door.locked or h.exit_door.locked)
+        self.assertEqual((h.room_door.lock_level, h.exit_door.lock_level), (0, 0))
+
+    def test_doors_elsewhere_are_left_alone(self):
+        h = _Port()
+        h.mission.running = False
+        h.player.interior, h.player.cell = True, "SomeOtherInterior"
+        h.poll()
+        self.assertTrue(h.room_door.locked and h.exit_door.locked)
+
+
 if __name__ == "__main__":
     unittest.main()
