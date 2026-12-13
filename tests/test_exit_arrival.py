@@ -56,16 +56,20 @@ def _rewrite_outside_strings(expr: str, fn) -> str:
 PIPEXIT_HELPERS = (
     "BeginSceneHold", "ApplySceneHoldControls", "EndSceneHold", "SceneHoldSafetyRelease", "RecoverSceneHoldOnLoad",
     "RequestPipboyPlugin", "HandlePipboyMenuEvent", "HandlePipboyOpenTimer", "FinishPipboyPickup",
+    "ShowConsoleRemoteAccess", "EndConsoleHold",
 )
 PIPEXIT_VARS = (
     "sceneHoldLayer", "sceneHoldWhy", "sceneHoldStartedAt", "pipboyFirstOpenPending", "pipboyFirstOpenSeen",
-    "pipboyMenuOpenNow",
+    "pipboyMenuOpenNow", "consoleSceneDone",
 )
 PIPEXIT_DEFAULTS = (
     ("sceneHoldLayer", None), ("sceneHoldWhy", ""), ("sceneHoldStartedAt", 0.0), ("pipboyFirstOpenPending", False),
-    ("pipboyFirstOpenSeen", False), ("pipboyMenuOpenNow", False),
+    ("pipboyFirstOpenSeen", False), ("pipboyMenuOpenNow", False), ("consoleSceneDone", False),
     ("PipboyPickupHold", 2.0), ("PipboyFirstOpenWait", 6.0), ("PipboyCloseSettle", 1.0), ("PipboyPickupSafety", 150.0),
     ("PipboyMenuName", "FO4SF_PipboyMenu"), ("PipboyOpenRequestId", 0), ("PipboyOpenRequestPlugin", "FO4SFCoreValues.esm"),
+    ("ConsoleArmLead", 3.5), ("ConsoleReadyDelay", 1.0), ("ConsoleScreenSeconds", 4.7), ("ConsoleButtonDelay", 0.6),
+    ("ConsoleDoorDelay", 0.8), ("ConsoleDoorCheckWait", 1.6), ("ConsoleHoldSafety", 25.0),
+    ("ConsoleScreenLine1", "VAULT DOOR REMOTE ACCESS"), ("ConsoleScreenLine2", "READY"),
 )
 
 

@@ -2278,7 +2278,7 @@ class Phase2BeginningRealTests(unittest.TestCase):
         self.assertIn('RegisterForRemoteEvent(consoleWatchedRef, "OnActivate")', psc)
         self.assertIn('Trace("console activator registered ref=" + consoleWatchedRef', psc)
         self.assertIn('Trace("cog door activate blocked by=player open_state=" + curState)', psc)
-        self.assertIn("Utility.Wait(2.0)", psc)
+        self.assertIn("Utility.Wait(ConsoleDoorCheckWait)", psc)
         self.assertIn('Trace("cog door console activated ref=" + consoleWatchedRef + " before=" + before + " after=" + after)', psc)
         self.assertIn('Trace("cog door open failed state=" + after)', psc)
 

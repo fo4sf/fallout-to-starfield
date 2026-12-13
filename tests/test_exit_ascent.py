@@ -512,7 +512,7 @@ class VaultConsoleAndPistolFilterExecutionTests(unittest.TestCase):
             PipboyAcquiredGlobal=SimpleNamespace(GetValue=lambda: 1.0),
             NoPipboyMsg=SimpleNamespace(Show=lambda: 0),
             Game=SimpleNamespace(GetPlayer=lambda: self.player, GetFormFromFile=get_form),
-            Utility=SimpleNamespace(Wait=self.waits.append),
+            Utility=SimpleNamespace(Wait=lambda s: self.waits.append(round(s, 3)), GetCurrentRealTime=lambda: 0.0),
             AddInventoryEventFilter=lambda f: self.call_order.append(('filter', f)),
             RegisterForRemoteEvent=lambda target, ev: self.call_order.append(('register', target, ev)),
             HandlePipboyPickup=lambda p: None,
@@ -542,10 +542,11 @@ class VaultConsoleAndPistolFilterExecutionTests(unittest.TestCase):
         self.assertIn(('register', self.console_ref, 'OnActivate'), self.call_order)
         self.assertTrue(any('console activator registered ref=' in t for t in self.traces), self.traces)
 
-        # First press: door refuses to open (SetOpen ignored -> open_state stays 3 after 2.0 s wait)
+        # First press: door refuses to open (SetOpen ignored -> open_state stays 3 after the timed console sequence:
+        # pip-exit lane, 13 Dec 2026: arm 3.5 s, screen 1.0 + 3.7 s, button 0.6 s, door 0.8 s, check 1.6 s)
         self.door.SetOpen = lambda val: self.door.set_open_calls.append(val)  # stays 3!
         self.ns['OnActivate'](self.console_ref, self.player)
-        self.assertEqual(self.waits, [2.0])
+        self.assertEqual(self.waits, [3.5, 1.0, 3.7, 0.6, 0.8, 1.6])
         self.assertIn('cog door open failed state=3', self.traces)
         self.assertEqual(self.stages, [])
         self.assertEqual(self.stage, 20)
@@ -553,7 +554,7 @@ class VaultConsoleAndPistolFilterExecutionTests(unittest.TestCase):
         # Second press: console remains active, door opens (open_state=2 opening) -> advances to stage 30 by=vault_console!
         self.door.SetOpen = lambda val: (self.door.set_open_calls.append(val), setattr(self.door, 'open_state', 2))
         self.ns['OnActivate'](self.console_ref, self.player)
-        self.assertEqual(self.waits, [2.0, 2.0])
+        self.assertEqual(self.waits, [3.5, 1.0, 3.7, 0.6, 0.8, 1.6] + [3.5, 1.0, 3.7, 0.6, 0.8, 1.6])
         self.assertEqual(self.stages, [(30, 'vault_console')])
         self.assertEqual(self.stage, 30)
 

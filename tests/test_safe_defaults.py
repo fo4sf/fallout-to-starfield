@@ -607,7 +607,7 @@ class SafeDefaultsTests(unittest.TestCase):
                 PipboyAcquiredGlobal=SimpleNamespace(GetValue=lambda: 1.0),
                 NoPipboyMsg=SimpleNamespace(Show=lambda: 0),
                 Game=SimpleNamespace(GetPlayer=lambda: player, GetFormFromFile=_get_form),
-                Utility=SimpleNamespace(Wait=_wait_with_double_tap),
+                Utility=SimpleNamespace(Wait=_wait_with_double_tap, GetCurrentRealTime=lambda: 0.0),
                 Debug=SimpleNamespace(Notification=lambda msg: notifs.append(str(msg))),
                 RegisterForRemoteEvent=lambda ref, ev: regs.append((ref, str(ev))),
                 HandlePipboyPickup=lambda p: pipboy_pickups.append(p),
@@ -645,7 +645,9 @@ class SafeDefaultsTests(unittest.TestCase):
             self.assertTrue(double_tapped[0])
             self.assertEqual(cur_stage[0], 30)
             self.assertEqual(stages, [(30, "vault_console")])
-            self.assertEqual(notifs, [])
+            # pip-exit lane, 13 Dec 2026: the console's two screen lines are shown as marked stand-in messages
+            # (STAND-INS S-46) until the Pip-Boy plugin can show them on the glass; the V4 toast stays gone.
+            self.assertEqual(notifs, ["VAULT DOOR REMOTE ACCESS", "READY"])
             self.assertEqual(logs.count("catwalk hint shown"), 1)
             if trigger_via_port_console:
                 self.assertTrue(any("console port ref activated ref=" in m for m in logs), logs)

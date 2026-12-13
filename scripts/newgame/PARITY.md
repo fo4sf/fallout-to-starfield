@@ -48,3 +48,21 @@ No hold of ours reads a mission stage (D-WORLD-21); each has a safety timer (tim
 | autosave | after the first close ("Autosaving..." with controls back) | `TriggerVaultPickupAutosave` only from `FinishPipboyPickup`, after the hold is dropped | PORT (the build before saved at the press) | none yet |
 | refused in combat | yes (Fallout 4 script source, pickup object) | not copied: a stuck combat state would make the Pip-Boy impossible to take | DEVIATION, on purpose | none yet |
 | a way out if something stalls | none seen in the trace (UNPROVEN whether Fallout 4 has one) | timer 11 after 150 s, timer 12 when the asked-for open does not come within 6 s, and every load | DEVIATION (safety) | offline tests |
+
+### Door console (`ActivateGearDoorConsole`)
+
+Seconds are after the press. Fallout 4 drives this scene with animation events; ours uses timed waits only (known
+bug OPEN-02: the door must never wait on the plug-in animation).
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| controls | move, camera switch, menu and VATS OFF at 0.9 s (n=1394); all on at 11.2 s (n=1408) | the same four off at the press (`BeginSceneHold` kind 2), on at 11.2 s | PORT. Gap: ours locks 0.9 s earlier | none yet |
+| arm | the right hand pulls the plug from the Pip-Boy, 1.2 to 3.5 s (frame read) | Starfield's examine-watch idle once at the press | DEVIATION, stand-in S-46 (hand animations later, D-PIP-14) | none yet |
+| cover flips | console animation "Stage2" at 3.5 s, with the screen (n=1398; Fallout 4 quest script) | console "Stage2" at 3.5 s (`ConsoleArmLead`) | PORT | none yet |
+| screen | the Pip-Boy shows "VAULT DOOR REMOTE ACCESS" and "READY" for 4.7 s, "READY" dim first (n=1398 to n=1399) | two plain game messages, the second 1.0 s after the first, 4.7 s in all. On the glass once the plugin answers `RequestPipboyPlugin(3)` | DEVIATION, stand-in S-46: the plugin has no "show text on the glass" call | none yet |
+| red button | pressed by the animation itself at 8.8 s, no second key press (n=1400; Fallout 4 quest script) | console "Stage3" at 8.8 s, no second press | PORT of the outcome. Whether our converted console has a "Stage3" clip is UNPROVEN (a refused clip changes nothing else) | none yet |
+| door starts | 9.6 s (n=1402 to n=1403), from the console's "Stage4" event | 9.6 s, by `SetOpen` as before | PORT of the time; DEVIATION in the trigger (timer, OPEN-02) | none yet |
+| alarm lights, strobe, exit lighting, music | switched on with the door (Fallout 4 quest script) | not built here | GAP | none yet |
+| no Pip-Boy yet | fail sound, a short scene the first time (Fallout 4 script source; not in the run) | our message, no sound (unchanged) | GAP, low value | none yet |
+| refused in combat or seated | yes (Fallout 4 script source) | not copied | DEVIATION, on purpose (same reason as the pickup) | none yet |
+| a way out if something stalls | UNPROVEN | timer 11 after 25 s; a door that does not open still gives control back | DEVIATION (safety) | offline tests |

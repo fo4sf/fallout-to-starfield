@@ -136,6 +136,22 @@ string Property PipboyMenuName = "FO4SF_PipboyMenu" Auto Const
 int Property PipboyOpenRequestId = 0 Auto Const
 {HOOK pipboy-plugin-request: form id of the global the Pip-Boy plugin watches for script requests. 0 = no such route yet.}
 string Property PipboyOpenRequestPlugin = "FO4SFCoreValues.esm" Auto Const
+float Property ConsoleArmLead = 3.5 Auto Const
+{Door console: seconds from the press to the screen coming on (Fallout 4: the plug is pulled meanwhile).}
+float Property ConsoleReadyDelay = 1.0 Auto Const
+{Seconds the first screen line stands alone before the second.}
+float Property ConsoleScreenSeconds = 4.7 Auto Const
+{Seconds the two screen lines are up.}
+float Property ConsoleButtonDelay = 0.6 Auto Const
+{Seconds from the screen closing to the red button.}
+float Property ConsoleDoorDelay = 0.8 Auto Const
+{Seconds from the red button to the door starting.}
+float Property ConsoleDoorCheckWait = 1.6 Auto Const
+{Seconds from the door starting to the check of its state and the controls coming back.}
+float Property ConsoleHoldSafety = 25.0 Auto Const
+{Safety timer: the console hold never outlives this many seconds.}
+string Property ConsoleScreenLine1 = "VAULT DOOR REMOTE ACCESS" Auto Const
+string Property ConsoleScreenLine2 = "READY" Auto Const
 
 string Property VaultPlugin = "FO4Port.esm" Auto Const
 int Property VaultAnchorId Auto Const Mandatory
@@ -522,6 +538,7 @@ float sceneHoldStartedAt = 0.0
 bool pipboyFirstOpenPending = false                          ; pickup done, first close not yet seen
 bool pipboyFirstOpenSeen = false
 bool pipboyMenuOpenNow = false
+bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
 bool itemWatchRegistered = false
 bool pistolPickedLogged = false
 bool ammoPickedLogged = false
@@ -4877,12 +4894,47 @@ Function ActivateGearDoorConsole()
         Trace("console refused: no pipboy")
         return
     endif
+    ; DON'T REPEAT (pip-exit lane, 13 Dec 2026):
+    ; 1. OPEN-02 (docs/quests/known-bugs/opening-sequence.md): never make the door wait on the plug-in animation or on
+    ;    any animation event. Every step below is a timed wait and the door is opened by SetOpen as before.
+    ; 2. The build before this one was one press and a 2 s wait with the player free. Fallout 4 holds him about 11 s.
+    ; 3. The two screen lines are NOT on the Pip-Boy glass yet (no plugin call): plain messages stand in (S-46).
+    if sceneHoldLayer != None
+        Trace("console refused: scene hold why=" + sceneHoldWhy)
+        return
+    endif
     consoleOpening = true
-    if ConsoleRefId > 0
-        ObjectReference portCon = Game.GetFormFromFile(ConsoleRefId, VaultPlugin) as ObjectReference
-        if portCon != None
-            portCon.PlayAnimation("Stage2")
+    Actor conPlayer = Game.GetPlayer()
+    bool held = false
+    if !consoleSceneDone && stage < 30                       ; a press after the door has started plays no scene again
+        held = BeginSceneHold("door_console", 2, ConsoleHoldSafety)
+    endif
+    float conStartedAt = Utility.GetCurrentRealTime()
+    if held && conPlayer != None
+        Idle armIdle = Game.GetFormFromFile(0x000C154F, "Starfield.esm") as Idle
+        if armIdle != None
+            conPlayer.PlayIdle(armIdle)                      ; the raise we have; Fallout 4 pulls the plug here
         endif
+    endif
+    ObjectReference portCon = None
+    if ConsoleRefId > 0
+        portCon = Game.GetFormFromFile(ConsoleRefId, VaultPlugin) as ObjectReference
+    endif
+    if held
+        Utility.Wait(ConsoleArmLead)
+    endif
+    if portCon != None
+        portCon.PlayAnimation("Stage2")                      ; the cover flips as the screen comes on
+    endif
+    if held
+        ShowConsoleRemoteAccess()
+        Utility.Wait(ConsoleButtonDelay)
+    endif
+    if portCon != None
+        portCon.PlayAnimation("Stage3")                      ; the red button goes in (no second press needed)
+    endif
+    if held
+        Utility.Wait(ConsoleDoorDelay)
     endif
     ObjectReference cogDoor = None
     if CogDoorId > 0
@@ -4894,7 +4946,7 @@ Function ActivateGearDoorConsole()
         if before != 1 && before != 2
             cogDoor.SetOpen(True)
         endif
-        Utility.Wait(2.0)
+        Utility.Wait(ConsoleDoorCheckWait)
         int after = cogDoor.GetOpenState()
         Trace("cog door console activated ref=" + consoleWatchedRef + " before=" + before + " after=" + after)
         if after != 1 && after != 2
@@ -4907,6 +4959,7 @@ Function ActivateGearDoorConsole()
                 endif
             endif
             consoleOpening = false
+            EndConsoleHold("door_failed", conStartedAt)
             return
         endif
     else
@@ -4914,10 +4967,13 @@ Function ActivateGearDoorConsole()
         if CogDoorId > 0
             Trace("cog door open failed state=-1")
             consoleOpening = false
+            EndConsoleHold("door_missing", conStartedAt)
             return
         endif
     endif
     consoleOpening = false
+    consoleSceneDone = true
+    EndConsoleHold("door_started", conStartedAt)
     if GetStage() < 30
         AdvanceTo(30, "vault_console")
         Trace("catwalk hint shown")
@@ -4988,6 +5044,39 @@ Function HandlePipboyPickup(Actor player)
     else
         FinishPipboyPickup("no_lock")
     endif
+EndFunction
+
+Function ShowConsoleRemoteAccess()
+{The door console's screen: two lines for ConsoleScreenSeconds, the second after ConsoleReadyDelay. On the Pip-Boy glass
+ when the plugin answers the hook; until then two plain messages, a marked stand-in (STAND-INS S-46).}
+    bool onGlass = RequestPipboyPlugin(3.0, "console_remote_access")
+    if !onGlass
+        Debug.Notification(ConsoleScreenLine1)
+    endif
+    float readyAfter = ConsoleReadyDelay
+    if readyAfter > ConsoleScreenSeconds
+        readyAfter = ConsoleScreenSeconds
+    endif
+    if readyAfter > 0.0
+        Utility.Wait(readyAfter)
+    endif
+    if !onGlass
+        Debug.Notification(ConsoleScreenLine2)
+    endif
+    if ConsoleScreenSeconds - readyAfter > 0.0
+        Utility.Wait(ConsoleScreenSeconds - readyAfter)
+    endif
+    bool standIn = !onGlass
+    Trace("console screen shown on_glass=" + onGlass + " stand_in=" + standIn + " s=" + ConsoleScreenSeconds)
+EndFunction
+
+Function EndConsoleHold(string why, float conStart)
+{Controls back after the door console, whatever happened to the door.}
+    float total = Utility.GetCurrentRealTime() - conStart
+    if sceneHoldWhy == "door_console"
+        EndSceneHold("console_" + why)
+    endif
+    Trace("console sequence end why=" + why + " total_s=" + total)
 EndFunction
 
 bool Function RequestPipboyPlugin(float code, string what)

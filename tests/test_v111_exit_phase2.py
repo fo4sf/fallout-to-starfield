@@ -338,7 +338,7 @@ class Fixes2To5AndReloadHardeningTests(unittest.TestCase):
             Trace=lambda m: logs.append(str(m)),
             Debug=SimpleNamespace(Notification=lambda m: notifs.append(str(m))),
             Game=SimpleNamespace(GetPlayer=lambda: player, GetFormFromFile=get_form),
-            Utility=SimpleNamespace(Wait=lambda *_: None),
+            Utility=SimpleNamespace(Wait=lambda *_: None, GetCurrentRealTime=lambda: 0.0),
             RegisterForRemoteEvent=lambda ref, ev: regs.append((ref, ev)),
             UnregisterForRemoteEvent=lambda *_: None,
             AddInventoryEventFilter=lambda *_: None,
@@ -384,7 +384,9 @@ class Fixes2To5AndReloadHardeningTests(unittest.TestCase):
         ns["OnActivate"](console_ref, player)
         self.assertEqual(cur_stage[0], 30)
         self.assertIn((False, False), block_calls)
-        self.assertEqual(notifs, [])
+        # pip-exit lane, 13 Dec 2026: the console's two screen lines are shown as marked stand-in messages (STAND-INS
+        # S-46) until the Pip-Boy plugin can show them on the glass; the retired V4 toast stays gone.
+        self.assertEqual(notifs, ["VAULT DOOR REMOTE ACCESS", "READY"])
         self.assertEqual(logs.count("catwalk hint shown"), 1)
 
     def test_fix3_baton_pickup_auto_equips_favorites_slot2_draws_once_when_unarmed_and_preserves_armed_weapon(self):

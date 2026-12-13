@@ -240,5 +240,150 @@ class Step1PipboyPickupOrderTests(Harness):
                          "the autosave belongs to the end of the pickup, not its start")
 
 
+CONSOLE_OFF = (True, False, True, False, False, True, False, False, True, False, False)
+
+
+class Door:
+    def __init__(self, log, opens=True):
+        self.log, self.opens, self.state = log, opens, 3
+
+    def BlockActivation(self, *a):
+        self.log.append(("door_block",) + tuple(bool(x) for x in a))
+
+    def GetOpenState(self):
+        return self.state
+
+    def SetOpen(self, want):
+        self.log.append(("door_open",))
+        if self.opens:
+            self.state = 2
+
+
+class Console:
+    def __init__(self, log):
+        self.log = log
+
+    def PlayAnimation(self, name):
+        self.log.append(("anim", name))
+        return True
+
+
+class Step2DoorConsoleTests(Harness):
+    """DIFFERENCES 1.2: held about 11 s, arm up, the two screen lines about 5 s, then the console animation and the door."""
+    FUNCS = Harness.FUNCS + ("ActivateGearDoorConsole", "ShowConsoleRemoteAccess", "EndConsoleHold")
+    VARS = Harness.VARS + ", consoleOpening"
+
+    def extend_namespace(self):
+        self.door, self.console = Door(self.log), Console(self.log)
+        self.stage, self.advanced = 20, []
+        self.acquired = 1.0
+        inner = self.ns["Game"].GetFormFromFile
+
+        def get_form(form_id, plugin):
+            if plugin == "FO4Port.esm":
+                return {0x111: self.console, 0x222: self.door}.get(form_id)
+            return inner(form_id, plugin)
+
+        self.ns["Game"].GetFormFromFile = get_form
+        self.ns.update(
+            GetStage=lambda: self.stage, AdvanceTo=lambda n, by="Trigger": self.advanced.append((n, by)),
+            PipboyAcquiredGlobal=SimpleNamespace(GetValue=lambda: self.acquired), TestModeGlobal=None,
+            NoPipboyMsg=SimpleNamespace(Show=lambda: self.log.append(("no_pipboy_msg",))),
+            IsFix1OnlyPortTest=lambda: False, consoleOpening=False, consoleWatchedRef=None,
+            ConsoleRefId=0x111, CogDoorId=0x222,
+            Debug=SimpleNamespace(Notification=lambda text: self.log.append(("note", str(text), round(self.now - 100.0, 3)))),
+            ConsoleArmLead=3.5, ConsoleReadyDelay=1.0, ConsoleScreenSeconds=4.7, ConsoleButtonDelay=0.6,
+            ConsoleDoorDelay=0.8, ConsoleDoorCheckWait=1.6, ConsoleHoldSafety=25.0,
+            ConsoleScreenLine1="VAULT DOOR REMOTE ACCESS", ConsoleScreenLine2="READY",
+        )
+
+    def at(self, kind, *rest):
+        """Seconds after the press at which a logged step happened (waits are the only thing that moves the clock)."""
+        t = 0.0
+        for e in self.log:
+            if e[0] == kind and e[1:1 + len(rest)] == rest:
+                return round(t, 3)
+            if e[0] == "wait":
+                t += e[1]
+        raise AssertionError("%s %s not in %s" % (kind, rest, self.log))
+
+    def test_the_sequence_follows_fallout_4s_times_and_gives_control_back_at_eleven_seconds(self):
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertEqual(self.log[0], ("controls_off", CONSOLE_OFF))
+        self.assertEqual(self.at("idle"), 0.0)
+        self.assertEqual(self.at("anim", "Stage2"), 3.5)
+        self.assertEqual(self.at("note", "VAULT DOOR REMOTE ACCESS"), 3.5)
+        self.assertEqual(self.at("note", "READY"), 4.5)
+        self.assertEqual(self.at("anim", "Stage3"), 8.8)
+        self.assertEqual(self.at("door_open"), 9.6)
+        self.assertEqual(self.at("controls_on"), 11.2)
+        self.assertFalse(self.held())
+        self.assertEqual(self.advanced, [(30, "vault_console")])
+        self.assertLess(self.kinds().index("controls_on"), len(self.log))
+        self.assertFalse(self.ns["consoleOpening"])
+        self.assertTrue(any("console screen shown on_glass=False stand_in=True" in t for t in self.traces), self.traces)
+        self.assertGreater(25.0, 11.2)
+        self.assertIn(("timer_start", 11, 25.0), self.log)
+
+    def test_a_press_after_the_door_has_started_plays_no_second_scene(self):
+        self.ns["ActivateGearDoorConsole"]()
+        self.stage = 30
+        self.log.clear()
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertNotIn("controls_off", self.kinds())
+        self.assertNotIn("note", self.kinds())
+        self.assertFalse(self.held())
+
+    def test_the_door_never_waits_on_an_animation_event(self):
+        text = re.sub(r"\{.*?\}", "", body_of(read(PSC), "ActivateGearDoorConsole"), flags=re.S)
+        self.assertNotIn("RegisterForAnimationEvent", text)   # OPEN-02: timed waits only
+        self.assertIn("cogDoor.SetOpen(True)", text)
+        self.console.PlayAnimation = lambda name: False       # a console that refuses every animation
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertIn("door_open", self.kinds())
+        self.assertFalse(self.held())
+
+    def test_a_door_that_does_not_open_still_gives_control_back(self):
+        self.door.opens = False
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertFalse(self.held())
+        self.assertEqual(self.advanced, [])
+        self.assertFalse(self.ns["consoleOpening"])
+        self.assertTrue(any("console sequence end why=door_failed" in t for t in self.traces), self.traces)
+
+    def test_no_pipboy_and_a_running_hold_are_refused_without_a_hold_of_their_own(self):
+        self.acquired = 0.0
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertEqual(self.kinds(), ["no_pipboy_msg"])
+        self.acquired = 1.0
+        self.assertTrue(self.ns["BeginSceneHold"]("pipboy_pickup", 1, 10.0))
+        n = len(self.log)
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertEqual(len(self.log), n)
+        self.assertEqual(self.ns["sceneHoldWhy"], "pipboy_pickup")
+        self.assertTrue(any("console refused: scene hold why=pipboy_pickup" in t for t in self.traces), self.traces)
+
+    def test_with_a_plugin_route_the_lines_go_to_the_glass_and_no_stand_in_message_is_shown(self):
+        self.glob = Glob(self.log)
+        self.ns["PipboyOpenRequestId"] = 0x900
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertIn(("plugin_request", 3.0), self.log)
+        self.assertNotIn("note", self.kinds())
+        self.assertEqual(self.at("controls_on"), 11.2)
+
+    def test_the_safety_timer_and_a_missing_input_layer_both_leave_the_player_free_and_the_door_open(self):
+        self.assertTrue(self.ns["BeginSceneHold"]("door_console", 2, 25.0))
+        self.ns["SceneHoldSafetyRelease"]()
+        self.assertFalse(self.held())
+        self.log.clear()
+        self.ns["InputEnableLayer"].Create = lambda: None
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertNotIn("controls_off", self.kinds())
+        self.assertIn("door_open", self.kinds())
+        self.assertEqual(self.advanced, [(30, "vault_console")])
+        for name in ("ShowConsoleRemoteAccess", "EndConsoleHold"):
+            self.assertNotIn("GetStage", body_of(read(PSC), name))
+
+
 if __name__ == "__main__":
     unittest.main()
