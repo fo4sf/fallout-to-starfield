@@ -570,13 +570,22 @@ class ExitTargetEveryPathTests(unittest.TestCase):
                 users.add(m.group(1))
         # Begin: the init log line; ResolveArrivalDiscoveryMarker: the guard that keeps discovery off it
         # (fix 2: ResolveHostWorld now reads the exit target first)
-        # ApplyArrivalDiscoveryFix (12 Dec): sets the map marker's own flags (shown, travel, discovered) and never moves
-        # it or the player to it, so it is still "the map only"
-        self.assertLessEqual(users, {"Begin", "ResolveArrivalDiscoveryMarker", "ApplyArrivalDiscoveryFix"}, users)
+        # CoreVault111Marker (12 Dec, Fix B): the one place that resolves the map marker for the discovery code.
+        # ApplyArrivalDiscoveryFix sets the marker's own flags (shown, travel, discovered) and never moves it or the
+        # player to it. BeginArrivalDiscoveryHop puts the marker itself at its spot in the arrival world (the move
+        # FO4SF_MapMarkers makes later anyway) and never moves the player to it: still "the map only".
+        self.assertLessEqual(users, {"Begin", "ResolveArrivalDiscoveryMarker", "CoreVault111Marker"}, users)
         fix = code[code.index("Function ApplyArrivalDiscoveryFix("):]
         fix = fix[:fix.index("EndFunction")]
         self.assertNotIn("MoveTo", fix)
         self.assertNotIn("SetPosition", fix)
+        for fn in ("BeginArrivalDiscoveryHop", "ContinueArrivalDiscoveryHop", "FinishArrivalDiscoveryByGame"):
+            body = code[code.index("Function " + fn + "("):]
+            body = body[:body.index("EndFunction")]
+            self.assertNotIn("MoveTo(core", body)                # the player never goes to the map marker
+            self.assertNotIn("MoveTo(CoreVault111Marker", body)
+            self.assertNotIn("SetMarkerDiscovered", body)        # mode 3: no script discovery
+            self.assertNotIn("AddToMap", body)
         warfare = psc[psc.index("Function RunWarfareBranch("):]
         warfare = warfare[:warfare.index("EndFunction")]
         self.assertIn("ObjectReference eFallback = ExitTargetRef()", warfare)

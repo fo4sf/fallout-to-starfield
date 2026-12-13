@@ -77,6 +77,9 @@ class Marker:
     def GetPositionZ(self):
         return self.pos[2]
 
+    def GetParentCell(self):
+        return None
+
     def left_for_the_game_to_discover(self):
         """An enabled marker that is not both visible and discovered is one the game discovers itself, with its own
         banner and reward, the next time it lists the world's markers and the player is in range."""
@@ -90,7 +93,8 @@ class World:
 
 def build(mode, notice="", source=None, core_is_dedicated=False):
     psc = source if source is not None else read(PSC)
-    funcs = ("RequestArrivalDiscovery", "ResolveArrivalDiscoveryMarker", "DiscoverMarkerViaMapMarkers", "ApplyArrivalDiscoveryFix")
+    funcs = ("RequestArrivalDiscovery", "ResolveArrivalDiscoveryMarker", "DiscoverMarkerViaMapMarkers", "ApplyArrivalDiscoveryFix",
+             "CoreVault111Marker")
     variables = "arrivalWorld, discoveryMarkerMoved, discoveryAttachPending"
     compiled = compile(translated_functions(psc, funcs, variables), PSC, "exec")
     world = World()
@@ -101,14 +105,25 @@ def build(mode, notice="", source=None, core_is_dedicated=False):
     logs, notes = [], []
 
     class Player:
+        loaded = True
+
         def Is3DLoaded(self):
-            return True
+            return self.loaded
 
         def IsInInterior(self):
             return False
 
         def GetWorldSpace(self):
             return world
+
+        def GetPositionX(self):
+            return -1210.0
+
+        def GetPositionY(self):
+            return -2720.0
+
+        def GetPositionZ(self):
+            return 127.0
 
     def get_form_from_file(fid, plugin):
         if (fid, plugin) == (DEDICATED_ID, "FO4SFNewGame.esm"):
@@ -139,9 +154,9 @@ def build(mode, notice="", source=None, core_is_dedicated=False):
 
 
 class ArrivalDiscoveryFixTests(unittest.TestCase):
-    def test_default_is_the_add_only_mode_and_the_notice_is_off(self):
+    def test_default_is_the_game_discovery_mode_and_the_notice_is_off(self):
         psc = read(PSC)
-        self.assertIn("int Property ArrivalDiscoveryFix = 1 Auto Const", psc)
+        self.assertIn("int Property ArrivalDiscoveryFix = 3 Auto Const", psc)      # D-WORLD-22; 0, 1 and 2 kept below
         self.assertIn('string Property ArrivalDiscoveryNotice = "" Auto Const', psc)
 
     def test_old_path_leaves_both_markers_for_a_late_banner(self):
@@ -176,7 +191,9 @@ class ArrivalDiscoveryFixTests(unittest.TestCase):
         self.assertEqual(len(line), 1, logs)
         self.assertIn("mode=1 path=new", line[0])
         self.assertIn("core_done=True core_visible=True core_can_travel=True", line[0])
-        self.assertIn("dedicated_discovered=True dedicated_hidden=False", line[0])
+        self.assertIn("core_world=[WorldSpace <Commonwealth>] core_same_world=True", line[0])   # review defect 2
+        self.assertIn("dedicated_discover_called=True dedicated_hidden=False", line[0])          # review defect 3
+        self.assertNotIn("dedicated_discovered=", line[0])
         self.assertEqual(notes, [])                                                    # no text of ours by default
 
     def test_mode_1_enables_a_disabled_core_marker_first(self):
@@ -219,19 +236,87 @@ class ArrivalDiscoveryFixTests(unittest.TestCase):
         self.assertTrue(ns0["RequestArrivalDiscovery"](player0))
         self.assertEqual(notes0, [])                                                   # the old path shows nothing of ours
 
-    def test_fix_runs_only_after_a_real_discovery(self):
-        """Not attached yet (marker away from its merged spot): the request returns false and the fix must not run."""
+    def fix_lines(self, logs):
+        return [l for l in logs if l.startswith("arrival discovery fix ")]
+
+    def test_the_attach_retry_writes_no_fix_line_yet(self):
+        """First pass with the dedicated marker away from its spot: it is moved and the landing waits one more pass."""
+        ns, player, dedicated, core, logs, _ = build(1)
+        dedicated.pos = (0.0, 0.0, -10.0)
+        self.assertFalse(ns["RequestArrivalDiscovery"](player))
+        self.assertTrue(ns["discoveryAttachPending"])
+        self.assertEqual(self.fix_lines(logs), [])
+        self.assertFalse(core.discovered)
+
+    def test_not_attached_still_discovers_the_core_marker(self):
+        """Review defect 1: the landing ends with the dedicated marker not attached. The marker the Pip-Boy reads still
+        gets its half, the dedicated one is left alone, and the log says which exit it was."""
         ns, player, dedicated, core, logs, _ = build(1)
         dedicated.pos = (0.0, 0.0, -10.0)
         ns["discoveryMarkerMoved"] = True                     # already moved once: this pass only reports not attached
         self.assertFalse(ns["RequestArrivalDiscovery"](player))
+        self.assertFalse(ns["discoveryAttachPending"])        # so CheckLanding goes on to "landed"
         self.assertFalse(dedicated.discovered)
+        self.assertEqual(core.calls, ["AddToMap(True)", "SetMarkerDiscovered"])
+        lines = self.fix_lines(logs)
+        self.assertEqual(len(lines), 1, logs)
+        self.assertIn("path=new", lines[0])
+        self.assertIn("core_done=True", lines[0])
+        self.assertIn("dedicated=None dedicated_discover_called=False dedicated_hidden=False dedicated_why=marker_not_attached", lines[0])
+
+    def test_marker_missing_still_discovers_the_core_marker(self):
+        ns, player, dedicated, core, logs, _ = build(2)
+        ns["ArrivalDiscoveryId"] = 0x000999                   # resolves to nothing
+        self.assertFalse(ns["RequestArrivalDiscovery"](player))
+        self.assertTrue(core.discovered and core.can_travel)
+        self.assertEqual(dedicated.calls, [])                 # mode 2 hides nothing it did not discover
+        lines = self.fix_lines(logs)
+        self.assertEqual(len(lines), 1, logs)
+        self.assertIn("mode=2 path=new", lines[0])
+        self.assertIn("dedicated_hidden=False dedicated_why=marker_missing", lines[0])
+
+    def test_h00_skip_writes_a_not_run_line(self):
+        ns, player, dedicated, core, logs, _ = build(1)
+        ns["h00SkipDiscovery"] = True
+        self.assertTrue(ns["RequestArrivalDiscovery"](player))
+        self.assertEqual(self.fix_lines(logs), ["arrival discovery fix mode=1 path=not_run reason=h00_skip"])
+        self.assertEqual(core.calls + dedicated.calls, [])
+
+    def test_discovery_switched_off_writes_a_not_run_line(self):
+        ns, player, dedicated, core, logs, _ = build(1)
+        ns["ArrivalDiscoveryId"] = 0
+        self.assertTrue(ns["RequestArrivalDiscovery"](player))
+        self.assertEqual(self.fix_lines(logs), ["arrival discovery fix mode=1 path=not_run reason=discovery_disabled"])
+        self.assertEqual(core.calls + dedicated.calls, [])
+
+    def test_state_changed_writes_a_not_run_line(self):
+        ns, player, dedicated, core, logs, _ = build(1)
+        player.loaded = False                                 # the player's 3D went away before the discovery
+        self.assertFalse(ns["RequestArrivalDiscovery"](player))
+        self.assertEqual(self.fix_lines(logs), ["arrival discovery fix mode=1 path=not_run reason=state_changed_before_discover"])
         self.assertFalse(core.discovered)
-        self.assertFalse(any(l.startswith("arrival discovery fix ") for l in logs), logs)
+
+    def test_every_exit_of_the_request_writes_a_fix_line_or_waits(self):
+        """Review defects 1 and 5, in the source: each return of RequestArrivalDiscovery is the attach retry or follows a
+        line that starts "arrival discovery fix" (written there or by the function it calls)."""
+        psc = read(PSC)
+        body = psc[psc.index("bool Function RequestArrivalDiscovery"):]
+        body = body[:body.index("EndFunction")]
+        lines = [l.strip() for l in body.splitlines() if l.strip()]
+        returns = [i for i, l in enumerate(lines) if l.startswith("return")]
+        self.assertEqual(len(returns), 7, lines)
+        for i in returns:
+            before = lines[i - 1].split(";")[0].strip()
+            ok = before.startswith('Trace("arrival discovery fix mode=') or before.startswith("ApplyArrivalDiscoveryFix(") \
+                or lines[i].startswith("return FinishArrivalDiscoveryByGame(") or before == "endif"
+            self.assertTrue(ok, (lines[i - 1], lines[i]))
+        # the one "endif" before a return closes the moved-or-not-attached block: its two arms are the retry (no line,
+        # discoveryAttachPending) and the not-attached exit (ApplyArrivalDiscoveryFix)
+        self.assertEqual(sum(1 for i in returns if lines[i - 1] == "endif"), 1)
 
     def test_removing_the_call_brings_the_fault_back(self):
         psc = read(PSC)
-        without = psc.replace("    ApplyArrivalDiscoveryFix(marker)\n", "")
+        without = psc.replace('    ApplyArrivalDiscoveryFix(marker, "")\n', "")
         self.assertNotEqual(without, psc)
         ns, player, dedicated, core, logs, _ = build(1, source=without)
         self.assertTrue(ns["RequestArrivalDiscovery"](player))
@@ -241,13 +326,23 @@ class ArrivalDiscoveryFixTests(unittest.TestCase):
     def test_source_order_and_single_call_site(self):
         psc = read(PSC)
         body = psc[psc.index("bool Function RequestArrivalDiscovery"):psc.index("Function ApplyArrivalDiscoveryFix")]
-        self.assertLess(body.index("DiscoverMarkerViaMapMarkers(marker)"), body.index("ApplyArrivalDiscoveryFix(marker)"))
-        self.assertEqual(len(re.findall(r"(?m)^\s+ApplyArrivalDiscoveryFix\(", psc)), 1)
+        self.assertLess(body.index("DiscoverMarkerViaMapMarkers(marker)"), body.index('ApplyArrivalDiscoveryFix(marker, "")'))
+        # one call after a real discovery, two for the exits that end the landing without the dedicated marker
+        self.assertEqual(len(re.findall(r"(?m)^\s+ApplyArrivalDiscoveryFix\(marker, ", psc)), 1)
+        self.assertEqual(len(re.findall(r"(?m)^\s+ApplyArrivalDiscoveryFix\(None, ", psc)), 2)
+        self.assertEqual(len(re.findall(r"(?m)^\s+ApplyArrivalDiscoveryFix\(", psc)), 3)
         fix = psc[psc.index("Function ApplyArrivalDiscoveryFix"):]
         fix = fix[:fix.index("EndFunction")]
         self.assertLess(fix.index("core.AddToMap(True)"), fix.index("core.SetMarkerDiscovered()"))
         self.assertNotIn("MoveTo", fix)
         self.assertNotIn("SetPosition", fix)
+
+    def test_mode_3_never_reaches_the_script_discovery(self):
+        """Mode 3 leaves the discovery to the game: called directly, the flag-setting function does nothing but log."""
+        ns, player, dedicated, core, logs, _ = build(3)
+        ns["ApplyArrivalDiscoveryFix"](dedicated)
+        self.assertEqual(dedicated.calls + core.calls, [])
+        self.assertEqual(self.fix_lines(logs), ["arrival discovery fix mode=3 path=not_run reason=game_discovery_mode"])
 
 
 if __name__ == "__main__":

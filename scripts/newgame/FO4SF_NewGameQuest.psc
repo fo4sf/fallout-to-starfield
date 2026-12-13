@@ -309,13 +309,26 @@ float Property StartLoadTimeout = 15.0 Auto Const
 {H0 / R10 hard ceiling (seconds) waiting for LoadingMenu close before forcing fade lift and showing set-up prompts.}
 bool Property SilentArrivalDiscovery = true Auto Const
 string Property ArrivalDiscoveryMethod = "add_to_map" Auto Const
-int Property ArrivalDiscoveryFix = 1 Auto Const
-{Vault 111 discovered at the exit (12 Dec 2026; D-WORLD-05, D-WORLD-07). The silent path's AddToMap(True) shows a marker
- and allows fast travel but never marks it discovered, and it acts on the dedicated marker (ArrivalDiscoveryId) while the
- Pip-Boy map reads the core world's own Vault 111 marker (ExitAnchorId). 0: the build before (AddToMap only). 1 (default,
- add-only: sets marker flags, moves and disables nothing): after the silent discovery also mark the dedicated marker
- discovered, and show, allow travel to and mark discovered the core Vault 111 marker, so neither marker is left for the
- game to discover later with a late banner. 2: as 1, then disable the dedicated duplicate marker.}
+int Property ArrivalDiscoveryFix = 3 Auto Const
+{Vault 111 discovered at the exit (12 Dec 2026; D-WORLD-05, D-WORLD-07, D-WORLD-22). The silent path's AddToMap(True)
+ shows a marker and allows fast travel but never marks it discovered, and it acts on the dedicated marker
+ (ArrivalDiscoveryId) while the Pip-Boy map reads the core world's own Vault 111 marker (ExitAnchorId).
+ 0: the build before (AddToMap only). 1 (add-only: sets marker flags, moves and disables nothing): after the silent
+ discovery also mark the dedicated marker discovered, and show, allow travel to and mark discovered the core Vault 111
+ marker, so neither marker is left for the game to discover later with a late banner; the game shows no banner on this
+ path, ever. 2: as 1, then disable the dedicated duplicate marker.
+ 3 (default, D-WORLD-22): the game's own discovery. No script marks anything discovered. During the ride, under the held
+ black, the core Vault 111 marker is put at its spot in the world the player arrived in and the player takes one hidden
+ trip to our own empty start room and back (BeginArrivalDiscoveryHop), so the game lists the marker; location discovery
+ is held off on an input layer until the landing is confirmed and then released, so the game itself discovers the one
+ marker in range with its own banner, sound and experience. The dedicated marker is never enabled, shown or moved in
+ this mode (it would be a second banner). If the trip cannot run, nothing is marked: the game may still discover the
+ marker later, as in the build before.}
+float Property ArrivalHopWait = 6.0 Auto Const
+{Mode 3: the longest the ride waits for the player to stand in the start room, in seconds. Past it the ride goes on
+ without the trip (no banner at the exit; one log line says so).}
+float Property ArrivalHopSettle = 1.5 Auto Const
+{Mode 3: once the player stands in the start room, the longest wait for their 3D there before going back.}
 string Property ArrivalDiscoveryNotice = "" Auto Const
 {Our own stand-in text shown once when ArrivalDiscoveryFix applies (the game shows no discovery banner on this path).
  Empty (default): no text.}
@@ -465,6 +478,15 @@ bool exitUsedFallback = false
 bool fallbackPending = false
 bool discoveryMarkerMoved = false
 bool discoveryAttachPending = false
+; ArrivalDiscoveryFix 3, the hidden trip of the first exit: 0 not begun, 1 out (waiting to stand in the start room),
+; 2 on the way back (Surface called again), 3 back and confirmed, 4 not run (arrivalHopNote says why)
+int arrivalHopPhase = 0
+float arrivalHopAt = 0.0
+float arrivalHopInRoomAt = 0.0
+WorldSpace arrivalHopWorld = None
+bool arrivalHopSameWorld = false
+string arrivalHopNote = "not_begun"
+InputEnableLayer arrivalDiscoveryLayer = None                ; holds the game's location discovery off until the landing
 int landingChecks = 0
 InputEnableLayer scannerLayer = None
 bool consoleRegistered = false
@@ -2187,7 +2209,13 @@ EndFunction
 
 Function FinishSurface(Actor player)
 {The ride up, second half: routes SetPosition into 04000CF0 through FO4SF_Placement while keeping plain-black fade held
- across both loads; runs cog wait_3d before fade-in and skips later-arrival discovery.}
+ across both loads; runs cog wait_3d before fade-in and skips later-arrival discovery. ArrivalDiscoveryFix 3: on the first
+ outdoor pass of the first exit the hidden trip to the start room begins here (BeginArrivalDiscoveryHop), and while the
+ player is out this function only waits for it (ContinueArrivalDiscoveryHop), which then calls Surface again.}
+    if arrivalHopPhase == 1
+        ContinueArrivalDiscoveryHop(player)
+        return
+    endif
     if surfaceMovedAt > 0.0 && Utility.GetCurrentRealTime() - surfaceMovedAt > SurfaceWait * 3.0
         FailExit("lift_surface_timeout")
         return
@@ -2225,6 +2253,11 @@ Function FinishSurface(Actor player)
     if w == None || anchor == None
         FailExit("surface_world_or_cell_unavailable")
         return
+    endif
+    if arrivalHopPhase == 0 && ArrivalDiscoveryFix >= 3
+        if BeginArrivalDiscoveryHop(player, w)
+            return                                           ; out to the start room: the next passes wait for it
+        endif
     endif
     float x = FO4SF_Placement.ToMergedX(ArrivalX, MergeOffsetX)
     float y = FO4SF_Placement.ToMergedY(ArrivalY, MergeOffsetY)
@@ -2278,6 +2311,9 @@ Function FinishSurface(Actor player)
         arrivalWorld = afterWorld
         surfaceMovedAt = 0.0
         arrivedAt = Utility.GetCurrentRealTime()
+        if arrivalHopPhase == 2
+            NoteArrivalDiscoveryHopBack(afterWorld)
+        endif
         surfaceCogSettle5Logged = false
         surfaceCogSettle15Logged = false
         surfaceCogSettle30Logged = false
@@ -2450,15 +2486,23 @@ bool Function RequestArrivalDiscovery(Actor player)
     discoveryAttachPending = false
     if h00SkipDiscovery
         Trace("h00 skipped arrival discovery")
+        ReleaseArrivalDiscoveryInput("h00_skip")
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=not_run reason=h00_skip")
         return true
     endif
+    if ArrivalDiscoveryFix >= 3
+        return FinishArrivalDiscoveryByGame(player)          ; the game discovers; the dedicated marker is not used
+    endif
+    ReleaseArrivalDiscoveryInput("mode_below_3")             ; nothing held in these modes; a no-op unless a save held one
     if ArrivalDiscoveryId == 0
         Trace("arrival discovery disabled: custom exit anchor")
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=not_run reason=discovery_disabled")
         return true
     endif
     ObjectReference marker = ResolveArrivalDiscoveryMarker()
     if marker == None
         Trace("arrival discovery failed reason=marker_missing id=" + ArrivalDiscoveryId)
+        ApplyArrivalDiscoveryFix(None, "marker_missing")     ; the landing ends here: the core marker still gets its half
         return false
     endif
     float mx = FO4SF_Placement.ToMergedX(FallbackX, MergeOffsetX)
@@ -2477,6 +2521,7 @@ bool Function RequestArrivalDiscovery(Actor player)
             Trace("arrival discovery marker moved ref=" + marker + " world=" + marker.GetWorldSpace() + " pos=" + marker.GetPositionX() + " " + marker.GetPositionY() + " " + marker.GetPositionZ() + " target=" + mx + " " + my + " " + mz)
         else
             Trace("arrival discovery failed reason=marker_not_attached ref=" + marker + " world=" + marker.GetWorldSpace() + " same_world=" + sameWorld + " at_merged=" + atMerged)
+            ApplyArrivalDiscoveryFix(None, "marker_not_attached") ; the landing ends here: the core marker still gets its half
         endif
         return false
     endif
@@ -2484,36 +2529,48 @@ bool Function RequestArrivalDiscovery(Actor player)
     bool enabledBefore = Game.IsFastTravelEnabled()
     if !player.Is3DLoaded() || player.IsInInterior() || player.GetWorldSpace() != arrivalWorld || marker.GetWorldSpace() != arrivalWorld
         Trace("arrival discovery failed reason=state_changed_before_discover ref=" + marker)
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=not_run reason=state_changed_before_discover")
         return false
     endif
     DiscoverMarkerViaMapMarkers(marker)
     bool visible = marker.IsMapMarkerVisible()
     bool canTravel = marker.CanFastTravelToMarker()
     Trace("arrival discovery silent=" + SilentArrivalDiscovery + " method=" + ArrivalDiscoveryMethod + " visible=" + visible + " can_travel=" + canTravel + " ref=" + marker + " world=" + marker.GetWorldSpace() + " fast_before=" + enabledBefore + " fast_after=" + Game.IsFastTravelEnabled())
-    ApplyArrivalDiscoveryFix(marker)
+    ApplyArrivalDiscoveryFix(marker, "")
     return true
 EndFunction
 
-Function ApplyArrivalDiscoveryFix(ObjectReference dedicated)
-{ArrivalDiscoveryFix: after the silent discovery of the dedicated marker, make "Vault 111 discovered" true on the marker
- the Pip-Boy map reads (the core world's Vault 111 marker, ExitAnchorId) and leave no undiscovered Vault 111 marker behind.
- Only marker flags change: nothing is moved, and nothing is disabled unless the mode is 2. Always writes one log line.}
+Function ApplyArrivalDiscoveryFix(ObjectReference dedicated, string dedicatedWhy = "")
+{ArrivalDiscoveryFix 1 and 2: make "Vault 111 discovered" true on the marker the Pip-Boy map reads (the core world's Vault 111
+ marker, CoreVault111Marker) and leave no undiscovered Vault 111 marker behind. Only marker flags change: nothing is moved,
+ and nothing is disabled unless the mode is 2. dedicated is the dedicated marker after its silent discovery, or None when
+ the landing ends without one (dedicatedWhy says why): the core marker's half still runs then. Writes one log line each
+ time it is called; RequestArrivalDiscovery writes a "path=not_run" line on the exits that do not call it. The log's
+ "dedicated_discover_called" says the call was made, not that the game took it (Papyrus cannot read the discovered
+ state): the proof is the Pip-Boy map's discovered count. Mode 3 never comes here.}
     if ArrivalDiscoveryFix <= 0
         Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=old discovered_flag=not_set")
         return
     endif
-    if dedicated == None
-        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=new skipped reason=no_dedicated_marker")
+    if ArrivalDiscoveryFix >= 3
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=not_run reason=game_discovery_mode")
         return
     endif
-    dedicated.SetMarkerDiscovered()
-    ObjectReference core = None
-    if ExitAnchorId > 0
-        core = Game.GetFormFromFile(ExitAnchorId, CorePlugin) as ObjectReference
+    bool dedicatedCalled = false
+    if dedicated != None
+        dedicated.SetMarkerDiscovered()
+        dedicatedCalled = true
     endif
+    ObjectReference core = CoreVault111Marker()
     bool coreDone = false
     bool coreVisible = false
     bool coreTravel = false
+    bool coreSameWorld = false
+    WorldSpace coreWorld = None
+    if core != None
+        coreWorld = core.GetWorldSpace()
+        coreSameWorld = coreWorld == arrivalWorld
+    endif
     if core != None && core != dedicated
         if core.IsDisabled()
             core.Enable(False)
@@ -2525,15 +2582,204 @@ Function ApplyArrivalDiscoveryFix(ObjectReference dedicated)
         coreTravel = core.CanFastTravelToMarker()
     endif
     bool hidden = false
-    if ArrivalDiscoveryFix >= 2 && coreDone
+    if ArrivalDiscoveryFix == 2 && coreDone && dedicated != None
         dedicated.Disable(False)
         hidden = true
     endif
-    Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=new core=" + core + " core_done=" + coreDone + " core_visible=" + coreVisible + " core_can_travel=" + coreTravel + " dedicated=" + dedicated + " dedicated_discovered=True dedicated_hidden=" + hidden)
+    Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=new core=" + core + " core_done=" + coreDone + " core_visible=" + coreVisible + " core_can_travel=" + coreTravel + " core_world=" + coreWorld + " core_same_world=" + coreSameWorld + " dedicated=" + dedicated + " dedicated_discover_called=" + dedicatedCalled + " dedicated_hidden=" + hidden + " dedicated_why=" + dedicatedWhy)
     if ArrivalDiscoveryNotice != ""
         Debug.Notification(ArrivalDiscoveryNotice)
         Trace("arrival discovery notice shown text=" + ArrivalDiscoveryNotice + " source=ours_stand_in")
     endif
+EndFunction
+
+ObjectReference Function CoreVault111Marker()
+{The core world's own Vault 111 map marker (ExitAnchorId in CorePlugin): the converted Fallout 4 marker and the row the
+ Pip-Boy map reads. The map only: the player is never moved to it.}
+    if ExitAnchorId <= 0
+        return None
+    endif
+    return Game.GetFormFromFile(ExitAnchorId, CorePlugin) as ObjectReference
+EndFunction
+
+bool Function HoldArrivalDiscoveryInput()
+{ArrivalDiscoveryFix 3: the game's location discovery off on our own input layer, so nothing is discovered under the black.}
+    if arrivalDiscoveryLayer == None
+        arrivalDiscoveryLayer = InputEnableLayer.Create()
+    endif
+    if arrivalDiscoveryLayer == None
+        return false
+    endif
+    arrivalDiscoveryLayer.EnableLocationDiscovery(false)
+    return true
+EndFunction
+
+bool Function ReleaseArrivalDiscoveryInput(string why)
+{Location discovery back on and the layer gone. True when a hold was released. Safe to call at any time.}
+    if arrivalDiscoveryLayer == None
+        return false
+    endif
+    arrivalDiscoveryLayer.EnableLocationDiscovery(true)
+    arrivalDiscoveryLayer.Delete()
+    arrivalDiscoveryLayer = None
+    Trace("arrival discovery input released why=" + why)
+    return true
+EndFunction
+
+Function SkipArrivalDiscoveryHop(string why)
+    arrivalHopPhase = 4
+    arrivalHopNote = why
+    Trace("arrival discovery hop skipped reason=" + why + " banner=not_at_exit")
+EndFunction
+
+Function ResetArrivalDiscoveryHop(string why)
+{A failed exit or a load in mid ride: the hold ends, and a trip that was not confirmed back may run on the next ride.}
+    ReleaseArrivalDiscoveryInput(why)
+    if arrivalHopPhase != 0 && arrivalHopPhase != 3
+        arrivalHopPhase = 0
+        arrivalHopNote = "not_begun"
+    endif
+EndFunction
+
+bool Function BeginArrivalDiscoveryHop(Actor player, WorldSpace w)
+{ArrivalDiscoveryFix 3 (D-WORLD-22), once, on the first exit, from FinishSurface's first outdoor pass with the screen held
+ black: the game lists a world's map markers when the player's cell becomes an interior or the world changes, and the
+ core Vault 111 marker is not in the arrival world before the player is. So: location discovery is held off, the dedicated
+ duplicate is made sure to be off, the core marker is put at its own spot in this world (its record position plus the
+ merge offset, the rule FO4SF_MapMarkers places it by), and the player goes to our own empty start room
+ (EnterStartRoom). Not FO4SF_MapMarkers' stop: its first quest sends anyone standing there back by its own anchor.
+ True when the player was sent: FinishSurface then only waits (ContinueArrivalDiscoveryHop). False: no trip, the ride
+ goes on as before and one log line says why.}
+    if arrivalHopPhase != 0
+        return false
+    endif
+    ObjectReference core = CoreVault111Marker()
+    string why = ""
+    if GetStage() >= 40
+        why = "not_first_exit"
+    elseif h00SkipDiscovery
+        why = "h00_skip"
+    elseif StartRoomMarkerRef == None
+        why = "no_start_room"
+    elseif core == None
+        why = "core_marker_missing"
+    elseif player.IsDead()
+        why = "player_dead"
+    endif
+    if why != ""
+        SkipArrivalDiscoveryHop(why)
+        return false
+    endif
+    if !HoldArrivalDiscoveryInput()
+        SkipArrivalDiscoveryHop("no_input_layer")
+        return false
+    endif
+    ObjectReference dedicated = ResolveArrivalDiscoveryMarker()
+    bool dedicatedOff = true
+    if dedicated != None && dedicated != core
+        if !dedicated.IsDisabled()
+            dedicated.Disable(False)                         ; a ride on an earlier build enabled it: it would be a second banner
+        endif
+        dedicatedOff = dedicated.IsDisabled()
+    endif
+    bool coreInWorld = core.GetWorldSpace() == w
+    bool coreMoved = false
+    if !coreInWorld
+        float mx = FO4SF_Placement.ToMergedX(core.GetPositionX(), MergeOffsetX)
+        float my = FO4SF_Placement.ToMergedY(core.GetPositionY(), MergeOffsetY)
+        float mz = core.GetPositionZ()
+        if !FO4SF_Placement.IsInsideMergedFootprint(mx, my)
+            ReleaseArrivalDiscoveryInput("core_marker_off_map")
+            SkipArrivalDiscoveryHop("core_marker_off_map")
+            return false
+        endif
+        FO4SF_Placement.RelocateDiscoveryMarker(core, player, mx, my, mz, "arrival_hop_core_marker", LogName)
+        coreMoved = true
+        coreInWorld = core.GetWorldSpace() == w
+    endif
+    if !coreInWorld
+        ReleaseArrivalDiscoveryInput("core_marker_not_in_world")
+        SkipArrivalDiscoveryHop("core_marker_not_in_world")
+        return false
+    endif
+    if player.IsInInterior() || player.GetWorldSpace() != w
+        ReleaseArrivalDiscoveryInput("player_left_before_hop")
+        SkipArrivalDiscoveryHop("player_left_before_hop")
+        return false
+    endif
+    arrivalHopWorld = w
+    arrivalHopSameWorld = false
+    arrivalHopNote = "out"
+    arrivalHopAt = Utility.GetCurrentRealTime()
+    arrivalHopInRoomAt = 0.0
+    arrivalHopPhase = 1
+    FO4SF_Placement.HoldPlainBlackFrame()
+    EnterStartRoom(player)                                   ; the new game's own move into FO4SF_StartRoomCell
+    Trace("arrival discovery hop out stop=" + StartRoomMarkerRef + " from_world=" + w + " core=" + core + " core_moved=" + coreMoved + " core_pos=" + core.GetPositionX() + " " + core.GetPositionY() + " " + core.GetPositionZ() + " dedicated=" + dedicated + " dedicated_off=" + dedicatedOff + " discovery_input=held")
+    return true
+EndFunction
+
+Function ContinueArrivalDiscoveryHop(Actor player)
+{The trip's wait, from FinishSurface while arrivalHopPhase is 1: once the player stands in the start room (their cell is
+ what counts; their 3D is waited for at most ArrivalHopSettle), Surface is called again and the exit goes on as it always
+ did. Never in the room after ArrivalHopWait: still outdoors, the ride goes on without the trip; in some other interior,
+ Surface is called anyway.}
+    float now = Utility.GetCurrentRealTime()
+    float waited = now - arrivalHopAt
+    bool inRoom = StandsInStartRoom(player)
+    if inRoom
+        if arrivalHopInRoomAt <= 0.0
+            arrivalHopInRoomAt = now
+        endif
+        if !player.Is3DLoaded() && now - arrivalHopInRoomAt < ArrivalHopSettle && waited < ArrivalHopWait
+            return
+        endif
+    elseif waited < ArrivalHopWait
+        return
+    endif
+    FO4SF_Placement.HoldPlainBlackFrame()
+    if !inRoom && !player.IsInInterior()
+        SkipArrivalDiscoveryHop("stop_not_reached")          ; the hold stays until the landing releases it
+        return
+    endif
+    arrivalHopPhase = 2
+    arrivalHopNote = "back"
+    Trace("arrival discovery hop at_stop=" + inRoom + " cell=" + player.GetParentCell() + " loaded=" + player.Is3DLoaded() + " waited=" + waited)
+    int movesBefore = surfaceMoves
+    Surface(player)
+    if movesBefore > 0 && surfaceMoves > movesBefore
+        surfaceMoves = movesBefore                           ; the way back is not a retry of the exit's own move
+    endif
+EndFunction
+
+Function NoteArrivalDiscoveryHopBack(WorldSpace afterWorld)
+{The arrival is confirmed after the trip: was the world the same one (the marker is still in it and listed), and how long
+ the trip took from the move out to here.}
+    arrivalHopSameWorld = afterWorld == arrivalHopWorld
+    arrivalHopPhase = 3
+    arrivalHopNote = "done"
+    ObjectReference core = CoreVault111Marker()
+    bool coreSame = core != None && core.GetWorldSpace() == afterWorld
+    float took = Utility.GetCurrentRealTime() - arrivalHopAt
+    Trace("arrival discovery hop back world=" + afterWorld + " same=" + arrivalHopSameWorld + " core_same_world=" + coreSame + " hop_s=" + took)
+EndFunction
+
+bool Function FinishArrivalDiscoveryByGame(Actor player)
+{ArrivalDiscoveryFix 3, at the confirmed landing (fade in and platform rise done): location discovery is released, and
+ the game itself discovers the listed marker in range, with its own banner, sound and experience. No script call marks
+ anything shown, travel-allowed or discovered here. One log line with what the script can read; the proof of the
+ discovery is the banner and the Pip-Boy map's discovered count.}
+    ObjectReference core = CoreVault111Marker()
+    ObjectReference dedicated = ResolveArrivalDiscoveryMarker()
+    bool dedicatedOff = dedicated == None || dedicated.IsDisabled()
+    bool coreSame = core != None && core.GetWorldSpace() == arrivalWorld
+    float coreDist = -1.0
+    if coreSame
+        coreDist = player.GetDistance(core)
+    endif
+    bool held = ReleaseArrivalDiscoveryInput("landing")
+    Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=game hop=" + arrivalHopNote + " hop_phase=" + arrivalHopPhase + " hop_same_world=" + arrivalHopSameWorld + " core=" + core + " core_same_world=" + coreSame + " core_dist=" + coreDist + " discovery_input_was_held=" + held + " dedicated=" + dedicated + " dedicated_off=" + dedicatedOff + " script_discovered=none banner=game_only")
+    return true
 EndFunction
 
 bool Function DiscoverMarkerViaMapMarkers(ObjectReference target)
@@ -2579,6 +2825,7 @@ EndFunction
 
 Function FailExit(string reason)
     exitFailures += 1
+    ResetArrivalDiscoveryHop("fail_exit")
     if liftPairActiveRef != None
         UnregisterForAnimationEvent(liftPairActiveRef, "Done")
     endif
@@ -4714,7 +4961,7 @@ EndFunction
 
 Function PrepareArrivalMarkerDuringRide()
 {Pre-resolves and enables the dedicated silent arrival discovery marker during the lift ascent so arrival needs no extra setup tick.}
-    if h00SkipDiscovery || rideMarkerPrepared || ArrivalDiscoveryId == 0
+    if h00SkipDiscovery || rideMarkerPrepared || ArrivalDiscoveryId == 0 || ArrivalDiscoveryFix >= 3
         return
     endif
     rideMarkerPrepared = true
@@ -4726,7 +4973,7 @@ Function PrepareArrivalMarkerDuringRide()
 EndFunction
 
 Function PreAttachArrivalMarker(Actor player)
-    if h00SkipDiscovery || discoveryMarkerMoved || ArrivalDiscoveryId == 0 || arrivalWorld == None
+    if h00SkipDiscovery || discoveryMarkerMoved || ArrivalDiscoveryId == 0 || arrivalWorld == None || ArrivalDiscoveryFix >= 3
         return
     endif
     ObjectReference marker = ResolveArrivalDiscoveryMarker()
@@ -5332,6 +5579,7 @@ EndFunction
 
 Function FailPairedLift(string reason)
     bool wasDesc = liftPairDescending
+    ResetArrivalDiscoveryHop("fail_paired")
     if liftPairActiveRef != None
         UnregisterForAnimationEvent(liftPairActiveRef, "Done")
     endif
@@ -5826,6 +6074,7 @@ Function RecoverPairedLiftOnLoad(Actor player)
     Trace("lift_pair interior state=" + interiorLiftState + " why=load")
     Trace("lift_pair surface_cog state=" + GetPairCogState(pairId) + " why=load")
     if wasMidRide
+        ResetArrivalDiscoveryHop("load_recover")
         surfaceMovedAt = 0.0
         surfaceMoves = 0
         surfaceSets = 0
