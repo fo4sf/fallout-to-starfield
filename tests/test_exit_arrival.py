@@ -57,10 +57,13 @@ PIPEXIT_HELPERS = (
     "BeginSceneHold", "ApplySceneHoldControls", "EndSceneHold", "SceneHoldSafetyRelease", "RecoverSceneHoldOnLoad",
     "RequestPipboyPlugin", "HandlePipboyMenuEvent", "HandlePipboyOpenTimer", "FinishPipboyPickup",
     "ShowConsoleRemoteAccess", "EndConsoleHold",
+    "PrepareForLiftPlatform", "BeginLiftHold", "BeginArrivalBeat", "ArrivalBeatHolding", "FinishArrivalBeat",
+    "ShowArrivalRadioLines", "ResetArrivalBeat",
 )
 PIPEXIT_VARS = (
     "sceneHoldLayer", "sceneHoldWhy", "sceneHoldStartedAt", "pipboyFirstOpenPending", "pipboyFirstOpenSeen",
-    "pipboyMenuOpenNow", "consoleSceneDone",
+    "pipboyMenuOpenNow", "consoleSceneDone", "arrivalBeatStartedAt", "arrivalFirstExit", "arrivalObjectivePending",
+    "arrivalRadioShown",
 )
 PIPEXIT_DEFAULTS = (
     ("sceneHoldLayer", None), ("sceneHoldWhy", ""), ("sceneHoldStartedAt", 0.0), ("pipboyFirstOpenPending", False),
@@ -70,6 +73,11 @@ PIPEXIT_DEFAULTS = (
     ("ConsoleArmLead", 3.5), ("ConsoleReadyDelay", 1.0), ("ConsoleScreenSeconds", 4.7), ("ConsoleButtonDelay", 0.6),
     ("ConsoleDoorDelay", 0.8), ("ConsoleDoorCheckWait", 1.6), ("ConsoleHoldSafety", 25.0),
     ("ConsoleScreenLine1", "VAULT DOOR REMOTE ACCESS"), ("ConsoleScreenLine2", "READY"),
+    # The older exit harnesses keep describing the landing without the arrival beat and its radio lines (as they keep
+    # ArrivalDiscoveryFix at 1): beat 0 s, no lines. tests/test_trace_pipexit.py runs the script's own values.
+    ("arrivalBeatStartedAt", 0.0), ("arrivalFirstExit", False), ("arrivalObjectivePending", False),
+    ("arrivalRadioShown", False), ("LiftHoldSafety", 120.0), ("ArrivalBeatSeconds", 0.0), ("ArrivalBeatSafety", 30.0),
+    ("ArrivalBeatLockLook", True), ("ArrivalRadioLine1", ""), ("ArrivalRadioLine2", ""),
 )
 
 
@@ -105,6 +113,9 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
         "for _fn in ('StartTimer', 'CancelTimer'):",
         "    if _fn not in globals(): globals()[_fn] = lambda *_a: None",
         "if 'Utility' not in globals(): globals()['Utility'] = type('_Util', (), {'Wait': staticmethod(lambda *_a: None), 'GetCurrentRealTime': staticmethod(lambda: 0.0)})()",
+        "if 'Game' in globals() and not hasattr(globals()['Game'], 'ForceFirstPerson'):",
+        "    try: globals()['Game'].ForceFirstPerson = lambda: None",
+        "    except Exception: pass",
     ] + [
         "class _PStr(str):",
         "    def __add__(self, other): return _PStr(super().__add__(str(other)))",
@@ -361,6 +372,8 @@ class Reference:
     def Is3DLoaded(self): return self.loaded
     def IsInInterior(self): return self.interior
     def IsDead(self): return getattr(self, "dead", False)          # candidate 2i Repair 2: the dead-player guards
+    def IsWeaponDrawn(self): return getattr(self, "weapon_drawn", False)   # pip-exit lane: weapon away on the lift
+    def SheatheWeapon(self): self.weapon_drawn = False
     def SetAngle(self, *args): pass
     def IsEquipped(self, item): return item in self.equipped
 

@@ -1112,6 +1112,7 @@ ACTOR_CORE = ("int Function GetLevel() native\n"
               "Function AddToFaction(Faction akFaction) native\n"
               "bool Function PlayIdle(Idle akIdle) native\n"
               "Function SheatheWeapon() native\n"
+              "bool Function IsWeaponDrawn() native\n"
               "Function DrawWeapon() native\n"
               "Weapon Function GetEquippedWeapon(int aiEquipIndex = 0) native\n"
               "Function MarkItemAsFavorite(Form akItem, int aiSlot = -1) native\n"
@@ -1298,6 +1299,7 @@ class PrecheckTests(unittest.TestCase):
                           "Function AddToFaction(Faction akFaction) native\n"
                           "bool Function PlayIdle(Idle akIdle) native\n"
                           "Function SheatheWeapon() native\n"
+                          "bool Function IsWeaponDrawn() native\n"
                           "Function DrawWeapon() native\n"
                           "Weapon Function GetEquippedWeapon(int aiEquipIndex = 0) native\n"
                           "Function MarkItemAsFavorite(Form akItem, int aiSlot = -1) native\n"
@@ -2137,7 +2139,8 @@ class Phase2BeginningRealTests(unittest.TestCase):
     def test_2b_landing_handoff_starts_mission_quests_with_start_no_wait(self):
         psc = read(PSC)
         adv = psc[psc.index("Function ApplyStage"):psc.index("Event OnTimer")]
-        self.assertIn("elseif n == 200\n        if LandingHandoff != \"single_quest\"\n            CompleteQuest()\n        else\n            SetObjectiveDisplayed(10, False)\n            SetActive(False)\n        endif\n        StartLandingQuests()", adv)
+        # pip-exit lane, 13 Dec 2026: objective 10 is ticked at stage 200 (the end of the arrival beat), then the handoff
+        self.assertIn("elseif n == 200\n        if arrivalObjectivePending\n            arrivalObjectivePending = false\n            SetObjectiveCompleted(10)\n        endif\n        if LandingHandoff != \"single_quest\"\n            CompleteQuest()\n        else\n            SetObjectiveDisplayed(10, False)\n            SetActive(False)\n        endif\n        StartLandingQuests()", adv)
         self.assertIn("elseif n == 210\n        CompleteQuest()\n        StartLandingQuests()", adv)
         handoff = psc[psc.index("Function StartLandingQuests"):psc.index("Function EnsureLoadHookRegistered")]
         self.assertIn('Trace("mission gate mode=" + gm + " started=" + storyAllowed)', handoff)

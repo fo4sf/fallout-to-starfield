@@ -709,6 +709,8 @@ class SaveReloadPathTests(unittest.TestCase):
             Reset=lambda *a: (lift_state.__setitem__("resets", lift_state["resets"] + 1), lift_state.__setitem__("raised", False)),
         )
         player = _make_ref(0x14, vault_cell, None, (-77.742, -3.958, -1.72), True)
+        player.SheatheWeapon = lambda: None                   # pip-exit lane: weapon away on the lift
+        player.IsWeaponDrawn = lambda: False
 
         def _player_moveto(target, dx=0.0, dy=0.0, dz=0.0, *rest):
             if target is exit_anchor or target is core_anchor:

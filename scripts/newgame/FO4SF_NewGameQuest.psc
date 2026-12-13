@@ -152,6 +152,16 @@ float Property ConsoleHoldSafety = 25.0 Auto Const
 {Safety timer: the console hold never outlives this many seconds.}
 string Property ConsoleScreenLine1 = "VAULT DOOR REMOTE ACCESS" Auto Const
 string Property ConsoleScreenLine2 = "READY" Auto Const
+float Property LiftHoldSafety = 120.0 Auto Const
+{Safety timer: the lift ride's hold never outlives this many seconds.}
+float Property ArrivalBeatSeconds = 8.9 Auto Const
+{First exit: seconds the player stays locked in first person after the black lifts at the top. 0 = no beat.}
+float Property ArrivalBeatSafety = 30.0 Auto Const
+{Safety timer: the arrival hold ends this many seconds after the beat should have, whatever the landing check does.}
+bool Property ArrivalBeatLockLook = true Auto Const
+{The beat also locks looking around, as Fallout 4's clip does.}
+string Property ArrivalRadioLine1 = "Diamond City Radio signal found." Auto Const
+string Property ArrivalRadioLine2 = "Classical Radio signal found." Auto Const
 
 string Property VaultPlugin = "FO4Port.esm" Auto Const
 int Property VaultAnchorId Auto Const Mandatory
@@ -539,6 +549,10 @@ bool pipboyFirstOpenPending = false                          ; pickup done, firs
 bool pipboyFirstOpenSeen = false
 bool pipboyMenuOpenNow = false
 bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
+float arrivalBeatStartedAt = 0.0                             ; real time the arrival beat began; 0 while none runs
+bool arrivalFirstExit = false                                ; this arrival is the first exit from the vault
+bool arrivalObjectivePending = false                         ; objective 10 is ticked at stage 200, not at stage 40
+bool arrivalRadioShown = false
 bool itemWatchRegistered = false
 bool pistolPickedLogged = false
 bool ammoPickedLogged = false
@@ -1293,8 +1307,16 @@ Function ApplyStage(int n, string by)
         TriggerVaultPodRecoveryAutosave(n)               ; D-LIFT-16: waits for the setup just queued (RunQueuedMapSetup requests it)
     elseif n == 40
         ClearVaultSaveLock()
-        SetObjectiveCompleted(10)
+        if ArrivalBeatSeconds > 0.0
+            arrivalObjectivePending = true                   ; pip-exit lane: ticked at the END of the arrival beat (stage 200)
+        else
+            SetObjectiveCompleted(10)
+        endif
     elseif n == 200
+        if arrivalObjectivePending
+            arrivalObjectivePending = false
+            SetObjectiveCompleted(10)
+        endif
         if LandingHandoff != "single_quest"
             CompleteQuest()
         else
@@ -2045,6 +2067,7 @@ Function PromptVaultExitLift(Actor player)
         return
     endif
     asked = true                                             ; asked once per visit to the platform
+    PrepareForLiftPlatform(player)
     Trace("lift platform waiting cage_door=open")
     int pausedBtn = ShowPausedExitLiftMenu(player, false)
     int button = pausedBtn
@@ -2487,6 +2510,9 @@ Function CheckLanding(Actor player)
         FinishSurfaceCogRise(player)
         return
     endif
+    if ArrivalBeatHolding()
+        return                                               ; pip-exit lane: the arrival beat is not over yet
+    endif
     if Utility.GetCurrentRealTime() - arrivedAt < 0.25
         return
     endif
@@ -2511,6 +2537,121 @@ Function CheckLanding(Actor player)
     endif
     Trace("landed z=" + z + " confirmed=True fallback=" + fallbackPending + " world=" + arrivalWorld)
     AdvanceTo(200)
+    FinishArrivalBeat()                                      ; pip-exit lane: radio lines and controls AFTER the objective update
+EndFunction
+
+; ---- pip-exit lane (13 Dec 2026): the lift ride's hold and the arrival beat at the top ----
+; DON'T REPEAT:
+; 1. Fix B (D-WORLD-22) stays as built: the hidden trip runs under the held black, the game's location discovery is
+;    released in RequestArrivalDiscovery after the fade in and the platform rise, and stage 200 follows it. The beat
+;    only makes CheckLanding wait longer BEFORE that release; it changes no step of the trip and no order.
+; 2. The build before this one locked nothing on the lift and gave control, the objective tick and "Go home" as soon
+;    as the platform had risen. Fallout 4 holds the player from the platform to the end of the ride-up clip.
+; 3. The hold is not tied to a mission stage (D-WORLD-21): it starts with the ride and ends with the landing, a failed
+;    exit, a load, or timer 11.
+
+Function PrepareForLiftPlatform(Actor player)
+{Stepping on the lift platform: first person and the weapon away, as Fallout 4 does there.}
+    Game.ForceFirstPerson()
+    bool wasDrawn = false
+    if player != None
+        wasDrawn = player.IsWeaponDrawn()
+        if wasDrawn
+            player.SheatheWeapon()
+        endif
+    endif
+    Trace("lift platform first_person=True weapon_was_drawn=" + wasDrawn)
+EndFunction
+
+Function BeginLiftHold(Actor player)
+{The ride up has started: move, fighting, camera switch, menu, activate, VATS and favourites off until the landing.}
+    if sceneHoldLayer != None && sceneHoldWhy != "lift_ride"
+        EndSceneHold("lift_takes_over")
+    endif
+    if sceneHoldLayer == None
+        BeginSceneHold("lift_ride", 3, LiftHoldSafety)
+    endif
+    Game.ForceFirstPerson()
+    if player != None
+        player.SheatheWeapon()
+    endif
+EndFunction
+
+Function BeginArrivalBeat(Actor player)
+{The black lifts at the top. On the first exit the player stays locked in first person for ArrivalBeatSeconds: a stand-in
+ for Fallout 4's ride-up clip (STAND-INS S-47). Later rides up have no beat; their hold ends at the landing.}
+    arrivalBeatStartedAt = 0.0
+    arrivalFirstExit = !firstExitSurfaceRiseDone && !laterSurfaceAscent
+    if !arrivalFirstExit || ArrivalBeatSeconds <= 0.0
+        return
+    endif
+    int kind = 3
+    if ArrivalBeatLockLook
+        kind = 4
+    endif
+    float safety = ArrivalBeatSeconds + ArrivalBeatSafety
+    if sceneHoldLayer == None
+        BeginSceneHold("arrival_beat", kind, safety)
+    else
+        sceneHoldWhy = "arrival_beat"
+        ApplySceneHoldControls(kind)
+        StartTimer(safety, 11)
+    endif
+    Game.ForceFirstPerson()
+    arrivalBeatStartedAt = Utility.GetCurrentRealTime()
+    Trace("arrival beat begin s=" + ArrivalBeatSeconds + " look_locked=" + ArrivalBeatLockLook + " held=" + (sceneHoldLayer != None))
+EndFunction
+
+bool Function ArrivalBeatHolding()
+{True while the arrival beat still has time to run. A clock that went backwards (a new session) ends it.}
+    if arrivalBeatStartedAt <= 0.0
+        return false
+    endif
+    float beatFor = Utility.GetCurrentRealTime() - arrivalBeatStartedAt
+    return beatFor >= 0.0 && beatFor < ArrivalBeatSeconds
+EndFunction
+
+Function FinishArrivalBeat()
+{The landing is confirmed and the objective update is out: the radio lines (first exit only, once), then controls back.}
+    bool hadBeat = arrivalBeatStartedAt > 0.0
+    float beatFor = 0.0
+    if hadBeat
+        beatFor = Utility.GetCurrentRealTime() - arrivalBeatStartedAt
+    endif
+    arrivalBeatStartedAt = 0.0
+    if arrivalFirstExit && !arrivalRadioShown
+        arrivalRadioShown = true
+        ShowArrivalRadioLines()
+    endif
+    arrivalFirstExit = false
+    if sceneHoldWhy == "lift_ride" || sceneHoldWhy == "arrival_beat"
+        EndSceneHold("landed")
+    endif
+    Trace("arrival beat end had_beat=" + hadBeat + " beat_s=" + beatFor)
+EndFunction
+
+Function ShowArrivalRadioLines()
+{Fallout 4 announces its radio stations as control returns at the top. Ours: plain messages, a marked stand-in (STAND-INS
+ S-48); the Pip-Boy RADIO page is not changed here. Keyed on the first arrival, not on a mission stage (D-WORLD-21).}
+    int shown = 0
+    if ArrivalRadioLine1 != ""
+        Debug.Notification(ArrivalRadioLine1)
+        shown += 1
+    endif
+    if ArrivalRadioLine2 != ""
+        Debug.Notification(ArrivalRadioLine2)
+        shown += 1
+    endif
+    Trace("arrival radio lines shown=" + shown + " stand_in=True")
+EndFunction
+
+Function ResetArrivalBeat(string why)
+{A ride that failed has no beat and no hold.}
+    arrivalBeatStartedAt = 0.0
+    arrivalFirstExit = false
+    if sceneHoldWhy == "lift_ride" || sceneHoldWhy == "arrival_beat"
+        EndSceneHold(why)
+    endif
 EndFunction
 
 ObjectReference Function ResolveArrivalDiscoveryMarker()
@@ -2874,6 +3015,7 @@ EndFunction
 Function FailExit(string reason)
     exitFailures += 1
     ResetArrivalDiscoveryHop("fail_exit")
+    ResetArrivalBeat("fail_exit")
     if liftPairActiveRef != None
         UnregisterForAnimationEvent(liftPairActiveRef, "Done")
     endif
@@ -4050,6 +4192,7 @@ Function CompleteLandingFadeIn(Actor player, string path)
     if player != None
         EnsurePipboyWristEquipped(player, "surface")
     endif
+    BeginArrivalBeat(player)                                 ; pip-exit lane: before the rise changes the first-exit flags
     if surfaceCogRisePending && player != None
         surfaceCogRisePending = false
         PlaySurfaceCogRise(player)
@@ -5214,6 +5357,8 @@ Function RecoverSceneHoldOnLoad()
     if pipboyFirstOpenPending
         FinishPipboyPickup("load")
     endif
+    arrivalBeatStartedAt = 0.0
+    arrivalFirstExit = false
     EndSceneHold("load")
 EndFunction
 
@@ -5872,6 +6017,7 @@ EndFunction
 Function FailPairedLift(string reason)
     bool wasDesc = liftPairDescending
     ResetArrivalDiscoveryHop("fail_paired")
+    ResetArrivalBeat("fail_paired")
     if liftPairActiveRef != None
         UnregisterForAnimationEvent(liftPairActiveRef, "Done")
     endif
@@ -6093,6 +6239,7 @@ bool Function StartPairedLiftRide(Actor player, bool descending)
     endif
     StartTimer(0.15, 1)
     if !descending
+        BeginLiftHold(player)                                ; pip-exit lane: held from the ride's start to the landing
         SetInteriorLiftState("B", "ride_up")
         QueueSharedMapSetup("ride_start")
         PrepareArrivalMarkerDuringRide()

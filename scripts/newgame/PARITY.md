@@ -66,3 +66,23 @@ bug OPEN-02: the door must never wait on the plug-in animation).
 | no Pip-Boy yet | fail sound, a short scene the first time (Fallout 4 script source; not in the run) | our message, no sound (unchanged) | GAP, low value | none yet |
 | refused in combat or seated | yes (Fallout 4 script source) | not copied | DEVIATION, on purpose (same reason as the pickup) | none yet |
 | a way out if something stalls | UNPROVEN | timer 11 after 25 s; a door that does not open still gives control back | DEVIATION (safety) | offline tests |
+
+### Lift ride and arrival at the top (`PrepareForLiftPlatform`, `BeginLiftHold`, `BeginArrivalBeat`, `FinishArrivalBeat`)
+
+The hidden trip of D-WORLD-22 is unchanged: it still runs under the held black, the game's location discovery is still
+released after the fade in and the platform rise, and stage 200 still follows that release. The beat only makes the
+landing check wait longer before the release.
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| stepping on the platform | weapon away, first person, controls off before the box (n=1433 to n=1436; lift script) | first person and weapon away when the box is asked for; the controls go off when the ride is accepted, not at the box | PORT of weapon and camera. DEVIATION: our hold starts at "Continue", so a refused ride never leaves a hold behind | none yet |
+| controls during the ride | move, fight, camera switch, menu, activate, VATS, jump, favourites OFF; look and sneak on (n=1436) | the same set off (`BeginSceneHold` kind 3; jump goes with movement in Starfield) | PORT | none yet |
+| controls at the top | everything off, also look and sneak, from the load to the end of the clip (n=1458 to n=1469) | everything off from the black lifting to the end of the beat (`ArrivalBeatLockLook`); under the black the ride's set stays | PORT. Gap: look is locked later than in Fallout 4 (the black hides the difference) | none yet |
+| the ride-up clip | 8.9 s in first person after the black lifts: shaft, hatch to white, hand shields the eyes (n=1461 to n=1462; frames) | no clip. The player stays locked in first person for 8.9 s (`ArrivalBeatSeconds`) while our platform rises; if the rise takes longer than 8.9 s the hold lasts to the end of the rise | DEVIATION, stand-in S-47 | none yet |
+| objective "Exit Vault 111" | completed at the end of the clip (n=1463) | completed at stage 200, the end of the beat (it was stage 40, under the black) | PORT of the moment | none yet |
+| "Go home" | shown in the same instant (n=1463 to n=1466) | the landing quests start at stage 200, as before | PORT | none yet |
+| radio lines | three "signal found" lines as control returns (n=1466; frames); the stations appear on the RADIO page | two plain messages at stage 200 on the first exit; RADIO page untouched; the third line is not built (which quest gives it is UNPROVEN) | DEVIATION, stand-in S-48 | none yet |
+| controls back | 0.5 s after the clip's end (n=1469) | right after the objective update and the radio lines, in the same script call | PORT of the order | offline tests |
+| Vault 111 banner | none in this run (the marker starts discovered) | ours is kept (D-WORLD-22): the game's discovery is released just before the objective update, so the banner and the objective arrive together | DEVIATION, decided | Fix B's own tests still pass |
+| image effects, music swell, bright exposure | two image effects and a music cue 8 s in (lift script) | not built | GAP | none yet |
+| a way out if something stalls | the lift script deletes its layer at the clip's end | a failed exit, a failed ride, every load, and timer 11 (120 s for the ride, re-armed to beat + 30 s at the top) | DEVIATION (safety) | offline tests |

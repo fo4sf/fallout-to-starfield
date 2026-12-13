@@ -9,7 +9,7 @@ import re
 import unittest
 from types import SimpleNamespace
 
-from tests.test_exit_arrival import translated_functions
+from tests.test_exit_arrival import Reference, translated_functions
 from tests.test_newgame import PSC, read
 
 HOLD_FUNCS = ("BeginSceneHold", "ApplySceneHoldControls", "EndSceneHold", "SceneHoldSafetyRelease", "RecoverSceneHoldOnLoad")
@@ -383,6 +383,205 @@ class Step2DoorConsoleTests(Harness):
         self.assertEqual(self.advanced, [(30, "vault_console")])
         for name in ("ShowConsoleRemoteAccess", "EndConsoleHold"):
             self.assertNotIn("GetStage", body_of(read(PSC), name))
+
+
+LIFT_OFF = (True, True, True, False, False, True, True, False, True, True, False)
+ALL_OFF = (True, True, True, True, True, True, True, False, True, True, True)
+ARRIVAL_FUNCS = (
+    "PrepareForLiftPlatform", "BeginLiftHold", "BeginArrivalBeat", "ArrivalBeatHolding", "FinishArrivalBeat",
+    "ShowArrivalRadioLines", "ResetArrivalBeat", "CheckLanding", "CompleteLandingFadeIn", "AdvanceTo", "ApplyStage",
+)
+
+
+class LandPlayer(Reference):
+    def __init__(self, world, pos, log):
+        Reference.__init__(self, world, pos)
+        self.log, self.weapon_drawn = log, True
+
+    def SheatheWeapon(self):
+        self.weapon_drawn = False
+        self.log.append(("sheathe",))
+
+
+class Step3LiftHoldAndArrivalBeatTests(Harness):
+    """DIFFERENCES 2.2 and 2.5: held from the ride's start; after the black a locked first-person beat; the objective
+    update, the radio lines and the controls at its END, in that order; Fix B's discovery release keeps its place."""
+    FUNCS = HOLD_FUNCS + ARRIVAL_FUNCS
+    VARS = Harness.VARS + (", arrivalBeatStartedAt, arrivalFirstExit, arrivalObjectivePending, arrivalRadioShown, applied, "
+                           "pendingStage, pendingStageBy, arrivedAt, landingChecks, fallbackPending, discoveryAttachPending")
+    RISE_SECONDS = 3.0
+
+    def extend_namespace(self):
+        log = self.log
+        self.world = object()
+        self.player = LandPlayer(self.world, (-1200.0, -2700.0, 100.0), log)
+        self.stage = 30
+
+        def play_rise(player):
+            log.append(("rise_start",))
+            self.ns["surfaceCogRising"] = True
+            self.ns["surfaceCogRiseStartedAt"] = self.now
+
+        def finish_rise(player):
+            log.append(("rise_end",))
+            self.ns["surfaceCogRising"] = False
+            self.ns["firstExitSurfaceRiseDone"] = True
+            self.ns["arrivedAt"] = self.now
+
+        def request_discovery(player):
+            log.append(("discovery_release",))               # Fix B: the game's location discovery comes back on here
+            return True
+
+        self.ns.update(
+            Debug=SimpleNamespace(Notification=lambda text: log.append(("note", str(text)))),
+            GetStage=lambda: self.stage, SetStage=lambda n: setattr(self, "stage", n),
+            SetObjectiveCompleted=lambda n: log.append(("objective_done", n)),
+            SetObjectiveDisplayed=lambda *a: None, SetActive=lambda *a: None, CompleteQuest=lambda: None,
+            StartLandingQuests=lambda: log.append(("landing_quests",)), ClearVaultSaveLock=lambda: None,
+            ReleaseStoryLandingFade=lambda: None, RunPodExitHook=lambda *a: None, FailExit=lambda why: log.append(("fail_exit", why)),
+            PlaySurfaceCogRise=play_rise, FinishSurfaceCogRise=finish_rise, PollSurfaceCogWait3D=lambda p: None,
+            SurfaceCogRiseDroppedPlayer=lambda p, t: False, PairSurfaceAscendSeconds=lambda pair: self.RISE_SECONDS,
+            EnsurePipboyWristEquipped=lambda p, why: True, ForceFadeIn=lambda why: log.append(("fade_in",)),
+            RequestArrivalDiscovery=request_discovery,
+            arrivalWorld=self.world, ArrivalZ=100.0, FallDrop=3.0, FallbackX=0.0, FallbackY=0.0, FallbackZ=95.0,
+            MergeOffsetX=0.0, MergeOffsetY=0.0, ActiveLiftPairId="fo4.vault111_exit", LandingHandoff="single_quest",
+            SinglePassLandingFade=True, landingAwaitingFadeIn=True, surfaceFadeInDone=False, surfaceCogRisePending=True,
+            surfaceCogRising=False, surfaceCogWaiting3D=False, surfaceCogDone=False, surfaceCogCarryLogged=True,
+            firstExitSurfaceRiseDone=False, laterSurfaceAscent=False, exitUsedFallback=False,
+            applied=30, pendingStage=0, pendingStageBy="", arrivedAt=0.0, landingChecks=0, fallbackPending=False,
+            discoveryAttachPending=False, podExitDone=True, podFellBack=False, podExitStarted=True,
+            PodAnimReady=lambda: False, loadingMenuOpen=False, loadingBlackCoverEnabled=False, ascentGapStartedAt=0.0,
+            arrivalBeatStartedAt=0.0, arrivalFirstExit=False, arrivalObjectivePending=False, arrivalRadioShown=False,
+            LiftHoldSafety=120.0, ArrivalBeatSeconds=8.9, ArrivalBeatSafety=30.0, ArrivalBeatLockLook=True,
+            ArrivalRadioLine1="Diamond City Radio signal found.", ArrivalRadioLine2="Classical Radio signal found.",
+        )
+
+    def arrive(self):
+        """The ride has started, the player is at the top under the black, stage 40 is set, then the black lifts."""
+        self.ns["BeginLiftHold"](self.player)
+        self.ns["AdvanceTo"](40)
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        self.fade_at = self.now
+
+    def land(self, limit=400):
+        """Timer 1 runs CheckLanding every 0.15 s until stage 200. Returns the seconds from the black lifting."""
+        n = 0
+        while self.stage < 200 and n < limit:
+            self.now += 0.15
+            self.ns["CheckLanding"](self.player)
+            n += 1
+        self.assertEqual(self.stage, 200, self.traces[-8:])
+        return round(self.now - self.fade_at, 2)
+
+    def test_stepping_on_the_platform_puts_the_weapon_away_in_first_person_and_the_ride_holds_the_player(self):
+        self.ns["PrepareForLiftPlatform"](self.player)
+        self.assertEqual(self.kinds(), ["first_person", "sheathe"])
+        self.log.clear()
+        self.ns["BeginLiftHold"](self.player)
+        self.assertEqual(self.log[0], ("controls_off", LIFT_OFF))
+        self.assertIn(("timer_start", 11, 120.0), self.log)
+        self.assertEqual(self.ns["sceneHoldWhy"], "lift_ride")
+        psc = read(PSC)
+        prompt = body_of(psc, "PromptVaultExitLift")
+        self.assertLess(prompt.index("PrepareForLiftPlatform(player)"), prompt.index("ShowPausedExitLiftMenu("))
+        ride = body_of(psc, "StartPairedLiftRide")
+        self.assertRegex(ride, r"if !descending\s+BeginLiftHold\(player\)")
+        self.assertLess(ride.index("FailPairedLift(\"play_refused\")"), ride.index("BeginLiftHold(player)"),
+                        "the hold starts only once the ride was accepted")
+
+    def test_first_exit_the_objective_the_radio_lines_and_the_controls_come_at_the_end_of_the_beat_in_that_order(self):
+        self.arrive()
+        self.assertTrue(self.held())
+        self.assertNotIn("objective_done", self.kinds())      # stage 40 no longer ticks "Exit Vault 111" under the black
+        self.assert_order("controls_off", "fade_in")
+        self.assertIn(("controls_off", ALL_OFF), self.log)    # the beat also locks looking, as Fallout 4's clip does
+        self.assertIn(("timer_start", 11, 38.9), self.log)
+        took = self.land()
+        self.assertGreaterEqual(took, 8.9)
+        self.assertLess(took, 8.9 + 0.5)
+        self.assert_order("rise_start", "fade_in", "rise_end", "discovery_release", "objective_done", "landing_quests",
+                          "note", "note", "controls_on", "layer_deleted")
+        self.assertEqual([e[1] for e in self.log if e[0] == "note"],
+                         ["Diamond City Radio signal found.", "Classical Radio signal found."])
+        self.assertFalse(self.held())
+        self.assertEqual(self.kinds().count("discovery_release"), 1)
+        self.assertEqual(self.kinds().count("objective_done"), 1)
+
+    def test_fix_b_order_is_kept_the_discovery_release_still_follows_the_fade_in_and_the_rise_and_precedes_stage_200(self):
+        self.arrive()
+        self.now += 4.0                                       # the 3 s rise is over, the beat is not
+        self.ns["CheckLanding"](self.player)
+        self.ns["CheckLanding"](self.player)
+        self.assertIn("rise_end", self.kinds())
+        self.assertNotIn("discovery_release", self.kinds(), "nothing is discovered before the beat ends")
+        self.assertEqual(self.stage, 40)
+        self.land()
+        self.assert_order("fade_in", "rise_end", "discovery_release", "landing_quests")
+        check = body_of(read(PSC), "CheckLanding")
+        self.assertLess(check.index("FinishSurfaceCogRise(player)"), check.index("if ArrivalBeatHolding()"))
+        self.assertLess(check.index("if ArrivalBeatHolding()"), check.index("RequestArrivalDiscovery(player)"))
+        self.assertLess(check.index("RequestArrivalDiscovery(player)"), check.index("AdvanceTo(200)"))
+        self.assertLess(check.index("AdvanceTo(200)"), check.index("FinishArrivalBeat()"))
+
+    def test_a_rise_longer_than_the_beat_keeps_the_hold_until_the_rise_is_over(self):
+        self.RISE_SECONDS = 11.6667
+        self.arrive()
+        took = self.land()
+        self.assertGreaterEqual(took, 11.6667)
+        self.assert_order("rise_end", "discovery_release", "controls_on")
+
+    def test_a_later_ride_up_has_no_beat_and_no_radio_lines_and_still_frees_the_player_at_the_landing(self):
+        self.ns["firstExitSurfaceRiseDone"] = True
+        self.ns["surfaceCogRisePending"] = False
+        self.ns["applied"], self.stage = 40, 40
+        self.ns["BeginLiftHold"](self.player)
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        self.fade_at = self.now
+        self.assertFalse(self.ns["ArrivalBeatHolding"]())
+        took = self.land()
+        self.assertLess(took, 1.0)
+        self.assertNotIn("note", self.kinds())
+        self.assertFalse(self.held())
+
+    def test_the_beat_clock(self):
+        self.ns["arrivalBeatStartedAt"] = self.now
+        self.now += 8.8
+        self.assertTrue(self.ns["ArrivalBeatHolding"]())
+        self.now += 0.2
+        self.assertFalse(self.ns["ArrivalBeatHolding"]())
+        self.now -= 500.0                                     # a new session: the clock starts again
+        self.assertFalse(self.ns["ArrivalBeatHolding"]())
+        self.ns["arrivalBeatStartedAt"] = 0.0
+        self.assertFalse(self.ns["ArrivalBeatHolding"]())
+
+    def test_a_failed_exit_a_load_and_the_safety_timer_each_free_the_player(self):
+        psc = read(PSC)
+        self.assertIn('ResetArrivalBeat("fail_exit")', body_of(psc, "FailExit"))
+        self.assertIn('ResetArrivalBeat("fail_paired")', body_of(psc, "FailPairedLift"))
+        for way in ("fail", "load", "safety"):
+            self.arrive()
+            self.assertTrue(self.held(), way)
+            if way == "fail":
+                self.ns["ResetArrivalBeat"]("fail_exit")
+            elif way == "load":
+                self.ns["RecoverSceneHoldOnLoad"]()
+            else:
+                self.ns["SceneHoldSafetyRelease"]()
+            self.assertFalse(self.held(), way)
+            if way != "safety":
+                self.assertFalse(self.ns["ArrivalBeatHolding"](), way)
+            self.ns.update(surfaceFadeInDone=False, landingAwaitingFadeIn=True, applied=30, arrivalBeatStartedAt=0.0)
+            self.stage = 30
+
+    def test_with_the_beat_switched_off_stage_40_ticks_the_objective_as_before(self):
+        self.ns["ArrivalBeatSeconds"] = 0.0
+        self.ns["AdvanceTo"](40)
+        self.assertIn(("objective_done", 10), self.log)
+        for name in ("BeginLiftHold", "BeginArrivalBeat", "ArrivalBeatHolding", "FinishArrivalBeat", "ResetArrivalBeat",
+                     "ShowArrivalRadioLines", "PrepareForLiftPlatform"):
+            text = re.sub(r"\{.*?\}", "", body_of(read(PSC), name), flags=re.S)
+            for word in ("GetStage", "IsRunning", "GetStageDone"):
+                self.assertNotIn(word, text, "%s must work with no story mission (D-WORLD-21)" % name)
 
 
 if __name__ == "__main__":

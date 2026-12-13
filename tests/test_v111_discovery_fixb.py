@@ -70,11 +70,17 @@ class Marker(Reference):
 
 
 class Layers:
-    """The input layers: location discovery is allowed only while no layer holds it off."""
+    """The input layers: location discovery is allowed only while no layer holds it off.
+
+    live and created count the layers that touched location discovery (Fix B's hold). Since the pip-exit lane
+    (13 Dec 2026) the script has a second layer of its own, the scripted hold of the lift ride; it only switches player
+    controls and is counted apart (scene_live, scene_created), so the Fix B assertions keep their meaning."""
 
     def __init__(self):
         self.live = []
         self.created = 0
+        self.scene_live = []
+        self.scene_created = 0
 
     def Create(self):
         layers = self
@@ -83,15 +89,26 @@ class Layers:
             discovery = True
 
             def EnableLocationDiscovery(self, on=True):
+                if self not in layers.live:
+                    layers.live.append(self)
+                    layers.created += 1
                 self.discovery = bool(on)
 
-            def Delete(self):
-                layers.live.remove(self)
+            def DisablePlayerControls(self, *flags):
+                if self not in layers.scene_live:
+                    layers.scene_live.append(self)
+                    layers.scene_created += 1
 
-        layer = Layer()
-        self.live.append(layer)
-        self.created += 1
-        return layer
+            def EnablePlayerControls(self, *flags):
+                pass
+
+            def Delete(self):
+                if self in layers.live:
+                    layers.live.remove(self)
+                if self in layers.scene_live:
+                    layers.scene_live.remove(self)
+
+        return Layer()
 
     def discovery_allowed(self):
         return all(l.discovery for l in self.live)
