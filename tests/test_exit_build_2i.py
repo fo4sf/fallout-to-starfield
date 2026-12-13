@@ -570,7 +570,13 @@ class ExitTargetEveryPathTests(unittest.TestCase):
                 users.add(m.group(1))
         # Begin: the init log line; ResolveArrivalDiscoveryMarker: the guard that keeps discovery off it
         # (fix 2: ResolveHostWorld now reads the exit target first)
-        self.assertLessEqual(users, {"Begin", "ResolveArrivalDiscoveryMarker"}, users)
+        # ApplyArrivalDiscoveryFix (12 Dec): sets the map marker's own flags (shown, travel, discovered) and never moves
+        # it or the player to it, so it is still "the map only"
+        self.assertLessEqual(users, {"Begin", "ResolveArrivalDiscoveryMarker", "ApplyArrivalDiscoveryFix"}, users)
+        fix = code[code.index("Function ApplyArrivalDiscoveryFix("):]
+        fix = fix[:fix.index("EndFunction")]
+        self.assertNotIn("MoveTo", fix)
+        self.assertNotIn("SetPosition", fix)
         warfare = psc[psc.index("Function RunWarfareBranch("):]
         warfare = warfare[:warfare.index("EndFunction")]
         self.assertIn("ObjectReference eFallback = ExitTargetRef()", warfare)

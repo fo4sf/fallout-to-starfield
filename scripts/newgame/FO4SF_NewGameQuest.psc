@@ -309,6 +309,16 @@ float Property StartLoadTimeout = 15.0 Auto Const
 {H0 / R10 hard ceiling (seconds) waiting for LoadingMenu close before forcing fade lift and showing set-up prompts.}
 bool Property SilentArrivalDiscovery = true Auto Const
 string Property ArrivalDiscoveryMethod = "add_to_map" Auto Const
+int Property ArrivalDiscoveryFix = 1 Auto Const
+{Vault 111 discovered at the exit (12 Dec 2026; D-WORLD-05, D-WORLD-07). The silent path's AddToMap(True) shows a marker
+ and allows fast travel but never marks it discovered, and it acts on the dedicated marker (ArrivalDiscoveryId) while the
+ Pip-Boy map reads the core world's own Vault 111 marker (ExitAnchorId). 0: the build before (AddToMap only). 1 (default,
+ add-only: sets marker flags, moves and disables nothing): after the silent discovery also mark the dedicated marker
+ discovered, and show, allow travel to and mark discovered the core Vault 111 marker, so neither marker is left for the
+ game to discover later with a late banner. 2: as 1, then disable the dedicated duplicate marker.}
+string Property ArrivalDiscoveryNotice = "" Auto Const
+{Our own stand-in text shown once when ArrivalDiscoveryFix applies (the game shows no discovery banner on this path).
+ Empty (default): no text.}
 bool Property SilentStarterStrip = true Auto Const
 string Property LandingHandoff = "single_quest" Auto Const
 Form[] Property StarterStripItems Auto Const
@@ -2480,7 +2490,50 @@ bool Function RequestArrivalDiscovery(Actor player)
     bool visible = marker.IsMapMarkerVisible()
     bool canTravel = marker.CanFastTravelToMarker()
     Trace("arrival discovery silent=" + SilentArrivalDiscovery + " method=" + ArrivalDiscoveryMethod + " visible=" + visible + " can_travel=" + canTravel + " ref=" + marker + " world=" + marker.GetWorldSpace() + " fast_before=" + enabledBefore + " fast_after=" + Game.IsFastTravelEnabled())
+    ApplyArrivalDiscoveryFix(marker)
     return true
+EndFunction
+
+Function ApplyArrivalDiscoveryFix(ObjectReference dedicated)
+{ArrivalDiscoveryFix: after the silent discovery of the dedicated marker, make "Vault 111 discovered" true on the marker
+ the Pip-Boy map reads (the core world's Vault 111 marker, ExitAnchorId) and leave no undiscovered Vault 111 marker behind.
+ Only marker flags change: nothing is moved, and nothing is disabled unless the mode is 2. Always writes one log line.}
+    if ArrivalDiscoveryFix <= 0
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=old discovered_flag=not_set")
+        return
+    endif
+    if dedicated == None
+        Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=new skipped reason=no_dedicated_marker")
+        return
+    endif
+    dedicated.SetMarkerDiscovered()
+    ObjectReference core = None
+    if ExitAnchorId > 0
+        core = Game.GetFormFromFile(ExitAnchorId, CorePlugin) as ObjectReference
+    endif
+    bool coreDone = false
+    bool coreVisible = false
+    bool coreTravel = false
+    if core != None && core != dedicated
+        if core.IsDisabled()
+            core.Enable(False)
+        endif
+        core.AddToMap(True)
+        core.SetMarkerDiscovered()
+        coreDone = true
+        coreVisible = core.IsMapMarkerVisible()
+        coreTravel = core.CanFastTravelToMarker()
+    endif
+    bool hidden = false
+    if ArrivalDiscoveryFix >= 2 && coreDone
+        dedicated.Disable(False)
+        hidden = true
+    endif
+    Trace("arrival discovery fix mode=" + ArrivalDiscoveryFix + " path=new core=" + core + " core_done=" + coreDone + " core_visible=" + coreVisible + " core_can_travel=" + coreTravel + " dedicated=" + dedicated + " dedicated_discovered=True dedicated_hidden=" + hidden)
+    if ArrivalDiscoveryNotice != ""
+        Debug.Notification(ArrivalDiscoveryNotice)
+        Trace("arrival discovery notice shown text=" + ArrivalDiscoveryNotice + " source=ours_stand_in")
+    endif
 EndFunction
 
 bool Function DiscoverMarkerViaMapMarkers(ObjectReference target)
