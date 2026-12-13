@@ -74,6 +74,10 @@ class _Ref:
         self.race = "human"
         self.placed: list[_Ref] = []
         self.switch_calls: list = []
+        self.dead = False
+
+    def IsDead(self):
+        return self.dead
 
     def GetPositionX(self):
         return self.x
@@ -220,7 +224,8 @@ class _MissionQuest:
 
 _PORT_FUNCTIONS = [
     "FindRoofStatic", "InCommonwealthWorld", "AdoptWorldFrame", "EnsureWorldFrames", "IsWorldFrame",
-    "HeldFusionCore", "NotifyMission", "ReleasePress", "HandleFramePress", "FinishPress2",
+    "HeldFusionCore", "NotifyMission", "ReleasePress", "CheckPressBackstop", "OnQuestShutdown",
+    "HandleFramePress", "FinishPress2",
     "ObjectReference.OnActivate", "EnsureRoofMinigun", "InAnySuit", "HandleMinigunPress",
     "KeepRoofRouteOpenWithoutStory", "UnlockPlaceDoor",
     "ExitSuit", "LeaveFrameBehind", "RequestExit",
@@ -234,7 +239,7 @@ _PORT_STATE = {
     "Done10", "Done20", "Done30", "Done40", "Done50", "OrigRace", "ActiveFrameRef", "SavedWornCount", "LastSit",
     "LastCell", "LastX", "LastY", "LastZ", "LastOxygen", "LastChargeBucket",
     "RoofFrameRef", "RoofFramePlaced", "RoofStaticMisses", "RoofStaticLogged", "PressFrameRef", "PendingEnterFrame",
-    "PressPhase", "PressLayer", "ReentryHoldUntil", "MinigunTaken", "MinigunPropRef",
+    "PressPhase", "PressLayer", "PressStartedAt", "ReentryHoldUntil", "MinigunTaken", "MinigunPropRef",
 }
 
 
@@ -351,7 +356,8 @@ class _Port:
             "OrigRace": "human", "ActiveFrameRef": None, "SavedWornCount": 0, "LastSit": "", "LastCell": None,
             "LastX": 0.0, "LastY": 0.0, "LastZ": 0.0, "LastOxygen": -1.0, "LastChargeBucket": -1,
             "RoofFrameRef": None, "RoofStaticMisses": 0, "PressFrameRef": None, "PendingEnterFrame": None,
-            "PressPhase": 0, "PressLayer": None, "ReentryHoldUntil": 0.0, "MinigunPropRef": None,
+            "PressPhase": 0, "PressLayer": None, "PressStartedAt": 0.0, "ReentryHoldUntil": 0.0,
+            "MinigunPropRef": None,
         })
         # Every plain value the script declares (ids, plugin names, seconds, the roof spot) comes from the script.
         for m in re.finditer(r"^(int|float|string)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*$", text, re.M):
@@ -589,6 +595,52 @@ class RoofFrameTwoPresses(unittest.TestCase):
         self.assertTrue(h.layers[0].deleted)
         self.assertEqual((h.ns["PressPhase"], h.timers), (0, {}))
 
+    def test_a_press_whose_timers_are_all_lost_is_freed_by_the_1_s_check(self):
+        # Second reader, 13 Dec: press 2 had one timer and nothing behind it. A stuck player is the worst outcome.
+        for presses in (1, 2):
+            h = _roof_ready()
+            h.press(h.frame)
+            if presses == 2:
+                h.fire("TIMER_PRESS1")
+                h.press(h.frame)
+            h.timers.clear()                                      # every press timer is lost
+            h.poll(int(float(_state_value(h.text, "PRESS_BACKSTOP_S"))))
+            self.assertNotEqual(h.ns["PressPhase"], 0, "freed too early: the press's own timer comes first")
+            h.poll(2)
+            self.assertEqual(h.ns["PressPhase"], 0)
+            self.assertTrue(h.layers[-1].deleted)
+            self.assertFalse(h.ns["InSuit"])
+            h.press(h.frame)                                      # and the armor can be pressed again
+            self.assertEqual(h.ns["PressPhase"], 2)
+
+    def test_the_backstop_is_longer_than_both_presses_and_the_safety_timer(self):
+        text = _port_source()
+        backstop = float(_state_value(text, "PRESS_BACKSTOP_S"))
+        for name in ("PRESS1_LOCK_S", "PRESS1_SAFETY_S", "PRESS2_LOCK_S"):
+            self.assertGreater(backstop, float(_state_value(text, name)) + 1.0)
+
+    def test_a_dead_player_a_clock_that_ran_back_and_a_stopped_quest_free_the_controls(self):
+        h = _roof_ready()
+        h.press(h.frame)
+        h.player.dead = True
+        h.poll()
+        self.assertEqual(h.ns["PressPhase"], 0)
+        self.assertTrue(h.layers[0].deleted)
+        h2 = _roof_ready()
+        h2.press(h2.frame)
+        h2.clock = 5.0                                            # the game was started again: the clock is new
+        h2.poll()
+        self.assertEqual(h2.ns["PressPhase"], 0)
+        h3 = _roof_ready()
+        h3.press(h3.frame)
+        h3.ns["OnQuestShutdown"]()
+        self.assertEqual((h3.ns["PressPhase"], h3.timers.get(h3.ns["TIMER_PRESS1"])), (0, None))
+        self.assertTrue(h3.layers[0].deleted)
+
+    def test_a_load_drops_a_re_entry_hold_kept_from_the_last_session(self):
+        body = r11._extract_fn(_port_source(), "Actor.OnPlayerLoadGame")[1]
+        self.assertRegex(body, r"ReentryHoldUntil\s*=\s*0\.0")
+
     def test_only_the_player_and_only_our_frames(self):
         h = _roof_ready()
         h.ns["ObjectReference_OnActivate"](h.frame, _Ref("npc"))
@@ -780,6 +832,35 @@ class MissionRoofSteps(unittest.TestCase):
         raider.dead = True
         ns["UpdateS7RoofSteps"](mh.player)
         self.assertEqual(ns["s6FullStage"], 80)
+
+    def test_the_minigun_is_not_needed_for_the_last_step(self):
+        # Fallout 4 (QF_Min00 stages 70, 75, 80) tests the kills only. A gun never taken, or a prop that could not
+        # be found, must not leave the mission at "Grab the Minigun" for good; the open line is closed at the report.
+        mh = self._mission()
+        ns = mh.ns
+        ns["Raiders"] = []
+        ns["AdvanceS6PrestonGroupTalk"]()
+        ns["OnPowerArmorCoreInserted"]("t")
+        ns["OnPowerArmorEntered"]("t")
+        mh.player.x, mh.player.y, mh.player.z = -1996.0, -1722.0, 97.5
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 60)                   # still on the roof
+        mh.player.x, mh.player.y, mh.player.z = -2030.0, -1690.0, 88.5
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 80)
+        self.assertIn(140, mh.obj_disp)
+        self.assertNotIn(115, mh.obj_done)
+        self.assertTrue(ns["ReportS7ToPreston"](mh.player))
+        self.assertIn(115, mh.obj_done)
+
+    def test_without_the_suit_the_last_step_still_waits(self):
+        mh = self._mission()
+        ns = mh.ns
+        ns["Raiders"] = []
+        ns["AdvanceS6PrestonGroupTalk"]()
+        mh.player.x, mh.player.y, mh.player.z = -2030.0, -1690.0, 88.5
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 50)
 
     def test_events_before_their_turn_are_kept_and_applied_in_order(self):
         mh = self._mission(core=False)

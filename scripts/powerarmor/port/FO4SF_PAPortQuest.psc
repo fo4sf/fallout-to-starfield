@@ -146,6 +146,9 @@ float PRESS2_LOCK_S = 7.1
 ; Not from Fallout 4 (leaving the suit is not in the run): our own numbers.
 float REENTRY_HOLD_S = 2.0
 float EXIT_STEP_BACK = 1.2
+; Not from Fallout 4: a second, separate release for both presses. The 1 s check frees the controls when a press
+; is older than this (its own timer was lost), when the clock ran backwards, or when the player is dead.
+float PRESS_BACKSTOP_S = 20.0
 
 int TIMER_PRESS1 = 3
 int TIMER_PRESS1_SAFETY = 4
@@ -159,6 +162,7 @@ ObjectReference PressFrameRef = None
 ObjectReference PendingEnterFrame = None
 int PressPhase = 0
 InputEnableLayer PressLayer = None
+float PressStartedAt = 0.0
 float ReentryHoldUntil = 0.0
 
 ; ---------------------------------------------------------------- init & logging
@@ -871,6 +875,24 @@ Function ReleasePress(string why)
     PressFrameRef = None
 EndFunction
 
+Function CheckPressBackstop(Actor p)
+    {Second release for a press, run by the 1 s check and not by the press's own timers: a stuck player is the
+     worst outcome. Frees the controls when the press is too old, the clock ran backwards, or the player is dead.}
+    if PressPhase == 0
+        return
+    endif
+    float age = Utility.GetCurrentRealTime() - PressStartedAt
+    if age > PRESS_BACKSTOP_S || age < 0.0
+        ReleasePress("backstop_age")
+    elseif p != None && p.IsDead()
+        ReleasePress("backstop_player_dead")
+    endif
+EndFunction
+
+Event OnQuestShutdown()
+    ReleasePress("quest_stop")
+EndEvent
+
 Function HandleFramePress(ObjectReference frame)
     {Fallout 4's order on the roof armor. Press 1 with a core in the pack and none in the frame: the core goes in,
      the weapon is put away, every control but looking is off for PRESS1_LOCK_S (safety PRESS1_SAFETY_S).
@@ -901,6 +923,7 @@ Function HandleFramePress(ObjectReference frame)
         endif
         PressPhase = 1
         PressFrameRef = frame
+        PressStartedAt = Utility.GetCurrentRealTime()
         p.RemoveItem(coreItem, 1, true)
         SetOwnAv(p, FusionChargeAvId, 100.0)
         LastChargeBucket = 20
@@ -921,6 +944,7 @@ Function HandleFramePress(ObjectReference frame)
     endif
     PressPhase = 2
     PressFrameRef = frame
+    PressStartedAt = Utility.GetCurrentRealTime()
     PressLayer = InputEnableLayer.Create()
     if PressLayer != None
         PressLayer.DisablePlayerControls(true, false, true, false, false, true, false, false, false, false, false)
@@ -1092,6 +1116,8 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
     ; A press cut short by a save or a load must never leave the controls off: free them; the player presses again.
     ReleasePress("reload")
     PendingEnterFrame = None
+    ; The real-time clock starts again with the game: a hold kept from the last session would block presses.
+    ReentryHoldUntil = 0.0
     if RoofFrameRef != None
         AdoptWorldFrame(RoofFrameRef)
     endif
@@ -1152,6 +1178,7 @@ Function Poll()
         endif
         Trace("sit sitstate=" + sit + " distc=" + dc)
     endif
+    CheckPressBackstop(p)
     EnsureWorldFrames(p)
     KeepRoofRouteOpenWithoutStory(p)
 

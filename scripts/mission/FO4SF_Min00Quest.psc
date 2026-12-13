@@ -3332,9 +3332,14 @@ Function UpdateS7RoofSteps(Actor player)
             Trace("s7 roof_left pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " was_on_roof=" + s7OnRoof)
         endif
     endif
-    if s6FullStage == 65 && s7LeftRoof && !s7HostilesCleared
+    ; Fallout 4 does not ask for the minigun here (QF_Min00 stages 70/75/80 test the kills only), so a gun that
+    ; was never taken, or whose prop could not be found, must not stall the mission: 60 goes on as well as 65.
+    if s6FullStage >= 60 && s7LeftRoof && !s7HostilesCleared
         int alive = S7HostilesAlive()
         if alive == 0
+            if s6FullStage < 65
+                Trace("s7 stage 80 without_minigun=true")
+            endif
             s7HostilesCleared = True
             s6FullStage = 80
             applied = 80
@@ -3353,6 +3358,9 @@ bool Function ReportS7ToPreston(Actor player)
         return False
     endif
     Trace("s7 report_to_preston activated stage=80")
+    ; Fallout 4's stage 90 closes any roof line still open (QF_Min00 stage 90: "lingering" objectives). Here only
+    ; "Grab the Minigun" can still be open (the two before it are closed by step 60).
+    SetObjectiveCompleted(115)
     return CompleteS9LobbyTalkAndReward(player)
 EndFunction
 
