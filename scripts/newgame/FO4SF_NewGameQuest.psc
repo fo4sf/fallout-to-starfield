@@ -5161,7 +5161,8 @@ Function HandlePipboyPickup(Actor player)
             staticPipboy.DisableNoWait(False)
         endif
     endif
-    Trace("pipboy pickup equipped flag=1 worn=" + worn + " held=" + held)
+    Trace("pipboy pickup equipped flag=1 worn=" + worn)     ; this line is quoted by test cards: keep it as it is
+    Trace("pipboy pickup hold held=" + held)
     QueueSharedMapSetup("pickup")
     Trace("pipboy pickup examine_idle=" + examinePlayed)
     pipboyFirstOpenPending = true
