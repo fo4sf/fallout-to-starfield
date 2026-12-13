@@ -1250,21 +1250,22 @@ if (srcMapMarker == null)
 else foreach (var (w, o) in worlds)
 {
     var loc = mod.Locations.First(l => l.EditorID == o.GetProperty("location").GetString());
-    var entries = new List<(string Tag, string Name, float[] Pos, int[] Cell, int? Type)>();
+    var entries = new List<(string Tag, string Name, float[] Pos, int[] Cell, int? Type, float? Radius)>();
     if (o.TryGetProperty("map_markers", out var mj) && mj.ValueKind == JsonValueKind.Array)
         foreach (var m in mj.EnumerateArray())
             entries.Add((m.GetProperty("tag").GetString()!, m.GetProperty("name").GetString()!,
                          m.GetProperty("pos").EnumerateArray().Select(e => e.GetSingle()).ToArray(),
                          m.GetProperty("cell").EnumerateArray().Select(e => e.GetInt32()).ToArray(),
-                         m.TryGetProperty("type", out var tj) && tj.ValueKind == JsonValueKind.Number ? tj.GetInt32() : null));
+                         m.TryGetProperty("type", out var tj) && tj.ValueKind == JsonValueKind.Number ? tj.GetInt32() : null,
+                         m.TryGetProperty("radius", out var rj) && rj.ValueKind == JsonValueKind.Number ? rj.GetSingle() : null));
     else
         entries.Add(("", "Red Rocket",
                      o.GetProperty("spawn").EnumerateArray().Select(e => e.GetSingle()).ToArray(),
-                     o.GetProperty("spawn_cell").EnumerateArray().Select(e => e.GetInt32()).ToArray(), null));
+                     o.GetProperty("spawn_cell").EnumerateArray().Select(e => e.GetInt32()).ToArray(), null, null));
     var tags = new Dictionary<string, string>();
     for (int i = 0; i < entries.Count; i++)
     {
-        var (tag, name, pos, cell, type) = entries[i];
+        var (tag, name, pos, cell, type, radius) = entries[i];
         var marker = (PlacedObject)srcMapMarker.Duplicate(NewKey());
         marker.EditorID = w.EditorID + "MapMarker" + (i == 0 ? "" : tag);       // the first keeps #296's EditorID
         marker.Position = new P3Float(pos[0], pos[1], pos[2]);
@@ -1274,6 +1275,14 @@ else foreach (var (w, o) in worlds)
         // marker 003A866E is 0x400 (docs/terrain/map-markers.md)
         marker.MajorRecordFlagsRaw = (marker.MajorRecordFlagsRaw | 0x400) & ~0x800;
         marker.LinkedReferences?.Clear();                                    // drop LC172's XLKR into a vanilla ref
+        // XRDS, metres: how close the player must come for the game to discover the place. Without an entry "radius" the
+        // template's own value stays (30 m); src/fo4sf/map_markers.py DISCOVERY_RADIUS_M names Fallout 4's for two places
+        if (radius.HasValue)
+        {
+            if (!float.IsFinite(radius.Value) || radius.Value <= 0f)
+                throw new InvalidDataException($"map marker {tag}: radius {radius.Value} is not a number > 0");
+            marker.Radius = radius.Value;
+        }
         if (marker.MapMarker != null)
         {
             marker.MapMarker.Name = name;

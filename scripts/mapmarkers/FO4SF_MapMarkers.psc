@@ -111,6 +111,21 @@ float Property HoldMax = 60.0 Auto Const
 {The longest hold, in seconds: the screen comes back then even without the reload (31 Oct retest: the reload was back
  about 14 s after the last marker went in, about 35 s after the arrival).}
 
+; The arrival set (trace-world lane, 13 Dec 2026; scripts/mapmarkers/PARITY.md).
+; DON'T REPEAT: (1) marking a place discovered by script (SetMarkerDiscovered, AddToMap(True)): the game then never
+; shows its banner for it. (2) Expecting a marker moved into the world after the player to be found by walking up to it:
+; the game lists a world's markers when the player enters an interior or another world, and Place moves these in after
+; the landing, so Sanctuary and Red Rocket never discovered on the owner's walk of 13 Dec. (3) Waiting for the reload
+; above to put that right: it is skipped when its return anchor is not in the player's world, and it comes about 35 s
+; after the landing, when the player is already walking.
+int Property ArrivalSetIdA = 0x0A775A Auto Const
+{The core plugin's Sanctuary Hills marker (low 24 bits of its FormID). 0: none.}
+int Property ArrivalSetIdB = 0x0A7759 Auto Const
+{The core plugin's Red Rocket Truck Stop marker. 0: none.}
+float Property ArrivalWatchSeconds = 90.0 Auto Const
+{How long, after the new game's ride asked for it, the first quest watches for the player to stand outdoors.}
+float Property ArrivalWatchInterval = 0.1 Auto Const
+
 string LogName = "fo4sf_map"
 ; the border signal's state: -1 none written this session, 0 off (our world), 1 on; ourWorld is the player's world
 ; seen while in one of the core's cells (the runtime instance changes every launch, so it is learned, not a property)
@@ -152,6 +167,14 @@ float hopZ = 0.0
 float hopA = 0.0
 WorldSpace hopWorld = None
 int lowId = -1
+; the arrival set (first quest): its two markers' places in Markers (-1 not found), whether they were looked up, and
+; the watch the new game's ride starts (SuppressArrivalDarkHold) with when it started
+int arrivalIdxA = -1
+int arrivalIdxB = -1
+bool arrivalResolved = False
+bool arrivalWatch = False
+bool arrivalRefused = False
+float arrivalWatchAt = 0.0
 
 Event OnInit()
     Debug.OpenUserLog(LogName)
@@ -178,6 +201,7 @@ Function ResetBudget()
         refused = new bool[128]                                 ; a new build can list other references at those places
         landingShown = False
         settledWorld = None
+        arrivalResolved = False                                 ; and the arrival set may stand at other places in the list
     endif
 EndFunction
 
@@ -254,6 +278,8 @@ Event OnTimer(int aiTimerID)
     if aiTimerID == 1
         Place(Game.GetPlayer())
         StartTimer(Interval, 1)
+    elseif aiTimerID == 2
+        ArrivalWatchTick()
     endif
 EndEvent
 
@@ -629,6 +655,129 @@ Function SuppressArrivalDarkHold()
     if holding
         Release("story arrival suppressed dark hold")
     endif
+    ArmArrivalSet()                                        ; the ride is about to move the player to the surface
+EndFunction
+
+; ---- the arrival set (trace-world lane, 13 Dec 2026) ----
+; The new game's ride calls SuppressArrivalDarkHold on every quest just before it moves the player to the surface, and
+; again before the way back from its hidden trip to the start room. That call is the signal: the first quest then
+; watches, every ArrivalWatchInterval seconds, for the player to stand outdoors, and puts the two places the opening
+; walks into (Sanctuary Hills, Red Rocket) at their spots in that world at once, before the ride's hidden trip lists the
+; world's markers. Nothing is marked: they keep the "shown, not discovered" state the ride's map setup gave them, and
+; the game discovers each by its own radius when the player walks up, with its own banner. Vault 111's marker is the
+; new game's own business (its arrival hop places it); every other marker stays with Place.
+
+Function ArmArrivalSet()
+    if !SignalQuest() || (ArrivalSetIdA == 0 && ArrivalSetIdB == 0)
+        return
+    endif
+    arrivalWatch = True
+    arrivalWatchAt = Utility.GetCurrentRealTime()
+    StartTimer(ArrivalWatchInterval, 2)
+EndFunction
+
+Function ArrivalWatchTick()
+    if !arrivalWatch
+        return
+    endif
+    float waited = Utility.GetCurrentRealTime() - arrivalWatchAt
+    if waited < 0.0 || waited > ArrivalWatchSeconds
+        arrivalWatch = False
+        Trace("arrival set: watch ended, the player did not come outdoors in " + ArrivalWatchSeconds + " s")
+        return
+    endif
+    ResolveArrivalSet()                                    ; while the ride still loads: the lookups are done by then
+    Actor player = Game.GetPlayer()
+    if player.IsInInterior() || player.GetWorldSpace() == None
+        StartTimer(ArrivalWatchInterval, 2)
+        return
+    endif
+    PlaceArrivalSet(player, waited)
+    if arrivalRefused
+        StartTimer(ArrivalWatchInterval, 2)                 ; the world was not ready to take one: tried again until the watch ends
+        return
+    endif
+    arrivalWatch = False
+EndFunction
+
+Function ResolveArrivalSet()
+{Where the two markers stand in Markers, looked up once per build (the core's markers come first, so this ends early).}
+    if arrivalResolved
+        return
+    endif
+    arrivalResolved = True
+    arrivalIdxA = -1
+    arrivalIdxB = -1
+    int i = 0
+    while i < Markers.Length && ((ArrivalSetIdA != 0 && arrivalIdxA < 0) || (ArrivalSetIdB != 0 && arrivalIdxB < 0))
+        ObjectReference m = Markers[i]
+        if m != None
+            int low = m.GetFormID() % 16777216
+            if low < 0
+                low += 16777216
+            endif
+            if ArrivalSetIdA != 0 && low == ArrivalSetIdA
+                arrivalIdxA = i
+            elseif ArrivalSetIdB != 0 && low == ArrivalSetIdB
+                arrivalIdxB = i
+            endif
+        endif
+        i += 1
+    endwhile
+    Trace("arrival set: resolved a=" + arrivalIdxA + " b=" + arrivalIdxB + " of " + Markers.Length)
+EndFunction
+
+int Function PlaceArrivalSet(Actor player, float waited = -1.0)
+{Puts the arrival set at its spots in the player's world now. Also for a caller that wants it done before its own next
+ step (the new game's arrival hop may call it just before it leaves for the start room). Returns how many were moved.}
+    if player == None || player.IsInInterior()
+        return 0
+    endif
+    ResolveArrivalSet()
+    arrivalRefused = False
+    int moved = PlaceArrivalOne(player, arrivalIdxA) + PlaceArrivalOne(player, arrivalIdxB)
+    Trace("arrival set: moved=" + moved + " refused=" + arrivalRefused + " waited=" + waited + " world=" + player.GetWorldSpace() + " player=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " loaded=" + player.Is3DLoaded())
+    return moved
+EndFunction
+
+int Function PlaceArrivalOne(Actor player, int i)
+{One marker of the arrival set, by Place's own rule (enabled, MoveTo onto the player with the difference as the offset,
+ then the spot itself), outside the move budget and without the "came in late" note: it is in before the world's
+ markers are listed. A marker already at its spot in this world is left alone.}
+    if i < 0 || i >= Markers.Length
+        return 0
+    endif
+    ObjectReference m = Markers[i]
+    if m == None
+        return 0
+    endif
+    float x = LocalX[i] + MergeOffsetX
+    float y = LocalY[i] + MergeOffsetY
+    float z = LocalZ[i]
+    float before = player.GetDistance(m)                    ; float max: another world
+    if before <= SameWorld
+        float ex = m.GetPositionX() - x
+        float ey = m.GetPositionY() - y
+        float ez = m.GetPositionZ() - z
+        if !(ex * ex + ey * ey > Tolerance * Tolerance || ez * ez > ZTolerance * ZTolerance)
+            Trace("arrival set: " + i + " already at its spot d=" + before)
+            return 0
+        endif
+    endif
+    float px = player.GetPositionX()
+    float py = player.GetPositionY()
+    float pz = player.GetPositionZ()
+    m.Enable(False)
+    m.MoveTo(player, x - px, y - py, z - pz, False, False)
+    float d = player.GetDistance(m)
+    if d > SameWorld
+        arrivalRefused = True
+        Trace("arrival set: " + i + " refused, still in its own world after the move")
+        return 0
+    endif
+    m.SetPosition(x, y, z)
+    Trace("arrival set: moved " + i + " to " + x + " " + y + " " + z + " before=" + before + " d=" + d + " visible=" + m.IsMapMarkerVisible())
+    return 1
 EndFunction
 
 Function Hold()

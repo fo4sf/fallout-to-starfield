@@ -75,6 +75,7 @@ def _expr(text):
         part = re.sub(r"\b[Ff]alse\b", "False", part)
         part = re.sub(r"\b[Nn]one\b", "None", part)
         part = re.sub(r"\bnew\s+\w+\[([^\]]+)\]", r"([None] * int(\1))", part)
+        part = re.sub(r"\b(\w+)\.Length\b", r"len(\1)", part)
         out.append(part)
     return "".join(out).strip()
 

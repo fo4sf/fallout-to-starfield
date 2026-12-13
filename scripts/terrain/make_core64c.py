@@ -2621,6 +2621,11 @@ def map_marker_problems(recs, own_index, ov, ids, post_marker_ids=()):
         pos = fo4land.parse_ref(r["fields"])["pos"]
         if not all(math.isfinite(v) for v in pos) or max(abs(u - v) for u, v in zip(pos, m["pos"])) > 1e-3:
             problems.append(f"{m['tag']}: position {pos} != {m['pos']}")
+        if m.get("radius") is not None:                   # the discovery radius the entry asks for (XRDS, metres)
+            xrds = overlay_records.field(r, "XRDS")
+            have = struct.unpack("<f", xrds)[0] if xrds is not None and len(xrds) == 4 else None
+            if have is None or abs(have - m["radius"]) > 1e-3:
+                problems.append(f"{m['tag']}: discovery radius XRDS {have} != {m['radius']}")
     wrld = [r for r in recs if r["sig"] == "WRLD" and overlay_records.edid(r) == ov["world"]]
     loc = [r for r in recs if r["sig"] == "LCTN" and overlay_records.edid(r) == ov["location"]]
     if len(wrld) != 1 or len(loc) != 1:

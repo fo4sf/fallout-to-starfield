@@ -103,6 +103,43 @@ class TerrainMapMarkerWriterTests(unittest.TestCase):
         new = mk.overlay_records.walk_plugin(stage / "Synthetic.esm")
         self.assertEqual(mk.map_marker_problems(new["records"], len(new["masters"]), ov, ids), [])
 
+    def test_params_radius_becomes_the_markers_discovery_radius(self):
+        # trace-world lane (13 Dec 2026): an entry's "radius" (metres) is written as the marker's XRDS; without one the
+        # template's own value stays. Judged by the raw field and by make_core64c check's map_marker_problems.
+        import copy
+        import importlib.util
+        sys.path.insert(0, str(ROOT / "scripts" / "terrain"))
+        spec = importlib.util.spec_from_file_location("make_core64c", ROOT / "scripts" / "terrain" / "make_core64c.py")
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+        params = copy.deepcopy(self.params)
+        ov = params["overlays"][0]
+        ov["map_markers"] = [{"tag": "RedRocket", "name": "Red Rocket Truck Stop", "pos": ov["spawn"], "cell": [0, 0],
+                              "radius": 25.7143},
+                             {"tag": "Sanctuary", "name": "Sanctuary Hills", "pos": [150.0, 50.0, 1.0], "cell": [1, 0],
+                              "radius": 50.0},
+                             {"tag": "Concord", "name": "Concord", "pos": [50.0, 150.0, 1.5], "cell": [0, 1]}]
+        saved, self.params = self.params, params
+        try:
+            proc, stage = self.run_writer(self.objects, "map-marker-radius")
+        finally:
+            self.params = saved
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        ids = json.loads((stage / "formids.json").read_text())
+        recs = tri.records(stage / "Synthetic.esm")
+        radius = {}
+        for tag, fid in ids["map_marker_refs"]["SyntheticWorld"].items():
+            xrds = field(recs[int(fid, 16)][1], b"XRDS")
+            radius[tag] = None if xrds is None else struct.unpack("<f", xrds)[0]
+        self.assertAlmostEqual(radius["Sanctuary"], 50.0, places=3)
+        self.assertAlmostEqual(radius["RedRocket"], 25.7143, places=3)
+        self.assertNotEqual(radius["Concord"], 50.0)          # untouched: whatever the template carries
+        new = mk.overlay_records.walk_plugin(stage / "Synthetic.esm")
+        self.assertEqual(mk.map_marker_problems(new["records"], len(new["masters"]), ov, ids), [])
+        ov["map_markers"][1]["radius"] = 30.0                 # the check sees a radius that was not written
+        self.assertTrue(any("Sanctuary: discovery radius" in p
+                            for p in mk.map_marker_problems(new["records"], len(new["masters"]), ov, ids)))
+
     def test_missing_template_skips_map_marker_restore(self):
         identity = tri.TerrainReferenceIdentityTests()
         identity.dotnet = self.dotnet
