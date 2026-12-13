@@ -33,6 +33,8 @@ HOP_FUNCTIONS = (
     "PrepareArrivalMarkerDuringRide", "PreAttachArrivalMarker",
 )
 HOP_VARS = ", rideMarkerPrepared, startRoomMoves"
+CORE_RECORD = (-10.0, -20.0, 95.0)                            # the exit harness's FallbackX/Y/Z
+CORE_MERGED = (-10.0 - 1200.0, -20.0 - 2700.0, 95.0)          # plus its MergeOffsetX/Y
 
 
 class Marker(Reference):
@@ -163,8 +165,9 @@ class FixBRideTests(ExitTargetEveryPathTests):
         self.room_marker = Reference(None, (0.0, 0.0, 0.0), form_id=0x0300081D)
         self.room_marker.interior = True
         self.room_marker.cell = self.start_room
-        # the pad of this harness is merged (-1200, -2700, 100): local (10, 10, 100) is 14.1 m from it, as in the build
-        self.core = Marker("Vault 111 (core)", self.own_world, (10.0, 10.0, 100.0), 30.0, form_id=0x030A775B)
+        # the marker's record position is the harness's FallbackX/Y/Z, as in the build (the installed values are equal);
+        # its merged spot is inside the marker's 30 m radius of the pad
+        self.core = Marker("Vault 111 (core)", self.own_world, CORE_RECORD, 30.0, form_id=0x030A775B)
         self.core.cell = self.core_cell
         self.core.shown = True                                # the ride's whole-map setup: shown, not discovered
         self.sanctuary = Marker("Sanctuary Hills", self.own_world, (95.0, 85.0, 100.0), 30.0)
@@ -258,7 +261,7 @@ class FixBRideTests(ExitTargetEveryPathTests):
         self.assertEqual(self.moved_to(), [self.target, self.room_marker, self.target])
         self.assertNotIn(self.core, self.moved_to())                                   # the player never goes to the map marker
         self.assertEqual(self.core.world, self.surface_world)
-        self.assertEqual(self.core.pos, (10.0 - 1200.0, 10.0 - 2700.0, 100.0))         # record position + merge offset
+        self.assertEqual(self.core.pos, CORE_MERGED)                                   # record position + merge offset
         self.assertEqual(self.ns["arrivalHopPhase"], 3)
         self.assertEqual(self.ns["surfaceMoves"], 1)                                   # the way back spent no retry
         self.assertEqual(self.failures_logged(), [])
@@ -276,7 +279,7 @@ class FixBRideTests(ExitTargetEveryPathTests):
         fix = self.lines("arrival discovery fix ")
         self.assertEqual(len(fix), 1, fix)
         self.assertIn("mode=3 path=game hop=done hop_phase=3 hop_same_world=True", fix[0])
-        self.assertIn("core_same_world=True core_dist=14.1", fix[0])
+        self.assertIn("core_same_world=True core_dist=22.9", fix[0])
         self.assertIn("discovery_input_was_held=True", fix[0])
         self.assertIn("dedicated_off=True script_discovered=none banner=game_only", fix[0])
         self.assertEqual(self.lines("arrival discovery input released why="), ["arrival discovery input released why=landing"])
@@ -425,6 +428,21 @@ class FixBRideTests(ExitTargetEveryPathTests):
         self.assertEqual(self.room_moves(), [])
         self.assertEqual(self.lines("arrival discovery hop skipped "), ["arrival discovery hop skipped reason=not_first_exit banner=not_at_exit"])
         self.assertEqual(self.layers.created, 0)
+
+    def test_a_marker_left_at_its_merged_spot_by_an_earlier_run_gets_the_offset_once(self):
+        """An exit that failed after the trip began, a save, a relaunch: the marker's saved position is already the
+        merged one and the world it was moved into is gone. The target is still the written record position plus the
+        offset, once: the same spot, the same banner."""
+        self.core.world = object()                            # the arrival world of the earlier session
+        self.core.pos = CORE_MERGED
+        self.check_one_banner_at_the_landing()
+        self.assertEqual(self.core.pos, CORE_MERGED)
+        self.assertIn("core_moved=True core_pos=%s %s %s " % CORE_MERGED, self.lines("arrival discovery hop out ")[0])
+        self.assertEqual(self.lines("arrival discovery hop skipped "), [])
+
+    def test_a_marker_whose_live_position_is_anywhere_still_goes_to_the_written_spot(self):
+        self.core.pos = (1234.0, -567.0, 8.0)                 # whatever another script or an old save left
+        self.check_one_banner_at_the_landing()
 
     def test_a_world_made_again_on_the_way_back_is_logged(self):
         """If the trip makes the arrival world again, the marker is not in the new one: no banner at the exit, nothing
@@ -600,6 +618,14 @@ class FixBSourceTests(unittest.TestCase):
             self.assertIn("ResetArrivalDiscoveryHop(", self.body(name), name)
         self.assertIn('ReleaseArrivalDiscoveryInput("landing")', self.body("FinishArrivalDiscoveryByGame"))
         self.assertIn('ReleaseArrivalDiscoveryInput("h00_skip")', self.body("RequestArrivalDiscovery"))
+
+    def test_the_marker_target_is_the_written_record_position(self):
+        begin = self.body("BeginArrivalDiscoveryHop")
+        self.assertIn("FO4SF_Placement.ToMergedX(FallbackX, MergeOffsetX)", begin)
+        self.assertIn("FO4SF_Placement.ToMergedY(FallbackY, MergeOffsetY)", begin)
+        self.assertIn("float mz = FallbackZ", begin)
+        target = begin[:begin.index("RelocateDiscoveryMarker(")]
+        self.assertNotIn("GetPosition", target)               # the live position never feeds the target
 
     def test_the_ride_marker_helpers_do_nothing_in_mode_3(self):
         funcs = ("PrepareArrivalMarkerDuringRide", "PreAttachArrivalMarker", "ResolveArrivalDiscoveryMarker")

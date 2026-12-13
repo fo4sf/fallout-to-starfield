@@ -2685,9 +2685,11 @@ bool Function BeginArrivalDiscoveryHop(Actor player, WorldSpace w)
     bool coreInWorld = core.GetWorldSpace() == w
     bool coreMoved = false
     if !coreInWorld
-        float mx = FO4SF_Placement.ToMergedX(core.GetPositionX(), MergeOffsetX)
-        float my = FO4SF_Placement.ToMergedY(core.GetPositionY(), MergeOffsetY)
-        float mz = core.GetPositionZ()
+        ; The written record position (FallbackX/Y/Z), never the marker's live position: a marker moved in an earlier
+        ; run and saved already stands at its merged spot, and the offset would be added a second time.
+        float mx = FO4SF_Placement.ToMergedX(FallbackX, MergeOffsetX)
+        float my = FO4SF_Placement.ToMergedY(FallbackY, MergeOffsetY)
+        float mz = FallbackZ
         if !FO4SF_Placement.IsInsideMergedFootprint(mx, my)
             ReleaseArrivalDiscoveryInput("core_marker_off_map")
             SkipArrivalDiscoveryHop("core_marker_off_map")
