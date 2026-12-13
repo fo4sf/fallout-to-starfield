@@ -127,9 +127,7 @@ bool Function SetPlayerMergedPosition(Actor player, float rawX, float rawY, floa
 EndFunction
 
 bool Function RelocateDiscoveryMarker(ObjectReference marker, Actor player, float mx, float my, float mz, string what, string logName = "fo4sf_newgame") Global
-{Moves a map marker into the player's runtime exterior world: the dedicated silent-discovery marker, or (ArrivalDiscoveryFix 3)
- the core Vault 111 map marker to its own merged spot, the move FO4SF_MapMarkers makes later anyway. Never a load-door
- anchor or the reference the player is moved to (ExitTargetRef).}
+{Moves the dedicated silent-discovery marker (never ExitAnchorId or load-door anchors) into the player's runtime exterior world.}
     if marker == None || player == None
         return false
     endif
