@@ -307,6 +307,11 @@ static class Mission
         (87, "Unlock the Security Gate", false),
         (90, "Get a Fusion Core", false),
         (95, "Put the Fusion Core in the Power Armor", false),
+        // Roof steps (13 Dec Fallout 4 run): shown by FO4SF_Min00Quest.ShowS7Step; with a plugin built before
+        // these existed the steps still count but their lines are not shown.
+        (110, "Enter the Power Armor", false),
+        (115, "Grab the Minigun", false),
+        (120, "Clear Concord of Hostiles", false),
         (140, "Report back to Preston", true),
         (150, "Join Preston Garvey in Sanctuary", true),
     };

@@ -686,5 +686,186 @@ class FrameExit(unittest.TestCase):
         self.assertIn('q.RequestExit("held_use_key")', text)
 
 
+class MissionRoofSteps(unittest.TestCase):
+    """Step 3: four steps on four events, and the core counted at the end of Preston's talk (3.2, 3.4)."""
+
+    def _mission(self, core=True):
+        mh = r11._build_min00_harness(enable_s4=True, enable_s6_s9=True)
+        mh.core = _Form(name="core_0x809")
+        mh.port_core = _Form(name="core_0x80E")
+        mh.minigun = _Form(name="FO4_Minigun")
+        mh.notes = []
+        values = {}
+        mh.values = values
+        base_lookup = mh.ns["LookupOptionalForm"]
+
+        def lookup(fid, plugin):
+            table = {
+                (0x000809, CORE): mh.core, (0x00080E, PORT): mh.port_core,
+                (0x00080F, PORT): "port_inpa", (0x000812, PORT): "port_charge",
+                (0x00080A, CORE): "core_inpa", (0x00080B, CORE): "core_charge",
+                (0x0008A0, "FO4SFCoreValues.esm"): mh.minigun,
+            }
+            hit = table.get((int(fid), plugin))
+            return hit if hit is not None else base_lookup(fid, plugin)
+
+        mh.ns["LookupOptionalForm"] = lookup
+        mh.player.GetValue = lambda av: values.get(av, 0.0)
+        mh.ns["Debug"] = SimpleNamespace(Notification=lambda m: mh.notes.append(str(m)), MessageBox=lambda _m: None)
+        if core:
+            mh.player.AddItem(mh.core, 1)
+        return mh
+
+    def test_talk_end_with_a_core_and_a_locked_gate_ends_at_50_gate_line_never_shown(self):
+        mh = self._mission(core=True)
+        self.assertTrue(mh.ns["AdvanceS6PrestonGroupTalk"]())
+        self.assertEqual(mh.stages, [40, 45, 50])
+        self.assertEqual(mh.ns["s6FullStage"], 50)
+        self.assertNotIn(87, mh.obj_disp)                         # never shown ...
+        self.assertIn(87, mh.obj_done)                            # ... but closed
+        self.assertIn(90, mh.obj_disp)                            # shown, and ticked at once
+        self.assertIn(90, mh.obj_done)
+        self.assertIn(95, mh.obj_disp)
+
+    def test_the_port_core_counts_as_a_core_too(self):
+        mh = self._mission(core=False)
+        mh.player.AddItem(mh.port_core, 1)
+        mh.ns["AdvanceS6PrestonGroupTalk"]()
+        self.assertEqual(mh.ns["s6FullStage"], 50)
+
+    def test_talk_end_without_a_core_still_asks_for_the_gate(self):
+        mh = self._mission(core=False)
+        mh.ns["AdvanceS6PrestonGroupTalk"]()
+        self.assertEqual(mh.stages, [40])
+        self.assertIn(87, mh.obj_disp)
+
+    def test_four_events_tick_four_lines_in_order(self):
+        mh = self._mission()
+        ns = mh.ns
+        ns["Raiders"] = []
+        ns["AdvanceS6PrestonGroupTalk"]()
+        ns["OnPowerArmorCoreInserted"]("pa_port")
+        self.assertEqual(ns["s6FullStage"], 55)
+        self.assertIn(95, mh.obj_done)
+        self.assertIn(110, mh.obj_disp)
+        ns["OnPowerArmorEntering"]("pa_port")
+        self.assertEqual(ns["s6FullStage"], 60)
+        self.assertIn(110, mh.obj_done)
+        self.assertIn(115, mh.obj_disp)
+        ns["OnMinigunTaken"]("pa_port")
+        self.assertEqual(ns["s6FullStage"], 65)
+        self.assertIn(115, mh.obj_done)
+        self.assertIn(120, mh.obj_disp)
+        mh.player.x, mh.player.y, mh.player.z = -1996.0, -1722.0, 97.5     # on the roof, at the armor
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 65)                   # all dead does not count while still on the roof
+        mh.player.x, mh.player.y, mh.player.z = -2016.6, -1704.8, 98.2     # where Fallout 4's "left the roof" fired
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 80)
+        self.assertIn(120, mh.obj_done)
+        self.assertIn(140, mh.obj_disp)
+        self.assertEqual(mh.stages, [40, 45, 50, 60, 65, 80])
+
+    def test_a_living_raider_holds_the_last_step(self):
+        mh = self._mission()
+        ns = mh.ns
+        raider = r11._FakeActor("street_raider", -2050.0, -1650.0, 88.0)
+        ns["Raiders"], ns["raiderCleared"] = [raider], [False]
+        ns["AdvanceS6PrestonGroupTalk"]()
+        for ev in ("OnPowerArmorCoreInserted", "OnPowerArmorEntered", "OnMinigunTaken"):
+            ns[ev]("t")
+        mh.player.x, mh.player.y, mh.player.z = -2030.0, -1690.0, 88.5
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 65)
+        raider.dead = True
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 80)
+
+    def test_events_before_their_turn_are_kept_and_applied_in_order(self):
+        mh = self._mission(core=False)
+        ns = mh.ns
+        ns["OnPowerArmorCoreInserted"]("early")                   # core pushed in before Preston's talk
+        ns["OnPowerArmorEntered"]("early")
+        self.assertEqual(ns["s6FullStage"], 0)
+        ns["AdvanceS6PrestonGroupTalk"]()                         # the core is in the armor: no gate line either
+        self.assertEqual(ns["s6FullStage"], 60)
+        self.assertEqual(mh.stages, [40, 45, 50, 60])
+        self.assertNotIn(87, mh.obj_disp)
+
+    def test_minigun_already_held_skips_its_line(self):
+        mh = self._mission()
+        ns = mh.ns
+        mh.player.AddItem(mh.minigun, 1)
+        ns["AdvanceS6PrestonGroupTalk"]()
+        ns["OnPowerArmorCoreInserted"]("t")
+        ns["OnPowerArmorEntered"]("t")
+        self.assertEqual(ns["s6FullStage"], 65)
+        self.assertNotIn(115, mh.obj_disp)
+        self.assertIn(120, mh.obj_disp)
+
+    def test_a_lost_call_is_caught_by_the_once_a_second_check(self):
+        mh = self._mission()
+        ns = mh.ns
+        ns["AdvanceS6PrestonGroupTalk"]()
+        mh.player.x, mh.player.y, mh.player.z = -1996.0, -1722.0, 97.5
+        mh.values["port_charge"] = 100.0                          # core in the frame, player not in it
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 55)
+        mh.values["port_inpa"] = 1.0
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 60)
+        mh.player.AddItem(mh.minigun, 1)
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 65)
+
+    def test_a_plugin_without_the_new_lines_still_counts_the_steps(self):
+        # The installed mission plugin predates objectives 110, 115 and 120: the steps must not stall on that.
+        # No notice in normal play (the repository's rule for mission scripts); one in test mode.
+        for test_mode, want_notes in ((False, []), (True, ["New objective: Enter the Power Armor"])):
+            mh = self._mission()
+            ns = mh.ns
+            real_show = ns["FO4SF_QuestToastUtil"].ShowObjectiveOnce
+            ns["FO4SF_QuestToastUtil"] = SimpleNamespace(
+                ShowObjectiveOnce=lambda q, obj, *a: False if int(obj) in (110, 115, 120) else real_show(q, obj, *a))
+            ns["IsTestModeEnabled"] = lambda: test_mode
+            ns["AdvanceS6PrestonGroupTalk"]()
+            ns["OnPowerArmorCoreInserted"]("t")
+            self.assertEqual(mh.notes, want_notes)
+            self.assertIn("s7 objective 110 not_in_plugin=true", mh.logs)
+            ns["OnPowerArmorEntered"]("t")
+            ns["OnMinigunTaken"]("t")
+            mh.player.x, mh.player.y, mh.player.z = -2030.0, -1690.0, 88.5
+            ns["UpdateS7RoofSteps"](mh.player)
+            self.assertEqual(ns["s6FullStage"], 80)
+            self.assertIn(140, mh.obj_disp)                       # this line exists in the installed plugin
+
+    def test_report_to_preston_runs_the_reward_step_only_at_80(self):
+        mh = self._mission()
+        ns = mh.ns
+        ns["AdvanceS6PrestonGroupTalk"]()
+        self.assertFalse(ns["ReportS7ToPreston"](mh.player))
+        ns["s6FullStage"] = 80
+        self.assertTrue(ns["ReportS7ToPreston"](mh.player))
+        self.assertTrue(ns["s9LobbyCompleted"])
+        self.assertIn(140, mh.obj_done)
+        self.assertFalse(ns["ReportS7ToPreston"](mh.player))
+
+    def test_the_mission_timer_and_prestons_press_reach_the_new_steps(self):
+        text = MIN00_PSC.read_text(encoding="utf-8")
+        timer = r11._extract_fn(text, "OnTimer")[1]
+        self.assertIn("UpdateS7RoofSteps(player)", timer)
+        self.assertIn("BeginS9MuseumExitAndPatrol(player)", timer)
+        self.assertIn("ReportS7ToPreston(player)", r11._extract_fn(text, "ObjectReference.OnActivate")[1])
+
+    def test_the_plugin_builder_carries_the_three_new_lines(self):
+        cs = PROGRAM_CS.read_text(encoding="utf-8")
+        block = cs[cs.index("TargetsPreston)[] FullExtraObjectives ="):]
+        block = block[: block.index("};")]
+        got = [(int(i), t) for i, t in re.findall(r'\((\d+),\s*"([^"]+)"', block)]
+        self.assertEqual([i for i, _ in got], sorted(i for i, _ in got))
+        for want in ((110, "Enter the Power Armor"), (115, "Grab the Minigun"), (120, "Clear Concord of Hostiles")):
+            self.assertIn(want, got)
+
+
 if __name__ == "__main__":
     unittest.main()

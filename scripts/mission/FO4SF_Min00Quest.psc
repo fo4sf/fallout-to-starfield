@@ -260,6 +260,25 @@ float s9PatrolElapsed = 0.0
 bool s9GroupArrived = False
 string s9ArrivalVia = ""
 
+; S7 roof steps (13 Dec trace build; PARITY.md MI-01..MI-06). Between "put the core in" and "report to Preston".
+; DON'T REPEAT
+;   1. The mission went 40, 45, 50 and then nothing: no script called the report step, and the shipped plugin
+;      stopped at "put the core in" (StopAtFusionCorePowerArmor). Four events now carry it on.
+;   2. "Get a Fusion Core" waited for the gate step, so it ticked on the roof 80 s late (owner run 13 Dec, frames
+;      171025_863 then 171144_540). Fallout 4 looks in the pack at the end of Preston's talk and skips ahead.
+;   3. A core taken before Preston asks is not a fault (the 12 Dec review said it was; Fallout 4 allows it).
+;   4. Never make the armor, the gun or a door wait for one of these steps: they only tick lines (D-WORLD-21).
+bool obj110DisplayedOnce = False
+bool obj115DisplayedOnce = False
+bool obj120DisplayedOnce = False
+bool obj140DisplayedOnce = False
+bool s7CoreIn = False
+bool s7Entered = False
+bool s7MinigunTaken = False
+bool s7OnRoof = False
+bool s7LeftRoof = False
+bool s7HostilesCleared = False
+
 float[] raiderTargetX
 float[] raiderTargetY
 float[] raiderTargetZ
@@ -1457,6 +1476,10 @@ Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akAct
             TriggerS6RoomScene(False, "activate")
             return
         endif
+        if EnableS6ToS9Full && s6FullStage == 80 && !s9LobbyCompleted
+            ReportS7ToPreston(player)
+            return
+        endif
         if prestonTalkBoxOpen || prestonDialogueMenuOpen || prestonSceneMenuOpened || prestonScenePending
             return
         endif
@@ -2157,6 +2180,10 @@ Event OnTimer(int aiTimerID)
         SyncS5ExteriorDoors(player)
         if IsPlayerInMuseum(player)
             UpdateS5MuseumEncounter(player)
+        endif
+        UpdateS7RoofSteps(player)
+        if s9LobbyCompleted && !s9PatrolStarted && IsCommonwealthExterior(player)
+            BeginS9MuseumExitAndPatrol(player)
         endif
     endif
     bool readyTalk = TalkCompleteReady(stage, dp)
@@ -3026,6 +3053,14 @@ bool Function AdvanceS6PrestonGroupTalk()
     SetStage(40)
     SetObjectiveCompleted(60)
     SetObjectiveCompleted(86)
+    ; Fallout 4 (13 Dec run n=2223-2236): at the end of the talk the pack is looked at once. Any fusion core held
+    ; = straight to "put it in the armor": the gate line is closed without ever being shown, "Get a Fusion Core"
+    ; is shown already ticked. The gate itself is not required.
+    if s6FusionCorePickedPending || s7CoreIn || PlayerHasFusionCore(Game.GetPlayer())
+        Trace("s6 stage 40 preston_group talk core_held=true skip_to=50")
+        AdvanceS6FusionCorePicked()
+        return True
+    endif
     if FO4SF_QuestToastUtil.ShowObjectiveOnce(Self, 87, MuteDuplicateObjectiveToasts, obj87DisplayedOnce)
         obj87DisplayedOnce = True
     endif
@@ -3041,8 +3076,13 @@ bool Function PlayerHasFusionCore(Actor player)
     if player == None
         return False
     endif
+    ; "Any fusion core, one or more": the first build's item and the Fallout 4 port's item both count.
     Form fc = LookupOptionalForm(0x000809, "FO4SFPowerArmor.esm")
-    return fc != None && player.GetItemCount(fc) >= 1
+    if fc != None && player.GetItemCount(fc) >= 1
+        return True
+    endif
+    Form fcPort = LookupOptionalForm(0x00080E, "FO4SFPowerArmorPort.esm")
+    return fcPort != None && player.GetItemCount(fcPort) >= 1
 EndFunction
 
 bool Function AdvanceS6BasementGateOpened()
@@ -3069,10 +3109,24 @@ bool Function AdvanceS6FusionCorePicked()
     if !EnableS6ToS9Full || KeeperOnly || s6FullStage >= 50
         return False
     endif
-    if s6FullStage < 45
+    if s6FullStage < 40
+        ; Before Preston has asked: remember it; the end of his talk looks in the pack (AdvanceS6PrestonGroupTalk).
         s6FusionCorePickedPending = True
-        Trace("s6 fusion_core picked pending_stage45=true stage=" + s6FullStage)
+        Trace("s6 fusion_core picked pending_talk=true stage=" + s6FullStage)
         return True
+    endif
+    if s6FullStage < 45
+        ; Talk done, gate step not recorded: Fallout 4 does not require the gate (QF_Min00 stages 45 and 50 test
+        ; the core alone). Close the gate line, shown or not, and show "Get a Fusion Core" so it is seen ticked.
+        s6BasementUnlockedPending = False
+        s6FullStage = 45
+        applied = 45
+        SetStage(45)
+        SetObjectiveCompleted(87)
+        if FO4SF_QuestToastUtil.ShowObjectiveOnce(Self, 90, MuteDuplicateObjectiveToasts, obj90DisplayedOnce)
+            obj90DisplayedOnce = True
+        endif
+        Trace("s6 stage 45 skipped_by=fusion_core_held gate_required=false")
     endif
     s6FusionCorePickedPending = False
     s6FullStage = 50
@@ -3087,7 +3141,219 @@ bool Function AdvanceS6FusionCorePicked()
     else
         Trace("s6 stage 50 fusion_core picked")
     endif
+    ReplayS7Events("stage50")
     return True
+EndFunction
+
+; ------------------------------------------------------------------ S7 roof steps: core in, entered, minigun, all dead
+
+bool Function ShowS7Step(int obj, string text, bool already)
+{Shows one of the roof lines. A plugin built before these lines existed has no such objective: the step still
+ counts and is logged, but nothing is shown (a plain notice in test mode only: no notices in normal play).}
+    bool shown = FO4SF_QuestToastUtil.ShowObjectiveOnce(Self, obj, MuteDuplicateObjectiveToasts, already)
+    if !shown && !already
+        Trace("s7 objective " + obj + " not_in_plugin=true")
+        if IsTestModeEnabled()
+            Debug.Notification(text)
+        endif
+    endif
+    return shown
+EndFunction
+
+float Function PlayerValueFromFile(Actor player, int localId, string plugin)
+    Form avForm = LookupOptionalForm(localId, plugin)
+    if player == None || avForm == None
+        return 0.0
+    endif
+    return player.GetValue(avForm as ActorValue)
+EndFunction
+
+bool Function PlayerInPowerArmor(Actor player)
+{In the suit, by either build's own number on the player (port 0x80F, first build 0x80A).}
+    return PlayerValueFromFile(player, 0x00080F, "FO4SFPowerArmorPort.esm") >= 1.0 || PlayerValueFromFile(player, 0x00080A, "FO4SFPowerArmor.esm") >= 1.0
+EndFunction
+
+bool Function PowerArmorCoreLoaded(Actor player)
+{A core sits in the armor: the charge number is above 0 (port 0x812, first build 0x80B), in or out of the suit.}
+    return PlayerValueFromFile(player, 0x000812, "FO4SFPowerArmorPort.esm") > 0.0 || PlayerValueFromFile(player, 0x00080B, "FO4SFPowerArmor.esm") > 0.0
+EndFunction
+
+bool Function PlayerHasMinigun(Actor player)
+    Form mg = LookupOptionalForm(0x0008A0, "FO4SFCoreValues.esm")
+    return player != None && mg != None && player.GetItemCount(mg) >= 1
+EndFunction
+
+Function OnPowerArmorCoreInserted(string who)
+{Event 1 (Fallout 4 n=2271: MQ102 105 the instant the core lands in the armor): "Put the Fusion Core in the Power
+ Armor" ticked, "Enter the Power Armor" shown. Called by the armor's own script and by the 1 s check.}
+    if !EnableS6ToS9Full || KeeperOnly
+        return
+    endif
+    s7CoreIn = True
+    if s6FullStage < 50 || s6FullStage >= 55
+        return
+    endif
+    s6FullStage = 55
+    SetObjectiveCompleted(95)
+    ShowS7Step(110, "New objective: Enter the Power Armor", obj110DisplayedOnce)
+    obj110DisplayedOnce = True
+    Trace("s7 step 55 core_in_armor by=" + who)
+EndFunction
+
+Function OnPowerArmorEntering(string who)
+{Event 2 (Fallout 4 n=2278-2279: MQ102 110 and Min00 60 at the second press, before the climb-in ends).}
+    OnPowerArmorEntered(who)
+EndFunction
+
+Function OnPowerArmorEntered(string who)
+    if !EnableS6ToS9Full || KeeperOnly
+        return
+    endif
+    s7Entered = True
+    if s6FullStage < 50 || s6FullStage >= 60
+        return
+    endif
+    if s6FullStage < 55
+        OnPowerArmorCoreInserted(who)
+    endif
+    s6FullStage = 60
+    applied = 60
+    SetStage(60)
+    SetObjectiveCompleted(110)
+    Trace("s7 stage 60 entered_power_armor by=" + who)
+    if s7MinigunTaken || PlayerHasMinigun(Game.GetPlayer())
+        ; Fallout 4 skips "Grab the Minigun" when one is already held (QF_Min00 stage 60).
+        OnMinigunTaken(who)
+    else
+        ShowS7Step(115, "New objective: Grab the Minigun", obj115DisplayedOnce)
+        obj115DisplayedOnce = True
+    endif
+EndFunction
+
+Function OnMinigunTaken(string who)
+{Event 3 (Fallout 4 n=2323-2329: MQ102 115, Min00 65, "Clear Concord of Hostiles").}
+    if !EnableS6ToS9Full || KeeperOnly
+        return
+    endif
+    s7MinigunTaken = True
+    if s6FullStage < 60 || s6FullStage >= 65
+        return
+    endif
+    s6FullStage = 65
+    applied = 65
+    SetStage(65)
+    SetObjectiveCompleted(115)
+    ShowS7Step(120, "New objective: Clear Concord of Hostiles", obj120DisplayedOnce)
+    obj120DisplayedOnce = True
+    Trace("s7 stage 65 minigun_taken by=" + who)
+EndFunction
+
+Function ReplayS7Events(string who)
+{Events that came before their turn (core pushed in before Preston's talk, and so on) are applied in order.}
+    if s6FullStage < 50
+        return
+    endif
+    if s7CoreIn
+        OnPowerArmorCoreInserted(who)
+    endif
+    if s7Entered
+        OnPowerArmorEntered(who)
+    endif
+    if s7MinigunTaken
+        OnMinigunTaken(who)
+    endif
+EndFunction
+
+bool Function IsOnMuseumRoof(Actor player)
+{A plain box around the museum roof in the merged frame. Fallout 4 uses a trigger box whose edges were not read
+ (UNPROVEN); its one known point: the "left the roof" stage fired at local (-816.6, 995.2, 98.2), n=2344-2345,
+ after the minigun was taken at local (-803.6, 984.1), n=2316. The north-west edge here lies between the two.}
+    if player == None || player.IsInInterior()
+        return False
+    endif
+    float x = player.GetPositionX()
+    float y = player.GetPositionY()
+    float z = player.GetPositionZ()
+    return x >= -2012.0 && x <= -1980.0 && y >= -1735.0 && y <= -1708.0 && z >= 93.0
+EndFunction
+
+int Function S7HostilesAlive()
+{Every hostile this mission tracks that is still alive: the street raiders and the museum raiders. The second
+ street wave and the Deathclaw are not built yet (PARITY.md MI-05); when they are, they are counted here.}
+    int alive = 0
+    int i = 0
+    if Raiders != None
+        while i < Raiders.Length
+            Actor r = Raiders[i]
+            if r != None && !r.IsDead() && !(raiderCleared != None && i < raiderCleared.Length && raiderCleared[i])
+                alive += 1
+            endif
+            i += 1
+        endwhile
+    endif
+    if S5MuseumRaiders != None
+        i = 0
+        while i < S5MuseumRaiders.Length
+            Actor mr = S5MuseumRaiders[i]
+            if mr != None && !mr.IsDead()
+                alive += 1
+            endif
+            i += 1
+        endwhile
+    endif
+    return alive
+EndFunction
+
+Function UpdateS7RoofSteps(Actor player)
+{Once a second from the mission timer. Catches each event by reading the world as well, so a lost call from the
+ armor or the gun cannot stall the mission; then event 4: all hostiles dead after the roof was left
+ (Fallout 4 n=2462-2470: Min00 80, "Report back to Preston").}
+    if !EnableS6ToS9Full || KeeperOnly || player == None || s6FullStage < 50 || s6FullStage >= 80
+        return
+    endif
+    if s6FullStage < 60
+        if PlayerInPowerArmor(player)
+            OnPowerArmorEntered("check")
+        elseif s6FullStage < 55 && PowerArmorCoreLoaded(player)
+            OnPowerArmorCoreInserted("check")
+        endif
+    endif
+    if s6FullStage == 60 && PlayerHasMinigun(player)
+        OnMinigunTaken("check")
+    endif
+    if s6FullStage < 60
+        return
+    endif
+    if !s7LeftRoof
+        if IsOnMuseumRoof(player)
+            s7OnRoof = True
+        elseif s7OnRoof || (!player.IsInInterior() && IsCommonwealthExterior(player))
+            s7LeftRoof = True
+            Trace("s7 roof_left pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " was_on_roof=" + s7OnRoof)
+        endif
+    endif
+    if s6FullStage == 65 && s7LeftRoof && !s7HostilesCleared
+        int alive = S7HostilesAlive()
+        if alive == 0
+            s7HostilesCleared = True
+            s6FullStage = 80
+            applied = 80
+            SetStage(80)
+            SetObjectiveCompleted(120)
+            ShowS7Step(140, "New objective: Report back to Preston", obj140DisplayedOnce)
+            obj140DisplayedOnce = True
+            Trace("s7 stage 80 all_hostiles_dead next=report_to_preston")
+        endif
+    endif
+EndFunction
+
+bool Function ReportS7ToPreston(Actor player)
+{"Report back to Preston": the reward talk step that was written but never called (CompleteS9LobbyTalkAndReward).}
+    if !EnableS6ToS9Full || KeeperOnly || s6FullStage != 80 || s9LobbyCompleted
+        return False
+    endif
+    Trace("s7 report_to_preston activated stage=80")
+    return CompleteS9LobbyTalkAndReward(player)
 EndFunction
 
 ObjectReference Function ResolveDiamondCityMapMarker()
