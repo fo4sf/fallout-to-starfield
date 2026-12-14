@@ -79,6 +79,27 @@ PIPEXIT_DEFAULTS = (
     ("arrivalRadioShown", False), ("LiftHoldSafety", 120.0), ("ArrivalBeatSeconds", 0.0), ("ArrivalBeatSafety", 30.0),
     ("ArrivalBeatLockLook", True), ("ArrivalRadioLine1", ""), ("ArrivalRadioLine2", ""),
 )
+# fix1 (14 Dec 2026, after the owner run of 13 Dec): the console clip switch, the lift platform read-back, the plugin
+# request's answer, the landing fade in that waits for the LoadingMenu, and the landing at the end of the arrival beat.
+# As above: helpers, script variables and switch values go with every translation (absent at 7c10d0fc and earlier).
+FIX1_HELPERS = (
+    "PlayConsoleClip", "LogLiftPlatformReadback", "NoteArrivalFirstExit", "ArrivalBeatOver", "HandleArrivalBeatTimer",
+    "HandleLandingFadeTimer", "ResetLandingFadeHold", "GuardedCheckLanding",
+)
+FIX1_VARS = (
+    "consoleClipSkipLogged", "liftPlatformPreparedAt", "landingFadePrepared", "landingFadePath", "landingFadeHeldAt",
+    "landingFadeHoldWhy", "loadingMenuClosedAt", "arrivalFirstExitNoted", "landedDuringRise", "checkLandingBusy",
+    "checkLandingBusyAt",
+)
+FIX1_DEFAULTS = (
+    ("consoleClipSkipLogged", False), ("liftPlatformPreparedAt", 0.0), ("landingFadePrepared", False),
+    ("landingFadePath", ""), ("landingFadeHeldAt", 0.0), ("landingFadeHoldWhy", ""), ("loadingMenuClosedAt", 0.0),
+    ("arrivalFirstExitNoted", False), ("landedDuringRise", False), ("checkLandingBusy", False),
+    ("checkLandingBusyAt", 0.0),
+    ("ConsoleAnimGraph", False), ("LiftPlatformReadback", 1.5), ("PipboyRequestGlobal", None),
+    ("PipboyRequestAckWait", 0.6), ("ArrivalLandDuringRise", True), ("ArrivalRiseLead", 0.0),
+    ("LandingFadeClosedSettle", 0.3), ("LandingFadeLoadingWait", 6.0),
+)
 
 
 def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
@@ -97,11 +118,11 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     if "PutPlayerOnArrivalPad" in names and "Near" not in names:
         names = names + ("Near",)
     # Pip-exit lane (13 Dec 2026): the scripted holds go with any list (absent at 87bf95be and earlier: left out).
-    for helper in PIPEXIT_HELPERS:
+    for helper in PIPEXIT_HELPERS + FIX1_HELPERS:
         if helper not in names and re.search(r"(?m)^(?:bool )?Function " + helper + r"\(", clean_text):
             names = names + (helper,)
     out = [
-        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS,),
+        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS + FIX1_DEFAULTS,),
         "    if _k not in globals(): globals()[_k] = _v",
         "if 'InputEnableLayer' not in globals():",
         "    class _PipexitLayer:",
@@ -276,7 +297,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "returnVaultAsked", "returnSurfacePending", "returnHasExteriorSample", "returnLastExteriorX", "returnLastExteriorY",
                     "arrivalHopPhase", "arrivalHopAt", "arrivalHopInRoomAt", "arrivalHopWorld", "arrivalHopSameWorld",
                     "arrivalHopNote", "arrivalDiscoveryLayer",
-                ) + PIPEXIT_VARS
+                ) + PIPEXIT_VARS + FIX1_VARS
                 if v not in existing_vars
             ]
             out.append("    global " + ", ".join([variables] + extra_vars))
@@ -1918,6 +1939,13 @@ class G7AndG12eLiftOrderAndFadeTests(unittest.TestCase):
         self.assertNotIn(("equip_wrist",), env.events)
 
         ns["MenuEvent"]("LoadingMenu", False)
+        # fix1 (14 Dec 2026): the close has to stay closed LandingFadeClosedSettle (0.3 s) before the fade in is asked
+        # (owner run 13 Dec: one loading menu closed and the next opened in the same instant); timer 14 asks again.
+        self.assertFalse(ns["surfaceFadeInDone"])
+        self.assertTrue(any(t.startswith("story_fade held why=loading_menu_just_closed") for t in env.traces), env.traces)
+        self.assertTrue(any(i == 14 for _s, i in env.timers), env.timers)
+        env.now[0] += 0.35
+        ns["TimerEvent"](14)
         self.assertTrue(ns["surfaceFadeInDone"])
         self.assertIn(5, env.cancels)
         self.assertIn("story_fade single_pass=true path=loading_close loading_menu_open=False", env.traces)
@@ -2130,6 +2158,10 @@ class Round16LiftAndRobustnessTests(G7AndG12eLiftOrderAndFadeTests):
         self.assertTrue(any(t.startswith("surface moveto_target source=fo4_0009f272_div70 ") and "inside_footprint=False" in t for t in env.traces), env.traces)
         self.assertTrue(any(t.startswith("place move=surface ") and "frame=raw inside_footprint=False" in t for t in env.traces), env.traces)
         self.assertTrue(any("set=True cell=0x03000CF0" in t for t in env.traces), env.traces)
+        # fix1 (14 Dec 2026): the loading menu closed in this same instant; the fade in waits for the close to settle.
+        self.assertFalse(ns["surfaceFadeInDone"])
+        env.now[0] += 0.35
+        ns["TimerEvent"](14)
         # Held fade stays black across the load and through SetPosition until CompleteLandingFadeIn lifts it
         setpos_idx = [i for i, f in enumerate(env.fades) if f[0] is True]
         fadein_idx = [i for i, f in enumerate(env.fades) if f[0] is False]
@@ -2221,6 +2253,7 @@ class Round16LiftAndRobustnessTests(G7AndG12eLiftOrderAndFadeTests):
             orig_setpos(x, y, z)
         player.SetPosition = track_setpos
 
+        env.now[0] += 0.35  # fix1: the two polls took time, so the LoadingMenu close has settled (LandingFadeClosedSettle)
         ns["PollSurfaceCogWait3D"](player)  # tick 3 -> loaded!
         self.assertIn("lift_pair surface_cog wait_3d n=3 loaded=True", env.traces)
         # FL-03 / D-LIFT-20: removed shaft-drop SetPosition(33.253544 - 25.9932 + 0.3); StateB_Play starts BEFORE

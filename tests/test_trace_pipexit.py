@@ -46,23 +46,34 @@ class Layer:
 
 
 class Glob:
-    def __init__(self, log):
-        self.log, self.value = log, 0.0
+    """The request global. takes=True is a plugin that polls it: the first read after a request finds it back at 0
+    (fix1: that zero is the plugin's answer). takes=False is a record no installed plugin polls."""
+
+    def __init__(self, log, takes=True):
+        self.log, self.value, self.takes, self.on_take = log, 0.0, takes, None
 
     def SetValue(self, v):
         self.value = v
-        self.log.append(("plugin_request", v))
+        self.log.append(("plugin_request", v) if v >= 0.5 else ("plugin_request_taken_back",))
 
     def GetValue(self):
+        if self.takes and self.value >= 0.5:
+            self.value = 0.0
+            if self.on_take is not None:
+                self.on_take()
         return self.value
 
 
 class Player:
     def __init__(self, log):
-        self.log = log
+        self.log, self.weapon_drawn = log, True
 
     def SheatheWeapon(self):
+        self.weapon_drawn = False
         self.log.append(("sheathe",))
+
+    def IsWeaponDrawn(self):
+        return self.weapon_drawn
 
     def PlayIdle(self, idle):
         self.log.append(("idle", idle))
@@ -308,6 +319,7 @@ class Step2DoorConsoleTests(Harness):
         raise AssertionError("%s %s not in %s" % (kind, rest, self.log))
 
     def test_the_sequence_follows_fallout_4s_times_and_gives_control_back_at_eleven_seconds(self):
+        self.ns["ConsoleAnimGraph"] = True                     # a console that has its animation graph (fix1 switch)
         self.ns["ActivateGearDoorConsole"]()
         self.assertEqual(self.log[0], ("controls_off", CONSOLE_OFF))
         self.assertEqual(self.at("idle"), 0.0)
@@ -339,6 +351,7 @@ class Step2DoorConsoleTests(Harness):
         self.assertNotIn("RegisterForAnimationEvent", text)   # OPEN-02: timed waits only
         self.assertIn("cogDoor.SetOpen(True)", text)
         self.console.PlayAnimation = lambda name: False       # a console that refuses every animation
+        self.ns["ConsoleAnimGraph"] = True
         self.ns["ActivateGearDoorConsole"]()
         self.assertIn("door_open", self.kinds())
         self.assertFalse(self.held())
@@ -475,7 +488,7 @@ class Step3LiftHoldAndArrivalBeatTests(Harness):
 
     def test_stepping_on_the_platform_puts_the_weapon_away_in_first_person_and_the_ride_holds_the_player(self):
         self.ns["PrepareForLiftPlatform"](self.player)
-        self.assertEqual(self.kinds(), ["first_person", "sheathe"])
+        self.assertEqual(self.kinds(), ["first_person", "sheathe", "timer_start"])   # fix1: timer 15 = the read-back
         self.log.clear()
         self.ns["BeginLiftHold"](self.player)
         self.assertEqual(self.log[0], ("controls_off", LIFT_OFF))
@@ -523,8 +536,10 @@ class Step3LiftHoldAndArrivalBeatTests(Harness):
         self.assertLess(check.index("RequestArrivalDiscovery(player)"), check.index("AdvanceTo(200)"))
         self.assertLess(check.index("AdvanceTo(200)"), check.index("FinishArrivalBeat()"))
 
-    def test_a_rise_longer_than_the_beat_keeps_the_hold_until_the_rise_is_over(self):
+    def test_with_the_fix1_switch_off_a_rise_longer_than_the_beat_keeps_the_hold_until_the_rise_is_over(self):
+        """The build before fix1 (owner run 13 Dec: 15.7 s locked). Kept behind ArrivalLandDuringRise = False."""
         self.RISE_SECONDS = 11.6667
+        self.ns["ArrivalLandDuringRise"] = False
         self.arrive()
         took = self.land()
         self.assertGreaterEqual(took, 11.6667)

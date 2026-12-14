@@ -125,8 +125,9 @@ Message Property NoPipboyMsg Auto Const Mandatory
 ; ---- safety timer (timer 11) and is dropped on a load. Times are Fallout 4's, from the 13 Dec reference run (PARITY.md).
 float Property PipboyPickupHold = 2.0 Auto Const
 {Seconds the player is held after the pickup before the first open is asked for. Stand-in for Fallout 4's hand animation.}
-float Property PipboyFirstOpenWait = 6.0 Auto Const
-{Seconds to wait for the Pip-Boy menu to open after the script asked the plugin for it.}
+float Property PipboyFirstOpenWait = 12.0 Auto Const
+{Seconds to wait for the Pip-Boy menu to open after the plugin TOOK the script's request. fix1: 12, was 6: Fallout 4's
+ boot film runs 8.5 s and whether our menu reports "open" at the film's start or its end is not known yet.}
 float Property PipboyCloseSettle = 1.0 Auto Const
 {Seconds a close must last before it counts as the first close (the boot film closes and reopens the menu).}
 float Property PipboyPickupSafety = 150.0 Auto Const
@@ -136,6 +137,13 @@ string Property PipboyMenuName = "FO4SF_PipboyMenu" Auto Const
 int Property PipboyOpenRequestId = 0 Auto Const
 {HOOK pipboy-plugin-request: form id of the global the Pip-Boy plugin watches for script requests. 0 = no such route yet.}
 string Property PipboyOpenRequestPlugin = "FO4SFCoreValues.esm" Auto Const
+GlobalVariable Property PipboyRequestGlobal Auto Const
+{fix1 HOOK pipboy-plugin-request, the preferred binding: the global the Pip-Boy plugin polls for script requests and
+ sets back to 0 when it takes one (2 = boot film and open on STAT, 3 = the door console's two lines on the glass).
+ None = not bound; PipboyOpenRequestId is tried next; with neither there is no route and the callers fall back.}
+float Property PipboyRequestAckWait = 0.6 Auto Const
+{fix1: seconds the script waits for the plugin to take a request (the global back at 0) before it takes the request back
+ and falls back to the behaviour without a route.}
 float Property ConsoleArmLead = 3.5 Auto Const
 {Door console: seconds from the press to the screen coming on (Fallout 4: the plug is pulled meanwhile).}
 float Property ConsoleReadyDelay = 1.0 Auto Const
@@ -150,16 +158,33 @@ float Property ConsoleDoorCheckWait = 1.6 Auto Const
 {Seconds from the door starting to the check of its state and the controls coming back.}
 float Property ConsoleHoldSafety = 25.0 Auto Const
 {Safety timer: the console hold never outlives this many seconds.}
+bool Property ConsoleAnimGraph = false Auto Const
+{fix1: the ported door console has an animation graph, so its cover ("Stage2") and button ("Stage3") clips may be asked
+ for. False until the console model is converted with its graph: asking without one is a Papyrus error.}
 string Property ConsoleScreenLine1 = "VAULT DOOR REMOTE ACCESS" Auto Const
 string Property ConsoleScreenLine2 = "READY" Auto Const
 float Property LiftHoldSafety = 120.0 Auto Const
 {Safety timer: the lift ride's hold never outlives this many seconds.}
+float Property LiftPlatformReadback = 1.5 Auto Const
+{fix1: seconds after stepping on the lift platform at which the weapon state is read back and logged. 0 = no read-back.}
 float Property ArrivalBeatSeconds = 8.9 Auto Const
 {First exit: seconds the player stays locked in first person after the black lifts at the top. 0 = no beat.}
 float Property ArrivalBeatSafety = 30.0 Auto Const
 {Safety timer: the arrival hold ends this many seconds after the beat should have, whatever the landing check does.}
 bool Property ArrivalBeatLockLook = true Auto Const
 {The beat also locks looking around, as Fallout 4's clip does.}
+bool Property ArrivalLandDuringRise = true Auto Const
+{fix1: on the first exit the landing (banner release, objective, radio lines, controls) comes at the END OF THE BEAT even
+ when our platform is still rising under the player's floor box, as Fallout 4 gives control about a second before its
+ own clip ends. False = the build before: the landing waits for the rise to finish (15.7 s locked in the 13 Dec run).}
+float Property ArrivalRiseLead = 0.0 Auto Const
+{fix1: seconds the platform rise runs under the black before the fade in is asked (Fallout 4: 1.5 s). 0 = the black is
+ not held for it: ours is already longer than Fallout 4's because of the hidden trip (D-WORLD-22).}
+float Property LandingFadeClosedSettle = 0.3 Auto Const
+{fix1: seconds the LoadingMenu must have stayed closed before the landing's fade in is asked: the last set-position of the
+ ride closes one loading menu and opens the next in the same instant.}
+float Property LandingFadeLoadingWait = 6.0 Auto Const
+{fix1 safety: the fade in is asked this many seconds after it was first due, whatever the LoadingMenu flag says.}
 string Property ArrivalRadioLine1 = "Diamond City Radio signal found." Auto Const
 string Property ArrivalRadioLine2 = "Classical Radio signal found." Auto Const
 
@@ -549,6 +574,17 @@ bool pipboyFirstOpenPending = false                          ; pickup done, firs
 bool pipboyFirstOpenSeen = false
 bool pipboyMenuOpenNow = false
 bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
+bool consoleClipSkipLogged = false                           ; fix1: the "no animation graph" line is written once
+float liftPlatformPreparedAt = 0.0                           ; fix1: real time of the step onto the lift platform (read-back clock)
+bool landingFadePrepared = false                             ; fix1: the landing's fade in has been asked for and is held or due
+string landingFadePath = ""                                  ; fix1: the path name of the held fade in (for its log lines)
+float landingFadeHeldAt = 0.0                                ; fix1: real time the fade in was first asked for
+string landingFadeHoldWhy = ""                               ; fix1: why the fade in is held right now ("" = not held)
+float loadingMenuClosedAt = 0.0                              ; fix1: real time of the last LoadingMenu close on the ride; 0 = open or none
+bool arrivalFirstExitNoted = false                           ; fix1: arrivalFirstExit was read before the rise changed its flags
+bool landedDuringRise = false                                ; fix1: the landing ran while the platform was still rising
+bool checkLandingBusy = false                                ; fix1: a CheckLanding pass is running (timer 1 and timer 13 may meet)
+float checkLandingBusyAt = 0.0
 float arrivalBeatStartedAt = 0.0                             ; real time the arrival beat began; 0 while none runs
 bool arrivalFirstExit = false                                ; this arrival is the first exit from the vault
 bool arrivalObjectivePending = false                         ; objective 10 is ticked at stage 200, not at stage 40
@@ -1370,7 +1406,7 @@ Event OnStageSet(int auiStageID, int auiItemID)
     ApplyStage(auiStageID, cause)
 EndEvent
 
-; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw.
+; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw, 11=scene hold safety, 12=Pip-Boy first open/close, 13=arrival beat end (fix1), 14=landing fade in held for a loading menu (fix1), 15=lift platform read-back (fix1).
 Event OnTimer(int aiTimerID)
     if aiTimerID == 11
         SceneHoldSafetyRelease()                             ; pip-exit lane: no scripted hold outlives its safety timer
@@ -1378,6 +1414,18 @@ Event OnTimer(int aiTimerID)
     endif
     if aiTimerID == 12
         HandlePipboyOpenTimer()
+        return
+    endif
+    if aiTimerID == 15
+        LogLiftPlatformReadback()                            ; fix1: real read-back for the lift platform row
+        return
+    endif
+    if aiTimerID == 13
+        HandleArrivalBeatTimer()                             ; fix1: the end of the arrival beat runs the landing check
+        return
+    endif
+    if aiTimerID == 14
+        HandleLandingFadeTimer()                             ; fix1: a fade in held for a loading menu asks again
         return
     endif
     if aiTimerID == 10
@@ -1575,7 +1623,7 @@ Event OnTimer(int aiTimerID)
             InVault(player, stage)
         endif
     elseif stage == 40
-        CheckLanding(player)
+        GuardedCheckLanding(player)                          ; fix1: timer 13 (the beat's end) runs the same check
     elseif stage == 200
         if arrivedAt > 0.0 && (!surfaceCogSettle5Logged || !surfaceCogSettle15Logged || !surfaceCogSettle30Logged)
             float settleT = Utility.GetCurrentRealTime() - arrivedAt
@@ -2254,6 +2302,7 @@ Function Surface(Actor player)
     discoveryMarkerMoved = false
     landingChecks = 0
     surfaceFadeInDone = false
+    ResetLandingFadeHold("surface_move")                     ; fix1: no fade in is due while the player is being moved
     surfaceCogWaiting3D = false
     surfaceCogWaitTicks = 0
     surfaceCogWaitStartedAt = 0.0
@@ -2483,8 +2532,33 @@ Function ApplyArrivalWeather()
     Trace("arrival weather id=" + ArrivalWeatherId + " plugin=" + ArrivalWeatherPlugin + " override=" + ArrivalWeatherOverride + " weather=" + arrivalWthr)
 EndFunction
 
+Function GuardedCheckLanding(Actor player)
+{fix1 (14 Dec 2026): one landing check at a time. Timer 1 (every pass at stage 40) and timer 13 (the end of the arrival
+ beat) both come here, and a Papyrus function gives way to other events of its own script at every game call, so
+ without this two passes could both reach the landing. A flag left on for more than 5 s is not believed (a pass never
+ takes that long), so the landing can never be locked out for good.}
+    float busyNow = Utility.GetCurrentRealTime()
+    if checkLandingBusy && busyNow - checkLandingBusyAt >= 0.0 && busyNow - checkLandingBusyAt < 5.0
+        return
+    endif
+    checkLandingBusy = true
+    checkLandingBusyAt = busyNow
+    CheckLanding(player)
+    checkLandingBusy = false
+EndFunction
+
 Function CheckLanding(Actor player)
-{Confirm landing once fade-in and surface cog rise finish, running FallDrop watch and marker discovery before stage 200.}
+{Confirm landing once fade-in and surface cog rise finish, running FallDrop watch and marker discovery before stage 200.
+ fix1 (14 Dec 2026), DON'T REPEAT (owner run 13 Dec: locked 15.7 s at the top, Fallout 4 8.9 s to the end of its clip and
+ 9.4 s to the controls):
+ 1. The landing waited for our platform rise (12.2 s) before it even looked at the 8.9 s beat, so the beat never
+    decided anything. With a beat (first exit) the landing now comes at the END OF THE BEAT while the rise still runs:
+    the player stands on the hilltop floor box, which stays until the rise ends, as Fallout 4 gives control about a
+    second before its own clip ends. Without a beat (ArrivalBeatSeconds 0, or ArrivalLandDuringRise off) the landing
+    waits for the rise as before.
+ 2. The pass that finished the rise ended with a "return", and the 0.25 s settle after it cost one more pass: with a
+    beat that is over, the same pass goes on to the landing.
+ 3. Fix B (D-WORLD-22) keeps its order: fade in, beat, discovery release, stage 200, radio lines, controls.}
     if player.IsInInterior() || arrivalWorld == None || player.GetWorldSpace() != arrivalWorld
         FailExit("landing_world_changed")
         return
@@ -2496,6 +2570,13 @@ Function CheckLanding(Actor player)
     if SinglePassLandingFade && landingAwaitingFadeIn && !surfaceFadeInDone
         return
     endif
+    if landingFadePrepared && !surfaceFadeInDone
+        CompleteLandingFadeIn(player, landingFadePath)       ; fix1: a fade in held for a loading menu asks again here too
+        return
+    endif
+    bool beatOver = ArrivalBeatOver()
+    bool riseLeftRunning = false
+    float riseLeft = 0.0
     if surfaceCogRising
         float riseElapsed = Utility.GetCurrentRealTime() - surfaceCogRiseStartedAt
         if !surfaceCogCarryLogged && riseElapsed >= 2.0
@@ -2505,17 +2586,25 @@ Function CheckLanding(Actor player)
         if !surfaceCogDone && SurfaceCogRiseDroppedPlayer(player, riseElapsed)
             return
         endif
-        if !surfaceCogDone && riseElapsed < PairSurfaceAscendSeconds(ActiveLiftPairId) + 0.3333
-            return
+        if surfaceCogDone || riseElapsed >= PairSurfaceAscendSeconds(ActiveLiftPairId) + 0.3333
+            FinishSurfaceCogRise(player)
+            if !beatOver
+                return                                       ; no beat, or the beat still runs: the next pass goes on
+            endif
+        elseif beatOver && ArrivalLandDuringRise
+            riseLeftRunning = true
+            riseLeft = PairSurfaceAscendSeconds(ActiveLiftPairId) + 0.3333 - riseElapsed
+        else
+            return                                           ; the rise is waited for (no beat, or the beat still runs)
         endif
-        FinishSurfaceCogRise(player)
-        return
     endif
     if ArrivalBeatHolding()
         return                                               ; pip-exit lane: the arrival beat is not over yet
     endif
-    if Utility.GetCurrentRealTime() - arrivedAt < 0.25
-        return
+    if !beatOver                                             ; fix1: the settle is for an arrival without a beat only
+        if Utility.GetCurrentRealTime() - arrivedAt < 0.25
+            return
+        endif
     endif
     if !player.Is3DLoaded()
         return
@@ -2536,6 +2625,15 @@ Function CheckLanding(Actor player)
         discoveryAttachPending = false
         return
     endif
+    if riseLeftRunning && surfaceCogRising
+        landedDuringRise = true                              ; fix1: the rise ends later without touching the player
+        surfaceCogCarryArmed = false                         ; a player walking off downhill is not a dropped rider
+    endif
+    string riseState = "none_or_done"
+    if riseLeftRunning
+        riseState = "running"
+    endif
+    Trace("landing decision beat_over=" + beatOver + " rise=" + riseState + " rise_left_s=" + riseLeft + " land_during_rise=" + ArrivalLandDuringRise + " checks=" + landingChecks)
     Trace("landed z=" + z + " confirmed=True fallback=" + fallbackPending + " world=" + arrivalWorld)
     AdvanceTo(200)
     FinishArrivalBeat()                                      ; pip-exit lane: radio lines and controls AFTER the objective update
@@ -2561,7 +2659,26 @@ Function PrepareForLiftPlatform(Actor player)
             player.SheatheWeapon()
         endif
     endif
-    Trace("lift platform first_person=True weapon_was_drawn=" + wasDrawn)
+    ; fix1 (14 Dec 2026). DON'T REPEAT: this line used to give the first-person state as typed text ("...=True") and was
+    ; scored as a pass. Papyrus has no read of the camera in Starfield, so the line now says what was ASKED and what was READ, and
+    ; the weapon is read again LiftPlatformReadback seconds later (timer 15), once the sheathe has had time to play.
+    Trace("lift platform first_person_asked=true first_person_read=not_readable_in_papyrus weapon_was_drawn=" + wasDrawn + " sheathe_asked=" + wasDrawn)
+    liftPlatformPreparedAt = Utility.GetCurrentRealTime()
+    if LiftPlatformReadback > 0.0
+        StartTimer(LiftPlatformReadback, 15)
+    endif
+EndFunction
+
+Function LogLiftPlatformReadback()
+{fix1, timer 15: the read-back for the lift platform row. The weapon state is a real read of the game; the camera is
+ not readable from script, and the line says so instead of claiming it.}
+    Actor rbPlayer = Game.GetPlayer()
+    if rbPlayer == None
+        return
+    endif
+    float rbAfter = Utility.GetCurrentRealTime() - liftPlatformPreparedAt
+    bool drawnNow = rbPlayer.IsWeaponDrawn()
+    Trace("lift platform readback after_s=" + rbAfter + " weapon_drawn=" + drawnNow + " first_person_read=not_readable_in_papyrus proof=clip_or_plugin_log")
 EndFunction
 
 Function BeginLiftHold(Actor player)
@@ -2582,7 +2699,11 @@ Function BeginArrivalBeat(Actor player)
 {The black lifts at the top. On the first exit the player stays locked in first person for ArrivalBeatSeconds: a stand-in
  for Fallout 4's ride-up clip (STAND-INS S-47). Later rides up have no beat; their hold ends at the landing.}
     arrivalBeatStartedAt = 0.0
-    arrivalFirstExit = !firstExitSurfaceRiseDone && !laterSurfaceAscent
+    if !arrivalFirstExitNoted
+        NoteArrivalFirstExit()
+    endif
+    arrivalFirstExitNoted = false
+    landedDuringRise = false
     if !arrivalFirstExit || ArrivalBeatSeconds <= 0.0
         return
     endif
@@ -2600,7 +2721,58 @@ Function BeginArrivalBeat(Actor player)
     endif
     Game.ForceFirstPerson()
     arrivalBeatStartedAt = Utility.GetCurrentRealTime()
+    StartTimer(ArrivalBeatSeconds + 0.02, 13)                ; fix1: the beat's end has its own timer, not timer 1's next pass
     Trace("arrival beat begin s=" + ArrivalBeatSeconds + " look_locked=" + ArrivalBeatLockLook + " held=" + (sceneHoldLayer != None))
+EndFunction
+
+Function NoteArrivalFirstExit()
+{fix1: "is this the first exit" is read before the platform rise starts (the rise's skip paths change the flags it is
+ read from); the beat that uses the answer starts later, when the black really lifts.}
+    arrivalFirstExit = !firstExitSurfaceRiseDone && !laterSurfaceAscent
+    arrivalFirstExitNoted = true
+EndFunction
+
+bool Function ArrivalBeatOver()
+{fix1: true once a beat was started on this arrival and its time has run out (or the clock went backwards).}
+    if arrivalBeatStartedAt <= 0.0
+        return false
+    endif
+    return !ArrivalBeatHolding()
+EndFunction
+
+Function HandleArrivalBeatTimer()
+{fix1, timer 13. DON'T REPEAT: the end of the beat used to be noticed by timer 1's next pass, and those passes took
+ 0.5 to 1.15 s each while the map-marker quests were busy (owner run 13 Dec). The beat's own timer runs the landing
+ check at the beat's end; timer 1 keeps running it as before, so a missed or late timer 13 costs one pass, no more.}
+    if arrivalBeatStartedAt <= 0.0
+        return
+    endif
+    Actor beatPlayer = Game.GetPlayer()
+    float beatFor = Utility.GetCurrentRealTime() - arrivalBeatStartedAt
+    Trace("arrival beat timer fired beat_s=" + beatFor + " rise_running=" + surfaceCogRising + " stage=" + GetStage())
+    if beatPlayer != None && GetStage() == 40
+        GuardedCheckLanding(beatPlayer)
+    endif
+EndFunction
+
+Function HandleLandingFadeTimer()
+{fix1, timer 14: a held fade in asks again.}
+    if landingFadePrepared && !surfaceFadeInDone
+        CompleteLandingFadeIn(Game.GetPlayer(), landingFadePath)
+    endif
+EndFunction
+
+Function ResetLandingFadeHold(string why)
+{fix1: a failed ride, a new ride or a load: no fade in is waiting any more. The callers ask for their own fade in.}
+    if landingFadePrepared
+        Trace("story_fade hold dropped why=" + why)
+    endif
+    landingFadePrepared = false
+    landingFadeHoldWhy = ""
+    loadingMenuClosedAt = 0.0
+    landedDuringRise = false
+    checkLandingBusy = false
+    CancelTimer(14)
 EndFunction
 
 bool Function ArrivalBeatHolding()
@@ -2620,6 +2792,7 @@ Function FinishArrivalBeat()
         beatFor = Utility.GetCurrentRealTime() - arrivalBeatStartedAt
     endif
     arrivalBeatStartedAt = 0.0
+    CancelTimer(13)
     if arrivalFirstExit && !arrivalRadioShown
         arrivalRadioShown = true
         ShowArrivalRadioLines()
@@ -2650,6 +2823,9 @@ Function ResetArrivalBeat(string why)
 {A ride that failed has no beat and no hold.}
     arrivalBeatStartedAt = 0.0
     arrivalFirstExit = false
+    arrivalFirstExitNoted = false
+    CancelTimer(13)
+    ResetLandingFadeHold(why)                                ; fix1: nor a fade in waiting for a loading menu
     if sceneHoldWhy == "lift_ride" || sceneHoldWhy == "arrival_beat"
         EndSceneHold(why)
     endif
@@ -2664,6 +2840,9 @@ Function ReleaseLiftHoldAfterLaterRide()
     endif
     if liftPairActive || liftPairTransferPending || surfaceMovedAt > 0.0 || landingAwaitingFadeIn || surfaceCogWaiting3D || surfaceCogRising || interiorLiftDescending
         return
+    endif
+    if landingFadePrepared && !surfaceFadeInDone
+        return                                               ; fix1: the black has not lifted yet (a loading menu is still up)
     endif
     if ArrivalBeatHolding()
         return
@@ -3542,6 +3721,7 @@ Function RegisterStartLoadingHook(bool landingMode = false)
         landingLoadingMode = true
         loadingMenuOpen = false
         loadingMenuClosedSeen = false
+        loadingMenuClosedAt = 0.0
         landingAwaitingFadeIn = false
         landingFadeGuardRan = false
         if ReadH00Glob(H00SkipLoadingHookGlobal, 0x000890) || h00SkipLoading
@@ -4194,29 +4374,85 @@ Function ForceFadeIn(string by)
 EndFunction
 
 Function CompleteLandingFadeIn(Actor player, string path)
+{The black lifts at the top of the ride. fix1 (14 Dec 2026), DON'T REPEAT:
+ 1. Owner run 13 Dec: the fade in was asked while a LoadingMenu was still up ("loading_menu_open=true", closed about
+    0.5 s later). The arrival's own check read "closed" in the instant between one loading menu closing and the next
+    one opening. The fade in is now asked only once no LoadingMenu is open AND the last close is LandingFadeClosedSettle
+    old; until then the black is held and timer 14 (and every LoadingMenu close) comes back here.
+ 2. A hold needs a way out: after LandingFadeLoadingWait the fade in is asked whatever the menu flag says, and one log
+    line says so ("why=safety_timer").
+ 3. The first call does the work that belongs under the black (wrist item, the platform rise starts); the arrival beat
+    starts when the black really lifts, so its 8.9 s is counted from the picture, as Fallout 4's is.}
     if surfaceFadeInDone
         return
     endif
-    surfaceFadeInDone = true
-    landingAwaitingFadeIn = false
-    surfaceCogWaiting3D = false
-    loadingBlackCoverEnabled = false
-    CancelTimer(5)
-    bool menuWasOpen = loadingMenuOpen
-    loadingMenuOpen = false
     if player == None
         player = Game.GetPlayer()
     endif
-    if player != None
-        EnsurePipboyWristEquipped(player, "surface")
+    float fadeNow = Utility.GetCurrentRealTime()
+    if !landingFadePrepared
+        landingFadePrepared = true
+        landingFadePath = path
+        landingFadeHeldAt = fadeNow
+        landingFadeHoldWhy = ""
+        landingAwaitingFadeIn = false
+        surfaceCogWaiting3D = false
+        CancelTimer(5)
+        if player != None
+            EnsurePipboyWristEquipped(player, "surface")
+        endif
+        NoteArrivalFirstExit()                               ; before the rise changes the first-exit flags
+        if surfaceCogRisePending && player != None
+            surfaceCogRisePending = false
+            PlaySurfaceCogRise(player)
+        endif
+        fadeNow = Utility.GetCurrentRealTime()
     endif
-    BeginArrivalBeat(player)                                 ; pip-exit lane: before the rise changes the first-exit flags
-    if surfaceCogRisePending && player != None
-        surfaceCogRisePending = false
-        PlaySurfaceCogRise(player)
+    float fadeHeldFor = fadeNow - landingFadeHeldAt
+    if fadeHeldFor < 0.0
+        fadeHeldFor = LandingFadeLoadingWait                 ; the clock went backwards (a new session): no more waiting
     endif
+    string fadeWhy = "no_loading_menu"
+    if fadeHeldFor >= LandingFadeLoadingWait
+        if loadingMenuOpen
+            fadeWhy = "safety_timer"
+        endif
+    else
+        float fadeAgainIn = 0.0
+        string holdWhy = ""
+        if loadingMenuOpen && landingFadePath != "guard"     ; the 2 s guard (timer 5) is the answer to a close never reported
+            holdWhy = "loading_menu_open"
+            fadeAgainIn = 0.1
+        elseif loadingMenuClosedAt > 0.0 && fadeNow - loadingMenuClosedAt >= 0.0 && fadeNow - loadingMenuClosedAt < LandingFadeClosedSettle
+            holdWhy = "loading_menu_just_closed"
+            fadeAgainIn = LandingFadeClosedSettle - (fadeNow - loadingMenuClosedAt) + 0.02
+        elseif arrivalFirstExit && surfaceCogRising && fadeHeldFor < ArrivalRiseLead
+            holdWhy = "rise_lead"
+            fadeAgainIn = ArrivalRiseLead - fadeHeldFor + 0.02
+        endif
+        if holdWhy != ""
+            if landingFadeHoldWhy != holdWhy
+                landingFadeHoldWhy = holdWhy                 ; one line each time the reason changes, not one per pass
+                Trace("story_fade held why=" + holdWhy + " path=" + landingFadePath + " loading_menu_open=" + loadingMenuOpen + " held_s=" + fadeHeldFor + " safety_s=" + LandingFadeLoadingWait)
+            endif
+            FO4SF_Placement.HoldPlainBlackFrame()
+            StartTimer(fadeAgainIn, 14)
+            return
+        endif
+        if landingFadeHoldWhy != ""
+            fadeWhy = "after_" + landingFadeHoldWhy
+        endif
+    endif
+    surfaceFadeInDone = true
+    landingFadePrepared = false
+    CancelTimer(14)
+    loadingBlackCoverEnabled = false
+    bool menuWasOpen = loadingMenuOpen
+    loadingMenuOpen = false
+    BeginArrivalBeat(player)                                 ; pip-exit lane; fix1: counted from the black lifting
     ForceFadeIn("story_landing")
-    Trace("story_fade single_pass=true path=" + path + " loading_menu_open=" + menuWasOpen)
+    Trace("story_fade single_pass=true path=" + landingFadePath + " loading_menu_open=" + menuWasOpen)
+    Trace("story_fade release why=" + fadeWhy + " held_s=" + fadeHeldFor + " loading_menu_open=" + menuWasOpen + " rise_running=" + surfaceCogRising)
     int gapMs = 0
     if ascentGapStartedAt > 0.0
         float gapSec = Utility.GetCurrentRealTime() - ascentGapStartedAt
@@ -4648,6 +4884,7 @@ Event OnMenuOpenCloseEvent(string asMenuName, bool abOpening)
             if abOpening
                 loadingMenuOpen = true
                 loadingMenuClosedSeen = false
+                loadingMenuClosedAt = 0.0                    ; fix1: open again: no close to settle from
                 surfaceTriggeredLoad = true
                 Trace("story landing loading menu opened")
                 if loadingBlackCoverEnabled
@@ -4656,11 +4893,14 @@ Event OnMenuOpenCloseEvent(string asMenuName, bool abOpening)
             else
                 loadingMenuOpen = false
                 loadingMenuClosedSeen = true
+                loadingMenuClosedAt = Utility.GetCurrentRealTime()
                 Trace("story landing loading menu closed")
-                if SinglePassLandingFade && !surfaceFadeInDone && (surfaceMovedAt > 0.0 || surfaceSets == 0 || landingAwaitingFadeIn || surfaceCogWaiting3D)
+                if SinglePassLandingFade && !surfaceFadeInDone && (surfaceMovedAt > 0.0 || surfaceSets == 0 || landingAwaitingFadeIn || surfaceCogWaiting3D || landingFadePrepared)
                     FO4SF_Placement.HoldPlainBlackFrame()
                 endif
-                if landingAwaitingFadeIn && !surfaceFadeInDone && !surfaceCogWaiting3D
+                if landingFadePrepared && !surfaceFadeInDone
+                    StartTimer(LandingFadeClosedSettle + 0.02, 14)   ; fix1: the held fade in asks again once the close has settled
+                elseif landingAwaitingFadeIn && !surfaceFadeInDone && !surfaceCogWaiting3D
                     BeginSurfaceCogWait3D(Game.GetPlayer(), "loading_close")
                 endif
             endif
@@ -4824,7 +5064,15 @@ Function LogPipboyWrist3DNodes(Actor player)
     endif
     bool hasHousing = player.HasNode("FO4WristHousing1st_21") || player.HasNode("FO4WristHousing1stF_21") || player.HasNode("FO4WristHousingM_21") || player.HasNode("FO4WristHousingF_21") || player.HasNode("FO4WristHousing1st_01") || player.HasNode("FO4WristHousing1stF_01") || player.HasNode("FO4WristHousingM_11") || player.HasNode("FO4WristHousingF_11")
     bool hasScreen = player.HasNode("PipboyScreen")
-    Trace("pipboy wrist 3d housing=" + hasHousing + " screen=" + hasScreen)
+    ; fix1 (14 Dec 2026). DON'T REPEAT: this line said "housing=false" twice in the owner run of 13 Dec while the whole
+    ; Pip-Boy body was on the picture. The housing geometry is named <prefix>_<group number> by the stager, and the
+    ; number changes from build to build, so a miss on the eight names kept here proves nothing. The screen node has a
+    ; fixed name and is the read that counts; the housing read is logged as a name match only.
+    string housingRead = "name_not_matched_proves_nothing"
+    if hasHousing
+        housingRead = "name_matched"
+    endif
+    Trace("pipboy wrist 3d screen=" + hasScreen + " housing_node=" + housingRead + " names_checked=8")
 EndFunction
 
 bool Function EnsurePipboyWristEquipped(Actor player, string why)
@@ -5084,16 +5332,12 @@ Function ActivateGearDoorConsole()
     if held
         Utility.Wait(ConsoleArmLead)
     endif
-    if portCon != None
-        portCon.PlayAnimation("Stage2")                      ; the cover flips as the screen comes on
-    endif
+    PlayConsoleClip(portCon, "Stage2")                       ; the cover flips as the screen comes on
     if held
         ShowConsoleRemoteAccess()
         Utility.Wait(ConsoleButtonDelay)
     endif
-    if portCon != None
-        portCon.PlayAnimation("Stage3")                      ; the red button goes in (no second press needed)
-    endif
+    PlayConsoleClip(portCon, "Stage3")                       ; the red button goes in (no second press needed)
     if held
         Utility.Wait(ConsoleDoorDelay)
     endif
@@ -5139,6 +5383,26 @@ Function ActivateGearDoorConsole()
         AdvanceTo(30, "vault_console")
         Trace("catwalk hint shown")
     endif
+EndFunction
+
+Function PlayConsoleClip(ObjectReference portCon, string clip)
+{fix1 (14 Dec 2026). DON'T REPEAT: the ported console (ConsoleRefId) is loaded but carries no animation graph in
+ Starfield, so PlayAnimation of ANY clip name on it is a Papyrus error and nothing moves (owner run 13 Dec: one error
+ for "Stage2", one for "Stage3"). Papyrus cannot ask an object whether it has a graph, so the calls sit behind a
+ switch: ConsoleAnimGraph is false until the console model is converted with its graph. The step's place in the timed
+ sequence does not move either way; the door never waits on a clip (OPEN-02).}
+    if portCon == None
+        return
+    endif
+    if !ConsoleAnimGraph
+        if !consoleClipSkipLogged
+            consoleClipSkipLogged = true
+            Trace("console clip skipped clip=" + clip + " reason=no_anim_graph ref=" + portCon + " switch=ConsoleAnimGraph later_clips=skipped_unlogged timing=kept")
+        endif
+        return
+    endif
+    bool clipOk = portCon.PlayAnimation(clip)
+    Trace("console clip asked clip=" + clip + " ok=" + clipOk + " ref=" + portCon)
 EndFunction
 
 Function HandlePipboyPickup(Actor player)
@@ -5196,9 +5460,21 @@ Function HandlePipboyPickup(Actor player)
     if pipboyFirstOpenSeen
         return                                               ; the player opened it himself: the first close ends it
     endif
+    if player != None
+        Trace("pipboy pickup readback weapon_drawn=" + player.IsWeaponDrawn() + " after_s=" + PipboyPickupHold)  ; fix1: a real read
+    endif
     bool openAsked = RequestPipboyPlugin(2.0, "first_open_boot")
+    if !pipboyFirstOpenPending
+        return                                               ; fix1: ended while the request waited for the plugin's answer
+    endif
     if openAsked && held
-        StartTimer(PipboyFirstOpenWait, 12)
+        ; fix1: the open (and even the close) may already have come while the request waited for its answer.
+        if !pipboyFirstOpenSeen
+            StartTimer(PipboyFirstOpenWait, 12)
+            Trace("pipboy pickup waits for first open wait_s=" + PipboyFirstOpenWait + " then first close; safety_s=" + PipboyPickupSafety)
+        elseif !pipboyMenuOpenNow
+            StartTimer(PipboyCloseSettle, 12)
+        endif
         return
     endif
     if !openAsked
@@ -5211,7 +5487,12 @@ EndFunction
 Function ShowConsoleRemoteAccess()
 {The door console's screen: two lines for ConsoleScreenSeconds, the second after ConsoleReadyDelay. On the Pip-Boy glass
  when the plugin answers the hook; until then two plain messages, a marked stand-in (STAND-INS S-46).}
+    float reqAt = Utility.GetCurrentRealTime()
     bool onGlass = RequestPipboyPlugin(3.0, "console_remote_access")
+    float reqTook = Utility.GetCurrentRealTime() - reqAt     ; fix1: the wait for the plugin's answer is part of the screen time
+    if reqTook < 0.0
+        reqTook = 0.0
+    endif
     if !onGlass
         Debug.Notification(ConsoleScreenLine1)
     endif
@@ -5219,14 +5500,20 @@ Function ShowConsoleRemoteAccess()
     if readyAfter > ConsoleScreenSeconds
         readyAfter = ConsoleScreenSeconds
     endif
-    if readyAfter > 0.0
-        Utility.Wait(readyAfter)
+    float firstWait = readyAfter - reqTook
+    float restWait = ConsoleScreenSeconds - readyAfter
+    if firstWait < 0.0
+        restWait = restWait + firstWait                      ; the answer took longer than the first line stands: the rest pays
+        firstWait = 0.0
+    endif
+    if firstWait > 0.0
+        Utility.Wait(firstWait)
     endif
     if !onGlass
         Debug.Notification(ConsoleScreenLine2)
     endif
-    if ConsoleScreenSeconds - readyAfter > 0.0
-        Utility.Wait(ConsoleScreenSeconds - readyAfter)
+    if restWait > 0.0
+        Utility.Wait(restWait)
     endif
     bool standIn = !onGlass
     Trace("console screen shown on_glass=" + onGlass + " stand_in=" + standIn + " s=" + ConsoleScreenSeconds)
@@ -5245,16 +5532,38 @@ bool Function RequestPipboyPlugin(float code, string what)
 {HOOK pipboy-plugin-request. Asks the Pip-Boy plugin to act for a script: 2 = open on STAT with the boot film,
  3 = show the door console's two lines on the glass. The plugin has NO such route today (PipboyOpenRequestId = 0):
  this returns false and the caller carries on without it. It needs a global the plugin polls and zeroes.}
-    GlobalVariable req = None
-    if PipboyOpenRequestId > 0
-        req = Game.GetFormFromFile(PipboyOpenRequestId, PipboyOpenRequestPlugin) as GlobalVariable
+    ; fix1 (14 Dec 2026). DON'T REPEAT:
+    ; 1. The route is a global the plugin polls and ZEROES when it takes a request. A record that exists while the
+    ;    installed plugin does not poll it (plugin older than the .esm) must not swallow the request: the script waits
+    ;    PipboyRequestAckWait for the zero, takes the request back if it never comes, and the caller falls back.
+    ; 2. The global is bound by the PipboyRequestGlobal property (preferred) or by PipboyOpenRequestId; with neither
+    ;    the old log line is written and the caller carries on as before.
+    GlobalVariable req = PipboyRequestGlobal
+    string boundBy = "property"
+    if req == None
+        boundBy = "form_id"
+        if PipboyOpenRequestId > 0
+            req = Game.GetFormFromFile(PipboyOpenRequestId, PipboyOpenRequestPlugin) as GlobalVariable
+        endif
     endif
     if req == None
         Trace("pipboy plugin request=" + what + " sent=False reason=no_plugin_route hook=PipboyOpenRequestId")
         return false
     endif
     req.SetValue(code)
-    Trace("pipboy plugin request=" + what + " sent=True code=" + code)
+    float ackWaited = 0.0
+    bool taken = req.GetValue() < 0.5
+    while !taken && ackWaited < PipboyRequestAckWait
+        Utility.Wait(0.1)
+        ackWaited += 0.1
+        taken = req.GetValue() < 0.5
+    endwhile
+    if !taken
+        req.SetValue(0.0)                                    ; never leave a request standing for a later moment
+        Trace("pipboy plugin request=" + what + " sent=True taken=False reason=plugin_did_not_take code=" + code + " waited_s=" + ackWaited + " bound_by=" + boundBy + " fallback=as_without_route")
+        return false
+    endif
+    Trace("pipboy plugin request=" + what + " sent=True code=" + code + " taken=True waited_s=" + ackWaited + " bound_by=" + boundBy)
     return true
 EndFunction
 
@@ -5378,6 +5687,8 @@ Function RecoverSceneHoldOnLoad()
     endif
     arrivalBeatStartedAt = 0.0
     arrivalFirstExit = false
+    arrivalFirstExitNoted = false
+    CancelTimer(13)                                          ; fix1: nor the beat's own timer
     EndSceneHold("load")
 EndFunction
 
@@ -5920,7 +6231,14 @@ Function FinishSurfaceCogRise(Actor player)
     surfaceCogSettle5Logged = false
     surfaceCogSettle15Logged = false
     surfaceCogSettle30Logged = false
-    PutPlayerOnArrivalPad(player, "rise_end")
+    if landedDuringRise
+        ; fix1: the landing already ran (the beat ended first) and the player has the controls: he is not put back on
+        ; the pad, wherever he has walked. The floor box goes now that the platform is level.
+        landedDuringRise = false
+        Trace("surface_cog rise end after_landing=true player=not_moved")
+    else
+        PutPlayerOnArrivalPad(player, "rise_end")
+    endif
     DisableHilltopFloorBox("first_rise_end")
     float pz = ArrivalZ
     if player != None
@@ -6468,7 +6786,11 @@ EndFunction
 
 Function RecoverPairedLiftOnLoad(Actor player)
     string pairId = ActiveLiftPairId
-    bool wasMidRide = liftPairActive || liftPairTransferred || liftPairTransferPending || surfaceMovedAt > 0.0 || interiorLiftDescending || surfaceCogRising || landingAwaitingFadeIn
+    ; fix1: a rise that was still running AFTER the landing (the player already had the controls and may have walked
+    ; off and saved) is not a ride in progress: the player is not put back on the pad; only the platform is sent up.
+    bool riseAfterLanding = surfaceCogRising && landedDuringRise
+    bool wasMidRide = liftPairActive || liftPairTransferred || liftPairTransferPending || surfaceMovedAt > 0.0 || interiorLiftDescending || (surfaceCogRising && !riseAfterLanding) || landingAwaitingFadeIn || landingFadePrepared
+    ResetLandingFadeHold("load")
     string dir = "up"
     if liftPairDescending
         dir = "down"
@@ -6566,6 +6888,17 @@ Function RecoverPairedLiftOnLoad(Actor player)
     else
         SetLoadingBlackCover(false, "load")
         Game.FadeOutGame(False, True, 0.0, 0.5, False)
+    endif
+    if riseAfterLanding
+        ObjectReference lateCog = None
+        if player != None && !player.IsInInterior()
+            lateCog = EnsureSurfaceLiftCog(player)
+        endif
+        bool lateSent = false
+        if lateCog != None && lateCog.Is3DLoaded()
+            lateSent = SendSurfaceCogToTop(lateCog, 1, "load_rise_after_landing")
+        endif
+        Trace("lift_pair reload rise_after_landing=true player=not_moved cog_sent_to_top=" + lateSent)
     endif
     if player != None && !player.IsInInterior() && GetStage() >= 40
         EnsureSurfaceLiftCog(player)

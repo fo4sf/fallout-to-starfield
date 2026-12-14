@@ -269,8 +269,12 @@ class R15WaveACardsTests(unittest.TestCase):
         self.assertIsNotNone(log_blk_m, "Missing Required PASS Log Lines block in candidate-2h-card.md")
         # Candidate 2i fix 3 (D-V111-13) removed the vault save relock and with it this line; the 2h card keeps it as the
         # installed build's history. It must stay gone from the source (a relock coming back fails here).
+        # fix1 (14 Dec 2026) retired the wrist line's "housing=<bool>" verdict: it read "housing=false" in the owner run of
+        # 13 Dec with the whole Pip-Boy on the picture (the housing geometry's name carries a group number that changes
+        # from build to build). The line is now "pipboy wrist 3d screen=<bool> housing_node=<read> names_checked=8".
         superseded_2h_by_2i = {
             "FO4SF_NEWGAME rt=<rt> vault_death_recovery=save_locked stage=<st>",
+            "FO4SF_NEWGAME rt=<rt> pipboy wrist 3d housing=<bool> screen=<bool>",
         }
         for ln in superseded_2h_by_2i:
             self.assertFalse(match_log_pattern(ln), f"line retired by candidate 2i fix 3 is back in the source: {ln}")

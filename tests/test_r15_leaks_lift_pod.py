@@ -660,7 +660,7 @@ class Item4LiftFlowTests(unittest.TestCase):
                 GetPlayer=lambda: player,
                 GetFormFromFile=lambda fid, plg: req_glob if (fid == 0x887 and plg == "FO4SFCoreValues.esm") else None,
             ),
-            Utility=SimpleNamespace(Wait=fake_wait),
+            Utility=SimpleNamespace(Wait=fake_wait, GetCurrentRealTime=lambda: 0.0),   # fix1: the platform read-back clock
             ReadH00SuspectsOnce=lambda: None,
             EnsureLoadHookRegistered=lambda *_: None,
             StartPairedLiftRide=lambda p, desc=False: (ascents.append((p, desc)), True)[1],
@@ -1286,6 +1286,7 @@ class G5G12PipboyEquipAndAutosaveTests(unittest.TestCase):
                     state["equips"].append((prevent_removal, silent))
                     state["equipped"] = True
             def SheatheWeapon(self): state["sheathed"] += 1
+            def IsWeaponDrawn(self): return False             # fix1: the pickup logs a real read of the weapon state
             def PlayIdle(self, idle):
                 state["played_idles"].append(idle)
                 return True
@@ -1365,7 +1366,9 @@ class G5G12PipboyEquipAndAutosaveTests(unittest.TestCase):
         self.assertTrue(any("slot=55" in t for t in state["traces"]), state["traces"])
         self.assertFalse(any("SSChronoMark" in t for t in state["traces"]), state["traces"])
         ns["OnTimer"](9)
-        self.assertIn("pipboy wrist 3d housing=True screen=True", state["traces"])
+        # fix1 (14 Dec 2026): the screen node (a fixed name) is the read that counts; the housing is a name match only.
+        self.assertIn("pipboy wrist 3d screen=True housing_node=name_matched names_checked=8", state["traces"])
+        self.assertFalse(any("pipboy wrist 3d housing=" in t for t in state["traces"]), "the stale verdict is gone")
         self.assertIn('QueueSharedMapSetup("pickup")', read(PSC))
 
         # 2. Grant -> unequip -> save -> load re-equips unconditionally with (true, true)
