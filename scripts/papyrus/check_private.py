@@ -14,8 +14,9 @@ Rules enforced:
 4. No untracked or ignored `.psc`, `.pex`, `.tsv`, `.json`, or binary files
    anywhere in the worktree.
 5. No newly added file (tracked, untracked, or added in any scanned commit)
-   outside `src/**/*.py`, `scripts/**/*.py`, `tests/**/*.py`, or
-   `docs/papyrus/script-prep-index.md`.
+   outside `src/**/*.py`, `scripts/**/*.py`, `tests/**/*.py`,
+   `dotnet/**/*.cs`, `dotnet/**/*.csproj`, `docs/papyrus/script-prep-index.md`,
+   or `docs/build-round-20261214.md`.
 """
 from __future__ import annotations
 
@@ -95,8 +96,12 @@ BINARY_EXTENSIONS = frozenset(
         ".dmp",
     }
 )
-ALLOWED_EXACT_NEW_FILES = frozenset({"docs/papyrus/script-prep-index.md"})
+ALLOWED_EXACT_NEW_FILES = frozenset({
+    "docs/papyrus/script-prep-index.md",
+    "docs/build-round-20261214.md",
+})
 ALLOWED_NEW_PY_PREFIXES = ("src/", "scripts/", "tests/")
+ALLOWED_NEW_DOTNET_EXTS = (".cs", ".csproj")
 MIN_PRIVATE_LINE_LEN = 25
 
 
@@ -174,6 +179,8 @@ def is_allowed_new_path(rel_path: str) -> bool:
     if norm in ALLOWED_EXACT_NEW_FILES:
         return True
     if norm.endswith(".py") and any(norm.startswith(p) for p in ALLOWED_NEW_PY_PREFIXES):
+        return True
+    if norm.startswith("dotnet/") and norm.endswith(ALLOWED_NEW_DOTNET_EXTS):
         return True
     return False
 

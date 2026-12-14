@@ -155,6 +155,18 @@ class CheckPrivateTests(unittest.TestCase):
         ok_md.write_text("# Script Prep Index\n", encoding="utf-8")
         self.assertEqual(cp.check_git_status(self.repo, private_hashes=self.priv_hashes), [])
 
+        dotnet_dir = self.repo / "dotnet" / "SampleBuilder"
+        dotnet_dir.mkdir(parents=True)
+        (dotnet_dir / "SampleBuilder.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n", encoding="utf-8")
+        cs_file = dotnet_dir / "Program.cs"
+        cs_file.write_text("Console.WriteLine(\"clean\");\n", encoding="utf-8")
+        self.assertEqual(cp.check_git_status(self.repo, private_hashes=self.priv_hashes), [])
+
+        cs_file.write_text(f"// {_PRIV_HDR} leak\n", encoding="utf-8")
+        _git(self.repo, "add", "dotnet/SampleBuilder/Program.cs")
+        leak_findings = cp.check_staged(self.repo, private_hashes=self.priv_hashes)
+        self.assertTrue(any(f.rule == "private-header" for f in leak_findings))
+
     def test_commit_range_catches_leak_added_then_deleted(self) -> None:
         leak = self.repo / "src" / "fo4sf" / "gone.py"
         leak.write_text(f'X = "{self.priv_line}"\n', encoding="utf-8")
