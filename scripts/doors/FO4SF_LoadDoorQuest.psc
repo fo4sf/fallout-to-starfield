@@ -40,6 +40,25 @@ float Property DoorExplainsSeconds = 10.0 Auto
 float Property BusyMaxSeconds = 20.0 Auto
 {Safety: IsBusy answers false once a transition is older than this, whatever its flags say.}
 
+; DON'T REPEAT (fix2, loads lane, 14 Dec 2026; same run). Fallout 4's roof door is one fade and one load, straight to
+; the roof (black first, the loading menu 0.35 s later, the picture back 1.8 s after the arrival). Ours:
+; 1. An exit's fade in was asked at "confirmed" whatever the LoadingMenu did: a third loading menu could still be up.
+;    The fade in now waits for no LoadingMenu open and the last close FadeInClosedSettle old, at most FadeInLoadingWait.
+; 2. A failed exit and a load in mid exit left the black up for good (no fade in on either path). Both lift it now.
+; 3. One move to the door's own spot (OneMove) rests on a guess about the engine (a MoveTo with an offset into the
+;    merged footprint) next to a known hang (2h-4). It is built, read back and falls back to the two-step way, and it
+;    is OFF until a game probe passes (owner rule: probe first).
+bool Property OneMove = false Auto
+{true: an exit with its own arrival spot is ONE MoveTo (the anchor plus the offset to the spot); the SetPosition is made
+ only when the read-back says the player did not land there. An entry with its own spot is one MoveTo with the offset
+ too. false (default, until the probe row passes): MoveTo the anchor, then SetPosition, as before.}
+float Property OneMoveTolerance = 0.5 Auto
+{Metres: a one-move landing farther than this from the door's spot is put right by the SetPosition.}
+float Property FadeInClosedSettle = 0.3 Auto
+{An exit's fade in waits until the last LoadingMenu close is this old, in seconds.}
+float Property FadeInLoadingWait = 6.0 Auto
+{Safety: an exit's fade in never waits longer than this for a LoadingMenu, in seconds.}
+
 int TIMER_ARRIVAL = 1
 bool initialized = false
 bool busy = false
@@ -78,6 +97,16 @@ string activeStep = ""
 float lastDoorEndAt = 0.0
 string lastDoorTag = ""
 bool stepOneLogged = false
+; fix2: false / 0 are the safe states (a save from before these brings them in unset)
+bool loadingMenuOpen = false
+float loadingMenuClosedAt = 0.0
+int activeLoadingCycles = 0
+int activeMoves = 0
+bool activeOneMove = false
+bool fadeHeld = false
+float fadeHoldAt = 0.0
+bool fadeHoldLogged = false
+float fadeBeganAt = 0.0
 
 Event OnInit()
     EnsureInitialized()
@@ -127,12 +156,75 @@ EndEvent
 Event OnMenuOpenCloseEvent(string asMenuName, bool abOpening)
     if asMenuName == "LoadingMenu"
         if abOpening
+            loadingMenuOpen = true
+            if busy
+                activeLoadingCycles += 1
+            endif
             LogPlayerState("loading_menu opened")
         else
+            loadingMenuOpen = false
+            loadingMenuClosedAt = Utility.GetCurrentRealTime()
+            if busy && fadeHeld
+                FO4SF_Placement.HoldPlainBlackFrame()          ; fix2: the black stays between two loading menus
+            endif
             LogPlayerState("loading_menu closed")
         endif
     endif
 EndEvent
+
+; fix2: an exit's fade in is asked only with no LoadingMenu open and the last close FadeInClosedSettle old (Fallout 4:
+; the picture comes back after the load, never under it). True: wait, the black frame is held and the caller comes back.
+; Never longer than FadeInLoadingWait: then one line says so and the open flag is not believed any more.
+bool Function FadeMustWait()
+    float now = Utility.GetCurrentRealTime()
+    string why = ""
+    if loadingMenuOpen
+        why = "loading_menu_open"
+    elseif loadingMenuClosedAt > 0.0 && now >= loadingMenuClosedAt && (now - loadingMenuClosedAt) < FadeInClosedSettle
+        why = "loading_menu_just_closed"
+    endif
+    if why == ""
+        return false
+    endif
+    if fadeHoldAt <= 0.0 || now < fadeHoldAt
+        fadeHoldAt = now
+    endif
+    float heldFor = now - fadeHoldAt
+    if heldFor >= FadeInLoadingWait
+        Log("FO4SF_LOADDOOR fade release tag=" + activeDoorTag + " why=safety_timer held_s=" + heldFor + " loading_menu_open=" + loadingMenuOpen)
+        loadingMenuOpen = false
+        return false
+    endif
+    if !fadeHoldLogged
+        fadeHoldLogged = true
+        Log("FO4SF_LOADDOOR fade held tag=" + activeDoorTag + " why=" + why + " safety_s=" + FadeInLoadingWait + " rt=" + now)
+    endif
+    FO4SF_Placement.HoldPlainBlackFrame()
+    return true
+EndFunction
+
+; fix2: is the player on the door's own spot (after a one-move landing)?
+bool Function AtDestination(Actor player, float tolM)
+    float dx = player.GetPositionX() - activeTx
+    float dy = player.GetPositionY() - activeTy
+    float dz = player.GetPositionZ() - activeTz
+    return (dx * dx + dy * dy <= tolM * tolM) && (dz > -activeFallDrop) && (dz < 3.0)
+EndFunction
+
+; fix2: the one move landed on the spot: no SetPosition. The turn only when needed, as in ShiftToDestination.
+Function KeepOneMoveLanding(Actor player)
+    float have = player.GetAngleZ()
+    float off = HeadingOff(have, activeHeading)
+    bool turn = off > HeadingTolerance
+    if turn
+        activeStep = "set_angle"
+        Log("FO4SF_LOADDOOR player_move by=loaddoor kind=SetAngle tag=" + activeDoorTag + " dir=" + activeDirection + " step=set_angle have=" + have + " want=" + activeHeading + " rt=" + Utility.GetCurrentRealTime())
+        player.SetAngle(0.0, 0.0, activeHeading)
+        activeMoves += 1
+    endif
+    Log("FO4SF_LOADDOOR shift tag=" + activeDoorTag + " dir=" + activeDirection + " skipped=true reason=one_move_landed pos=" + FormatPos(player) + " want=" + activeTx + " " + activeTy + " " + activeTz + " set_angle=" + turn + " heading_was=" + have + " heading_want=" + activeHeading)
+    activeStep = "settle"
+EndFunction
 
 ; fix1: one line per loading menu and per location change of the player, with the door step it falls in. by_door=false
 ; names a move no door of ours made (13 Dec 18:13:53: into the museum, one loading screen, no door line).
@@ -192,6 +284,7 @@ Function ShiftToDestination(Actor player)
     activeStep = "set_position"
     Log("FO4SF_LOADDOOR player_move by=loaddoor kind=SetPosition tag=" + activeDoorTag + " dir=" + activeDirection + " step=set_position from=" + FormatPos(player) + " to=" + activeTx + " " + activeTy + " " + activeTz + " rt=" + t0)
     player.SetPosition(activeTx, activeTy, activeTz)
+    activeMoves += 1
     float t1 = Utility.GetCurrentRealTime()
     float have = player.GetAngleZ()
     float off = HeadingOff(have, activeHeading)
@@ -200,6 +293,7 @@ Function ShiftToDestination(Actor player)
         activeStep = "set_angle"
         Log("FO4SF_LOADDOOR player_move by=loaddoor kind=SetAngle tag=" + activeDoorTag + " dir=" + activeDirection + " step=set_angle have=" + have + " want=" + activeHeading + " rt=" + t1)
         player.SetAngle(0.0, 0.0, activeHeading)
+        activeMoves += 1
     endif
     float t2 = Utility.GetCurrentRealTime()
     if activeIsOut
@@ -234,6 +328,18 @@ Function ResetAfterReload(Actor player)
     lastReason = ""
     registeredPlayer = None
     RegisterLoadGameEvent()
+    ; fix2: a save made in mid exit comes back with the black asked and nobody left to lift it
+    if fadeHeld
+        fadeHeld = false
+        FO4SF_Placement.EndHeldTransferFade(0.35)
+        Log("FO4SF_LOADDOOR fade release tag=" + activeDoorTag + " why=load")
+    endif
+    loadingMenuOpen = false
+    loadingMenuClosedAt = 0.0
+    fadeHoldAt = 0.0
+    fadeHoldLogged = false
+    activeOneMove = false
+    activeStep = ""
 
     Actor curPlayer = player
     if curPlayer == None
@@ -317,17 +423,40 @@ bool Function BeginDoorTransition(ObjectReference doorRef, Actor player, ObjectR
     lastReason = ""
     activeStep = "moveto_anchor"
     stepOneLogged = false
-    Log("FO4SF_LOADDOOR player_move by=loaddoor kind=MoveTo tag=" + activeDoorTag + " dir=" + activeDirection + " step=moveto_anchor anchor=" + activeAnchor + " anchor_heading=" + activeAnchor.GetAngleZ() + " want_heading=" + activeHeading + " use_dest_pos=" + activeUseDestPos + " rt=" + attemptStartedAt)
+    activeMoves = 0
+    activeLoadingCycles = 0
+    loadingMenuOpen = false                                  ; fix2: no door is pressed under a loading menu
+    fadeHoldAt = 0.0
+    fadeHoldLogged = false
+    fadeBeganAt = attemptStartedAt
+    bool tryOneMove = OneMove && activeUseDestPos
+    activeOneMove = false
+    Log("FO4SF_LOADDOOR player_move by=loaddoor kind=MoveTo tag=" + activeDoorTag + " dir=" + activeDirection + " step=moveto_anchor anchor=" + activeAnchor + " anchor_heading=" + activeAnchor.GetAngleZ() + " want_heading=" + activeHeading + " use_dest_pos=" + activeUseDestPos + " one_move=" + tryOneMove + " rt=" + attemptStartedAt)
 
     if isOut
-        bool moveOk = FO4SF_Placement.MovePlayerToExteriorAnchor(player, activeAnchor, "loaddoor_" + activeDoorTag, LogName, true)
+        fadeHeld = true                                      ; the black is asked inside the move; every way out lifts it
+        bool moveOk = false
+        if tryOneMove
+            moveOk = FO4SF_PlacementLive.MovePlayerToMergedSpot(player, activeAnchor, activeTx, activeTy, activeTz, "loaddoor_" + activeDoorTag, LogName, true, true)
+            activeOneMove = moveOk
+            if !moveOk
+                Log("FO4SF_LOADDOOR one_move refused tag=" + activeDoorTag + " dir=" + activeDirection + ": the two-step way")
+            endif
+        endif
+        if !moveOk
+            moveOk = FO4SF_Placement.MovePlayerToExteriorAnchor(player, activeAnchor, "loaddoor_" + activeDoorTag, LogName, true)
+        endif
         if !moveOk
             FinishFailed(player, "anchor_inside_footprint")
             return false
         endif
+    elseif tryOneMove
+        activeOneMove = true
+        player.MoveTo(activeAnchor, activeTx - activeAnchor.GetPositionX(), activeTy - activeAnchor.GetPositionY(), activeTz - activeAnchor.GetPositionZ(), True, False)
     else
         player.MoveTo(activeAnchor, 0.0, 0.0, 0.0, True, False)
     endif
+    activeMoves += 1
     StartTimer(activeWaitStepSec, TIMER_ARRIVAL)
     return true
 EndFunction
@@ -369,7 +498,15 @@ Event OnTimer(int aiTimerID)
                 Log("FO4SF_LOADDOOR step1_arrived tag=" + activeDoorTag + " dir=" + activeDirection + " waited_s=" + elapsed + " cell=" + player.GetParentCell() + " pos=" + FormatPos(player) + " heading=" + player.GetAngleZ())
             endif
             if activeUseDestPos
-                ShiftToDestination(player)
+                if activeOneMove && AtDestination(player, OneMoveTolerance)
+                    KeepOneMoveLanding(player)               ; fix2: the one move landed: no second place change
+                else
+                    if activeOneMove
+                        activeOneMove = false
+                        Log("FO4SF_LOADDOOR one_move missed tag=" + activeDoorTag + " dir=" + activeDirection + " pos=" + FormatPos(player) + " want=" + activeTx + " " + activeTy + " " + activeTz + ": SetPosition as before")
+                    endif
+                    ShiftToDestination(player)
+                endif
                 settlePending = true
                 StartTimer(activeSettleSec, TIMER_ARRIVAL)
                 return
@@ -380,11 +517,19 @@ Event OnTimer(int aiTimerID)
 
     bool confirmed = ConfirmLanding(player, activeAnchor, activeAnchorCell, activeIsOut, activeTx, activeTy, activeTz)
     if confirmed
+        if activeIsOut && FadeMustWait()
+            activeStep = "fade_wait"
+            StartTimer(0.1, TIMER_ARRIVAL)                   ; fix2: never a fade in under a LoadingMenu; at most FadeInLoadingWait
+            return
+        endif
         bool coreCell = IsCoreCellMatch(player.GetParentCell(), activeAnchor)
+        float endedAt = Utility.GetCurrentRealTime()
         if activeIsOut
             FO4SF_Placement.EndHeldTransferFade(0.35)
+            fadeHeld = false
         endif
         Log("FO4SF_LOADDOOR confirmed tag=" + activeDoorTag + " dir=" + activeDirection + " attempts=" + activeAttempt + " core_cell=" + coreCell + " cell=" + player.GetParentCell() + " world=" + player.GetWorldSpace() + " pos=" + FormatPos(player) + " heading=" + activeHeading)
+        Log("FO4SF_LOADDOOR loads tag=" + activeDoorTag + " dir=" + activeDirection + " player_moves=" + activeMoves + " loading_menus=" + activeLoadingCycles + " one_move=" + activeOneMove + " black_s=" + (endedAt - fadeBeganAt) + " fade_waited=" + fadeHoldLogged)
         ClearState(true, "")
         return
     endif
@@ -402,6 +547,7 @@ Function AdvanceAttemptAndRetryMove(Actor player)
     activeAttempt += 1
     activeWaitStep = 0
     settlePending = false
+    activeOneMove = false                                    ; fix2: a retry is always the two-step way
     attemptStartedAt = Utility.GetCurrentRealTime()
     if NeedsMoveTo(player, activeAnchorCell, activeIsOut)
         ObjectReference retryAnchor = ResolveRetryAnchor(activeAnchor, activeIsOut, activeTargetPlugin, activeTargetFormId, activeFallbackPlugin, activeFallbackFormId)
@@ -421,6 +567,7 @@ Function AdvanceAttemptAndRetryMove(Actor player)
         else
             player.MoveTo(activeAnchor, 0.0, 0.0, 0.0, True, False)
         endif
+        activeMoves += 1
     endif
     StartTimer(activeWaitStepSec, TIMER_ARRIVAL)
 EndFunction
@@ -440,6 +587,11 @@ Function ClearState(bool ok, string reason)
     if busy
         lastDoorEndAt = Utility.GetCurrentRealTime()
         lastDoorTag = activeDoorTag
+    endif
+    if fadeHeld
+        fadeHeld = false                                     ; fix2: a failed exit never leaves the black up
+        FO4SF_Placement.EndHeldTransferFade(0.35)
+        Log("FO4SF_LOADDOOR fade release tag=" + activeDoorTag + " why=transition_ended ok=" + ok + " reason=" + reason)
     endif
     activeStep = ""
     busy = false
