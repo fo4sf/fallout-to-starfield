@@ -48,15 +48,17 @@ float Property BusyMaxSeconds = 20.0 Auto
 ; 3. One move to the door's own spot (OneMove) rests on a guess about the engine (a MoveTo with an offset into the
 ;    merged footprint) next to a known hang (2h-4). It is built, read back and falls back to the two-step way, and it
 ;    is OFF until a game probe passes (owner rule: probe first).
-bool Property OneMove = false Auto
+; The four are Const: their values come from the script itself, never from a save, so a save from before fix2 cannot
+; bring them in as 0 (a 0 s safety would lift the black at once; a 0 m tolerance would hide a good one-move landing).
+bool Property OneMove = false Auto Const
 {true: an exit with its own arrival spot is ONE MoveTo (the anchor plus the offset to the spot); the SetPosition is made
  only when the read-back says the player did not land there. An entry with its own spot is one MoveTo with the offset
  too. false (default, until the probe row passes): MoveTo the anchor, then SetPosition, as before.}
-float Property OneMoveTolerance = 0.5 Auto
+float Property OneMoveTolerance = 0.5 Auto Const
 {Metres: a one-move landing farther than this from the door's spot is put right by the SetPosition.}
-float Property FadeInClosedSettle = 0.3 Auto
+float Property FadeInClosedSettle = 0.3 Auto Const
 {An exit's fade in waits until the last LoadingMenu close is this old, in seconds.}
-float Property FadeInLoadingWait = 6.0 Auto
+float Property FadeInLoadingWait = 6.0 Auto Const
 {Safety: an exit's fade in never waits longer than this for a LoadingMenu, in seconds.}
 
 int TIMER_ARRIVAL = 1

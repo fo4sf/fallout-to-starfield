@@ -258,7 +258,11 @@ class OneMoveDoorTests(unittest.TestCase):
     def test_one_move_is_off_until_the_probe_passes(self):
         """Owner rule: a build that rests on a guess about the engine gets a probe first. The default is the two-step way."""
         text = fix1_doors.script()
-        self.assertIn("bool Property OneMove = false Auto", text)
+        self.assertIn("bool Property OneMove = false Auto Const", text)
+        # Const: read from the script, never from a save (a save from before fix2 cannot bring a 0 s safety in)
+        self.assertIn("float Property FadeInLoadingWait = 6.0 Auto Const", text)
+        self.assertIn("float Property FadeInClosedSettle = 0.3 Auto Const", text)
+        self.assertIn("float Property OneMoveTolerance = 0.5 Auto Const", text)
         h = DoorHarness("out", one_move=False)
         self.assertEqual(h.run(), ["MoveTo", "SetPosition"])
         self.assertEqual(h.lines("place one_move="), [])
