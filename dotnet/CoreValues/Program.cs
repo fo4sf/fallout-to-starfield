@@ -222,6 +222,11 @@ public static class CoreValuesWriter
     public const uint Fo4PrestonLaserMusketValue = 195;   // 150 * (1 + 0.1 + 0.2) OBTS[0]
     public const float Fo4PrestonLaserMusketWeight = 10.8f; // 8.0 * (1 + 0.1 + 0.25) OBTS[0]
     public const float Fo4LaserMusketMinRange = 18f, Fo4LaserMusketMaxRange = 45f;
+    // Starfield.esm iron-sight rifle aim donor (WEAP 0x0026D8A0 InflictorRifle) and charge donor (WEAP 0x0002EB45 MagSniper)
+    public const float Fo4LaserMusketSightedTransitionSec = 0.26f;
+    public const float Fo4LaserMusketChargeFullPowerSec = 0.85f;
+    public const float Fo4LaserMusketChargeMinPower = 0.30f;
+    public const float Fo4LaserMusketChargeCritBonus = 2.0f;
     public const uint Fo4AmmoFusionCellValue = 3;
     public const float Fo4AmmoFusionCellWeight = 0.029f;  // Fallout4.esm 0x000C1897
     public const uint Fo4AmmoCompFusionCellValue = 3;     // Fallout4.esm 0x00245D69
@@ -238,6 +243,9 @@ public static class CoreValuesWriter
     static readonly FormKey DonorWeapRescueAxeKey = new(SfEsm, 0x0004F760);
     static readonly FormKey DonorAmmoLaserKey = new(SfEsm, 0x0000E8EC);
     static readonly FormKey DonorWeapOrionKey = new(SfEsm, 0x002773C8);
+    static readonly FormKey ZoomOrionShortScopeKey = new(SfEsm, 0x00129849);
+    static readonly FormKey ZoomInflictorRifleIronSightsKey = new(SfEsm, 0x001954DA);
+    static readonly FormKey AmdlInflictorRifleSaKey = new(SfEsm, 0x001954D9);
     static readonly FormKey DonorAmmo777Key = new(SfEsm, 0x0004AD3E);
     static readonly FormKey DonorWeapMicrogunKey = new(SfEsm, 0x000546CD);
     static readonly FormKey DtEnergyKey = new(SfEsm, 0x00060A81);
@@ -1040,7 +1048,7 @@ public static class CoreValuesWriter
                     compFc.MajorFlags |= Ammunition.MajorFlag.NonPlayable;
                     mod.Ammunitions.Add(compFc);
 
-                    Weapon MakeLaserMusket(FormKey fk, string edid, string name, ushort energyDmg, FormKey ammoKey, float wt, uint val, bool nonPlayable)
+                    Weapon MakeLaserMusket(FormKey fk, string edid, string name, ushort energyDmg, FormKey ammoKey, float wt, uint val, bool nonPlayable, bool applyIronSightAndCharge)
                     {
                         var lm = (Weapon)orion.Duplicate(fk);
                         lm.EditorID = edid;
@@ -1083,12 +1091,24 @@ public static class CoreValuesWriter
                             lm.Keywords.Add(AnimGripExtendedLowKwKey);
                         if (!lm.Keywords.Any(k => k.FormKey == AnimOrionKwKey))
                             lm.Keywords.Add(AnimOrionKwKey);
+                        if (applyIronSightAndCharge)
+                        {
+                            lm.AimDownSightTemplate.SetTo(ZoomInflictorRifleIronSightsKey);
+                            lm.AimModel.SetTo(AmdlInflictorRifleSaKey);
+                            lm.HasScope = false;
+                            lm.SightedTransitionSeconds = Fo4LaserMusketSightedTransitionSec;
+                            lm.ChargeFullPowerSeconds = Fo4LaserMusketChargeFullPowerSec;
+                            lm.ChargeMinPowerPerShot = Fo4LaserMusketChargeMinPower;
+                            lm.ChargeCritBonus = Fo4LaserMusketChargeCritBonus;
+                            lm.ChargeHoldInput = true;
+                            lm.ChargingAttack = true;
+                        }
                         return lm;
                     }
 
-                    // 0x00089D FO4_LaserMusket & 0x00089E FO4_CompPrestonLaserMusket
-                    mod.Weapons.Add(MakeLaserMusket(new FormKey(pluginKey, Fo4WeapLaserMusketId), Fo4WeapLaserMusketEdid, "Laser Musket", Fo4LaserMusketEnergyDamage, fcFk, Fo4LaserMusketWeight, Fo4LaserMusketValue, nonPlayable: false));
-                    mod.Weapons.Add(MakeLaserMusket(new FormKey(pluginKey, Fo4WeapCompPrestonLaserMusketId), Fo4WeapCompPrestonLaserMusketEdid, "Preston's Laser Musket", Fo4PrestonLaserMusketEnergyDamage, compFcFk, Fo4PrestonLaserMusketWeight, Fo4PrestonLaserMusketValue, nonPlayable: true));
+                    // 0x00089D FO4_LaserMusket (iron sights + WCHG charge) & 0x00089E FO4_CompPrestonLaserMusket (unchanged by design)
+                    mod.Weapons.Add(MakeLaserMusket(new FormKey(pluginKey, Fo4WeapLaserMusketId), Fo4WeapLaserMusketEdid, "Laser Musket", Fo4LaserMusketEnergyDamage, fcFk, Fo4LaserMusketWeight, Fo4LaserMusketValue, nonPlayable: false, applyIronSightAndCharge: true));
+                    mod.Weapons.Add(MakeLaserMusket(new FormKey(pluginKey, Fo4WeapCompPrestonLaserMusketId), Fo4WeapCompPrestonLaserMusketEdid, "Preston's Laser Musket", Fo4PrestonLaserMusketEnergyDamage, compFcFk, Fo4PrestonLaserMusketWeight, Fo4PrestonLaserMusketValue, nonPlayable: true, applyIronSightAndCharge: false));
 
                     // 0x00089F FO4_Ammo5mm (AMMO, "5mm Round", wt 0.009 [0001F66C], val 1, donor Ammo777mm 0x04AD3E)
                     var a5Fk = new FormKey(pluginKey, Fo4Ammo5mmId);
@@ -1568,6 +1588,15 @@ public static class CoreValuesWriter
                  (lm.ObjectTemplates?.Count ?? 0) == 0 &&
                  string.Equals(NormModelPath(lm.Model?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(lm.FirstPersonModel?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
+                 lm.AimDownSightTemplate.FormKey == ZoomInflictorRifleIronSightsKey &&
+                 lm.AimModel.FormKey == AmdlInflictorRifleSaKey &&
+                 !lm.HasScope &&
+                 MathF.Abs(lm.SightedTransitionSeconds - Fo4LaserMusketSightedTransitionSec) < 1e-4f &&
+                 MathF.Abs(lm.ChargeFullPowerSeconds - Fo4LaserMusketChargeFullPowerSec) < 1e-4f &&
+                 MathF.Abs(lm.ChargeMinPowerPerShot - Fo4LaserMusketChargeMinPower) < 1e-4f &&
+                 MathF.Abs(lm.ChargeCritBonus - Fo4LaserMusketChargeCritBonus) < 1e-4f &&
+                 lm.ChargeHoldInput &&
+                 lm.ChargingAttack &&
                  (lm.Keywords?.Any(k => k.FormKey == AnimOrionKwKey) ?? false) &&
                  !(lm.Keywords?.Any(k => k.FormKey == ModAssocOrionKwKey) ?? false),
                  $"WEAP 0x{Fo4WeapLaserMusketId:X} ({Fo4WeapLaserMusketEdid}) mismatch");
@@ -2031,6 +2060,10 @@ public static class CoreValuesWriter
             ("baton wrong damage", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapBatonId).AttackDamage = 40f),
             ("musket wrong energy damage", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).DamageTypes![0].Value = 27),
             ("musket nonzero phys damage", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).AttackDamage = 30f),
+            ("musket scope zoom regression", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).AimDownSightTemplate.SetTo(ZoomOrionShortScopeKey)),
+            ("musket HasScope regression", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).HasScope = true),
+            ("musket wrong capacity", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).AmmoCapacity = 3),
+            ("musket missing charge flag", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).ChargingAttack = false),
             ("preston musket playable", m =>
             {
                 var w = m.Weapons.First(x => x.FormKey.ID == Fo4WeapCompPrestonLaserMusketId);
