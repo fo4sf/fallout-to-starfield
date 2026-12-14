@@ -335,7 +335,7 @@ class R11Part3Slice1ATests(unittest.TestCase):
                 "_PStr": _PStr,
                 "Trace": logs.append,
                 "MinTalkCameraDistance": 1.65,
-                "SafeTalkCameraDistance": 1.85,
+                "SafeTalkCameraDistance": 1.85, "CameraGuardInside": 0.75,
                 "Math": SimpleNamespace(
                     Sqrt=math.sqrt,
                     Sin=lambda d: math.sin(math.radians(d)),
@@ -349,7 +349,9 @@ class R11Part3Slice1ATests(unittest.TestCase):
 
         # Test all 4 quadrants + 4 cardinals + zero-distance overlap
         close_offsets = [
-            (0.6, 0.5),    # NE -> player steps NE, faces SW
+            # fix1: the guard moves the player only from inside the chassis (CameraGuardInside 0.75 m), so every
+            # offset here is shorter than that (the NE one was (0.6, 0.5) = 0.78 m)
+            (0.5, 0.5),    # NE -> player steps NE, faces SW
             (0.5, -0.5),   # SE -> player steps SE, faces NW (315 deg)
             (-0.6, -0.4),  # SW -> player steps SW, faces NE
             (-0.45, 0.45), # NW (wall_avoid redirects to street) -> still faces Codsworth!
@@ -628,7 +630,7 @@ class R11Part3Slice1ATests(unittest.TestCase):
             "ProxyScale": 1.6,
             "ProxyResyncDrift": 0.25,
             "MinTalkCameraDistance": 1.65,
-            "SafeTalkCameraDistance": 1.85,
+            "SafeTalkCameraDistance": 1.85, "CameraGuardInside": 0.75,
             "SceneOpenCheckSeconds": 1.5,
             "SceneMaxWaitChecks": 16,
             "MaxSceneRestarts": 3,
@@ -648,6 +650,11 @@ class R11Part3Slice1ATests(unittest.TestCase):
             "ownSceneStopPending": False,
             "sceneAttemptStartedAt": 0.0,
             "scenePostActive": False,
+            "talkActivateBusy": False,
+            "talkActivateBusyAt": 0.0,
+            "TalkActivateBusyMax": 5.0,
+            "TalkLeaveRadius": 15.0,
+            "IsPlayerWithCodsworth": lambda _radius: True,     # fix1: the player stands with Codsworth in these cases
             "talkProxy": None,
             "proxyLogged": False,
             "proxyLastX": 0.0,
@@ -707,7 +714,7 @@ class R11Part3Slice1ATests(unittest.TestCase):
              "AdvanceTo", "IsWarfareMode", "Actor.OnPlayerLoadGame", "OnMenuOpenCloseEvent",
              "EnsureSafeCodsworthCameraDistance", "RestartOrFailCodsworthScene",
              "Scene.OnBegin", "Scene.OnPhaseBegin", "Scene.OnEnd", "CheckCodsworthSceneOpen",
-             "ObjectReference.OnActivate", "RunCodsworthTalk", "OnStageSet", "SyncProgress"),
+             "ObjectReference.OnActivate", "HandleTalkActivate", "RunCodsworthTalk", "OnStageSet", "SyncProgress"),
             ("dialogueSeen", "dialogueMenuOpen", "talkBoxOpen", "talkSessionId", "codsworthTalkReloaded",
              "concordCleared", "sceneTalkPending", "sceneMenuOpened", "scenePhase1Entered", "scenePhase1At",
              "sceneCheckTicks", "sceneRestartCount", "ownSceneStopPending", "sceneAttemptStartedAt",
@@ -715,7 +722,7 @@ class R11Part3Slice1ATests(unittest.TestCase):
              "proxyLastX", "proxyLastY", "proxyLastZ", "applied", "pendingStage", "pendingStageBy",
              "choice1Seen", "choice2Seen", "choice3Seen", "choice4Seen", "choicesCount", "completed",
              "s3Stage50Pending", "s3Stage50MenuOpened", "s3Stage50AttemptOpened", "s3Stage50Restarting", "s3Stage50Phase1",
-             "s3Stage50Phase1At", "s3Stage50CheckTicks", "s3Stage50Retries"),
+             "s3Stage50Phase1At", "s3Stage50CheckTicks", "s3Stage50Retries", "talkActivateBusy", "talkActivateBusyAt"),
         )
         exec(compile(c_code, "FO4SF_Codsworth01Quest.psc", "exec"), c_ns)
 

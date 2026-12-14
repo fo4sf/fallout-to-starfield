@@ -36,6 +36,45 @@ int Property S3House2RequiredKills = 3 Auto Const
 bool Property MuteDuplicateObjectiveToasts = True Auto Const
 string Property LandingHandoff = "single_quest" Auto Const
 
+; DON'T REPEAT (trace-world lane, 13 Dec 2026). (a) The talk used to wait for the player to press E on an invisible
+; talk object: Fallout 4 has Codsworth speak first (docs/quests/known-bugs/opening-sequence.md; scripts/mission/PARITY.md).
+; (b) Codsworth "still falls through" (owner, 13 Dec) after the keeper's navmesh snap (hold ... ground_dz=0.0): he is put
+; back at the ground's own height, so a snap moves nothing. The lift below starts him above the ground instead.
+bool Property GreetOnApproach = True Auto Const
+{Codsworth starts the first talk himself once the player is within GreetRadius (Fallout 4: he greets at about 5 m).}
+float Property GreetRadius = 5.0 Auto Const
+float Property TalkObjectiveRadius = 16.6 Auto Const
+{Distance to Codsworth at which Fallout 4 swaps "Go home" for "Talk to Codsworth".}
+int Property TalkObjective = 0 Auto Const
+{The "Talk to Codsworth" objective index (20) when the plugin carries it; 0 (a plugin built before it): objective 10 stays.}
+float Property GroundLift = 0.5 Auto Const
+{Metres above his written height that Codsworth is set to when his body first loads, and after a fall. 0 = off.}
+float Property FallDrop = 2.0 Auto Const
+{He counts as fallen this many metres under his written height.}
+float Property GroundWatchRadius = 150.0 Auto Const
+float Property GroundYardRadius = 30.0 Auto Const
+int Property GroundSampleLines = 12 Auto Const
+{How many "ground sample" lines a session writes once his body is loaded (the game probe's measurement).}
+
+; DON'T REPEAT (fix1, after the owner's run of 13 Dec 2026, 18:03). (c) The second talk opened on the museum roof, 425 m
+; from Codsworth, for 26 s: a house counted as searched when Codsworth alone stood at it, and the talk started whatever
+; the distance. Fallout 4's player is at each house (he kills the insects there) and Codsworth greets him there.
+; (d) The camera guard set the player's position for a 45 cm step: a loading screen at the first talk. (e) The 5 m
+; greeting came at 1.85 m (the tick ran 1.67 s apart) and 0.03 s after the player's own E press, as a second request.
+float Property S3WitnessRadius = 20.0 Auto Const
+{With the creature slot empty, a house counts only while the player is this near Codsworth, outdoors, with him loaded.}
+float Property S3TalkRadius = 6.0 Auto Const
+{The second talk starts only with the player this near Codsworth (Fallout 4: he greets the player at the last house).}
+float Property TalkLeaveRadius = 15.0 Auto Const
+{A talk's own restart is dropped once the player is farther than this from Codsworth, or indoors.}
+float Property NearTickRadius = 30.0 Auto Const
+{Inside this distance, until the greeting is done, the approach is looked at every NearTickSeconds.}
+float Property NearTickSeconds = 0.25 Auto Const
+float Property CameraGuardInside = 0.75 Auto Const
+{The camera guard moves the player only from inside this distance (his chassis); any wider step is left alone.}
+float Property TalkActivateBusyMax = 5.0 Auto Const
+{Safety: an activation counted as "in flight" for longer than this is forgotten.}
+
 string LogName = "fo4sf_mission"
 float CodsworthLocalX = -1146.709
 float CodsworthLocalY = 1293.837
@@ -107,6 +146,21 @@ float s3Stage50AttemptStartedAt = 0.0
 int s3Stage50CheckTicks = 0
 bool objective10DisplayedOnce = False
 bool objective10SkipLogged = False
+bool approachObjectiveDone = False
+bool approachGreetDone = False
+bool talkObjectiveClosed = False
+bool groundLifted = False
+int groundFalls = 0
+int groundSamples = 0
+; fix1: every one of these starts in its safe state at False / 0 (a save from before them brings them in unset)
+bool talkActivateBusy = False
+float talkActivateBusyAt = 0.0
+bool nearTickOn = False
+int nearTicksLeft = 0
+int nearTickCount = 0
+float nearTickOnAt = 0.0
+int s3WaitLoggedHouse = 0
+bool s3Stage50WaitLogged = False
 
 int Function EffectiveStage()
     int st = GetStage()
@@ -289,6 +343,7 @@ Function BindCodsworthActivation()
         RegisterForRemoteEvent(talkProxy, "OnActivate")
     endif
     EnsureTalkProxy(Game.GetPlayer())
+    StartTimer(1.0, 7)                                     ; the lane's own tick (WorldTick): with the quest and at every load
     Trace("codsworth01 talk ready codsworth=" + cods + " proxy=" + talkProxy)
 EndFunction
 
@@ -458,6 +513,13 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
     s3Stage50Retries = 0
     ownSceneStopPending = False
     sceneAttemptStartedAt = 0.0
+    groundLifted = False                                   ; a load can bring him back at the ground's own height
+    groundSamples = 0
+    talkActivateBusy = False
+    nearTickOn = False
+    nearTicksLeft = 0
+    s3WaitLoggedHouse = 0
+    s3Stage50WaitLogged = False
     CancelTimer(2)
     CancelTimer(4)
     int st = GetStage()
@@ -560,6 +622,12 @@ Function EnsureSafeCodsworthCameraDistance(Actor player, Actor cods)
         Trace("codsworth talk camera_guard skipped reason=ground_z_mismatch prev_d=" + horiz + " dz=" + dz)
         return
     endif
+    ; fix1: a SetPosition on the player is a loading screen (1.7 s at the first talk of 13 Dec for a 45 cm step), so a
+    ; player who merely stands close is left where he is. Only from inside the chassis is he still moved.
+    if horiz >= CameraGuardInside
+        Trace("codsworth talk camera_guard no_move reason=small_step prev_d=" + horiz + " inside=" + CameraGuardInside)
+        return
+    endif
     float ux = 0.0
     float uy = 1.0
     if horiz > 0.05
@@ -625,6 +693,7 @@ Function EnsureSafeCodsworthCameraDistance(Actor player, Actor cods)
     elseif facingDeg >= 360.0
         facingDeg -= 360.0
     endif
+    Trace("codsworth talk player_move by=camera_guard kind=SetPosition from=" + px + " " + py + " " + pz + " to=" + newPx + " " + newPy + " " + targetZ + " prev_d=" + horiz)
     player.SetPosition(newPx, newPy, targetZ)
     player.SetAngle(0.0, 0.0, facingDeg)
     Trace("codsworth talk camera_guard prev_d=" + horiz + " safe_d=" + SafeTalkCameraDistance + " wall_avoid=" + wallAvoid + " facing_deg=" + facingDeg)
@@ -653,6 +722,10 @@ bool Function RestartOrFailCodsworthScene(string reason, bool postMode)
         endif
         Trace("codsworth talk ERROR scene_failed retries=" + usedRetries + " reason=no_scene actor_talkable=true")
         return False
+    endif
+    if sceneRestartCount < MaxSceneRestarts && !IsPlayerWithCodsworth(TalkLeaveRadius)
+        reason = reason + "+player_away"                   ; fix1: no talk is started again at a player who left
+        sceneRestartCount = MaxSceneRestarts
     endif
     if sceneRestartCount < MaxSceneRestarts
         sceneRestartCount += 1
@@ -723,7 +796,9 @@ Event Scene.OnBegin(Scene akSender)
     if isPrimary || isPost
         dialogueSeen = True
         Actor cods = ResolveCodsworth()
-        EnsureSafeCodsworthCameraDistance(Game.GetPlayer(), cods)
+        if !sceneTalkPending                               ; an activation's own guard pass already ran
+            EnsureSafeCodsworthCameraDistance(Game.GetPlayer(), cods)
+        endif
         if cods != None
             Game.StartDialogueCameraOrCenterOnTarget(cods)
             Trace("codsworth talk camera target=" + cods)
@@ -929,6 +1004,25 @@ Function CheckCodsworthSceneOpen()
 EndFunction
 
 Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akActionRef)
+    ; fix1: one activation in flight at a time. The flag is set before the first call out of this script, so a second
+    ; request (the approach greeting 0.03 s after the player's own E press, 13 Dec) finds it; it is forgotten after
+    ; TalkActivateBusyMax seconds whatever happened (safety timer).
+    if talkActivateBusy
+        float busyNow = Utility.GetCurrentRealTime()
+        float busyAge = busyNow - talkActivateBusyAt
+        if busyAge >= 0.0 && busyAge < TalkActivateBusyMax
+            Trace("codsworth talk activate ignored reason=activation_in_flight age_s=" + busyAge)
+            return
+        endif
+        Trace("codsworth talk activate busy flag dropped by safety timer age_s=" + busyAge)
+    endif
+    talkActivateBusy = True
+    talkActivateBusyAt = Utility.GetCurrentRealTime()
+    HandleTalkActivate(akSender, akActionRef)
+    talkActivateBusy = False
+EndEvent
+
+Function HandleTalkActivate(ObjectReference akSender, ObjectReference akActionRef)
     Actor player = Game.GetPlayer()
     if player == None || akActionRef != player
         return
@@ -993,7 +1087,7 @@ Event ObjectReference.OnActivate(ObjectReference akSender, ObjectReference akAct
     endif
     Trace("codsworth scene talk requested scene=" + scn + " via=" + via + " stage=" + EffectiveStage())
     StartTimer(SceneOpenCheckSeconds, 2)
-EndEvent
+EndFunction
 
 Function RunCodsworthTalk()
     if talkBoxOpen || IsWarfareMode()
@@ -1104,6 +1198,9 @@ EndEvent
 Event OnTimer(int aiTimerID)
     if aiTimerID == 2
         CheckCodsworthSceneOpen()
+        return
+    elseif aiTimerID == 7
+        WorldTick()                                         ; trace-world lane: approach, ground, talk objective
         return
     elseif aiTimerID == 3
         EnsureTalkProxy(Game.GetPlayer())
@@ -1397,6 +1494,42 @@ bool Function IsArrivedAtS3House(int houseIndex)
     return IsActorNearS3House(ResolveCodsworth(), hx, hy, hz)
 EndFunction
 
+bool Function IsPlayerWithCodsworth(float radius)
+{fix1: the one rule every talk start and every house arrival goes by. True only with the player outdoors, Codsworth alive,
+ enabled and loaded (so both stand in the same loaded exterior), and the two within radius. From an interior, or with
+ Codsworth in another frame or world, the distance reads far or float max: False.}
+    Actor player = Game.GetPlayer()
+    Actor cods = ResolveCodsworth()
+    if player == None || cods == None || player.IsInInterior()
+        return False
+    endif
+    if cods.IsDisabled() || cods.IsDead() || !cods.Is3DLoaded()
+        return False
+    endif
+    return player.GetDistance(cods) <= radius
+EndFunction
+
+float Function PlayerCodsworthDistance()
+{For log lines only: the distance as the game reads it now (float max across worlds), -1 when either is missing.}
+    Actor player = Game.GetPlayer()
+    Actor cods = ResolveCodsworth()
+    if player == None || cods == None
+        return -1.0
+    endif
+    return player.GetDistance(cods)
+EndFunction
+
+Function NoteS3WaitsForPlayer(int houseIndex)
+{One line per house: Codsworth stands at it and the player is not with him, so nothing advances.}
+    if s3WaitLoggedHouse == houseIndex
+        return
+    endif
+    s3WaitLoggedHouse = houseIndex
+    Actor player = Game.GetPlayer()
+    bool indoors = player != None && player.IsInInterior()
+    Trace("codsworth01 s3 arrival house=" + houseIndex + " waits_for_player=true radius=" + S3WitnessRadius + " player_d=" + PlayerCodsworthDistance() + " player_interior=" + indoors + " codsworth_dist=" + GetCodsworthHouseDist(houseIndex))
+EndFunction
+
 bool Function StartS3House1Search()
 {R11 Step 3q (gated behind EnableS3HouseSearch == True; default False preserves 2g-fix):
  Begins Sanctuary House 1 search (-2313.44, -1372.02, 112.66; PACK 0019E138 -> 0019E136) with 3 Bloatfly slots or
@@ -1475,6 +1608,15 @@ Function StartS3Stage50Scene()
     if s3Stage50SceneStarted || s3ConcordPointed || completed
         return
     endif
+    if !IsPlayerWithCodsworth(S3TalkRadius)
+        ; fix1: tried again from the 1 s tick (UpdateS3HouseSearchProgress) and at the player's own E press
+        if !s3Stage50WaitLogged
+            s3Stage50WaitLogged = True
+            Trace("codsworth01 stage 50 scene waits_for_player=true radius=" + S3TalkRadius + " player_d=" + PlayerCodsworthDistance())
+        endif
+        return
+    endif
+    s3Stage50WaitLogged = False
     s3Stage50SceneStarted = True
     Scene s3Scn = ResolveActiveCodsworthScene(False, 0x000B9A, True)
     if s3Scn == None
@@ -1507,7 +1649,7 @@ Function StartS3Stage50Scene()
             s3Scn.ForceStart()
         endif
     endif
-    Trace("codsworth01 stage 50 scene started")
+    Trace("codsworth01 stage 50 scene started player_d=" + PlayerCodsworthDistance() + " radius=" + S3TalkRadius)
     StartTimer(SceneOpenCheckSeconds, 4)
 EndFunction
 
@@ -1538,6 +1680,22 @@ Function RestartOrCompleteS3Stage50Scene(string reason)
     RegisterForRemoteEvent(s3Scn, "OnBegin")
     RegisterForRemoteEvent(s3Scn, "OnPhaseBegin")
     RegisterForRemoteEvent(s3Scn, "OnEnd")
+    if !IsPlayerWithCodsworth(TalkLeaveRadius)
+        ; fix1: the player left during the attempts: no restart at a distance; the talk waits for him again
+        s3Stage50Pending = False
+        s3Stage50Phase1 = False
+        s3Stage50Phase1At = 0.0
+        s3Stage50AttemptStartedAt = 0.0
+        s3Stage50SceneStarted = False
+        s3Stage50WaitLogged = False
+        CancelTimer(4)
+        if s3Scn.IsPlaying()
+            s3Stage50Restarting = True
+            s3Scn.Stop()
+        endif
+        Trace("codsworth01 s3_stage50 scene_restart skipped reason=player_away was=" + reason + " player_d=" + PlayerCodsworthDistance())
+        return
+    endif
     if s3Stage50Retries < MaxSceneRestarts
         s3Stage50Retries += 1
         if s3Scn.IsPlaying()
@@ -1637,10 +1795,40 @@ Function CheckS3Stage50SceneOpen()
     endif
 EndFunction
 
+Function CloseSearchForConcordFirst()
+{fix1: the player reached Concord while the house search was still open (he left Codsworth at a house). Fallout 4 closes
+ the Sanctuary steps there and Codsworth's "go to Concord" talk is skipped: he has nothing left to point at. Ours did
+ the same by accident (the search ran on without the player and the talk opened wherever he stood); now that both need
+ the player, the search is closed here instead, without a talk and without objective messages: the search objectives
+ leave the list, the quest goes to stage 100 and completes, and the keeper takes Codsworth home as after any
+ completion. Once.}
+    s3ConcordPointed = True
+    s3House1Cleared = True
+    s3House2Cleared = True
+    s3Stage50Pending = False
+    s3Stage50AttemptStartedAt = 0.0
+    CancelTimer(4)
+    completed = True
+    SetObjectiveDisplayed(30, False, False)
+    SetObjectiveDisplayed(32, False, False)
+    SetObjectiveDisplayed(34, False, False)
+    SetStage(100)
+    applied = 100
+    s3Stage = 100
+    CompleteQuest()
+    Trace("codsworth01 search closed by=concord_first stage=100 second_talk=skipped")
+EndFunction
+
 Function UpdateS3HouseSearchProgress()
 {R11 Step 3q: Drives exact FO4 S3 stage chain 20 -> 30 -> 32 -> 34 -> 36 -> 38 -> 40 -> 50 -> 100 for 3+3 Bloatflies
  or advances cleanly on arrival when creature_slot=empty.}
     if !EnableS3HouseSearch || completed
+        return
+    endif
+    if concordCleared && !s3ConcordPointed && (s3House1Started || EffectiveStage() >= 30)
+        ; fix1: Concord came first. Also when the first talk is only held after Concord (stage 30 with no search yet):
+        ; closed before the search starts, so its objectives never show for one second and Codsworth is not sent off.
+        CloseSearchForConcordFirst()
         return
     endif
     if !s3House1Started
@@ -1653,8 +1841,12 @@ Function UpdateS3HouseSearchProgress()
     if s3House1Started && !s3House1Cleared
         if s3CreatureSlotEmpty
             if IsArrivedAtS3House(1)
-                s3House1Dead = S3House1RequiredKills
-                Trace("codsworth01 s3 creature_slot=empty arrival house=1 codsworth_dist=" + GetCodsworthHouseDist(1))
+                if IsPlayerWithCodsworth(S3WitnessRadius)
+                    s3House1Dead = S3House1RequiredKills
+                    Trace("codsworth01 s3 creature_slot=empty arrival house=1 codsworth_dist=" + GetCodsworthHouseDist(1) + " player_d=" + PlayerCodsworthDistance())
+                else
+                    NoteS3WaitsForPlayer(1)
+                endif
             endif
         else
             int polled1 = CountDeadActors(S3House1Bloatflies)
@@ -1684,8 +1876,12 @@ Function UpdateS3HouseSearchProgress()
     if s3House2Started && !s3House2Cleared
         if s3CreatureSlotEmpty
             if IsArrivedAtS3House(2)
-                s3House2Dead = S3House2RequiredKills
-                Trace("codsworth01 s3 creature_slot=empty arrival house=2 codsworth_dist=" + GetCodsworthHouseDist(2))
+                if IsPlayerWithCodsworth(S3WitnessRadius)
+                    s3House2Dead = S3House2RequiredKills
+                    Trace("codsworth01 s3 creature_slot=empty arrival house=2 codsworth_dist=" + GetCodsworthHouseDist(2) + " player_d=" + PlayerCodsworthDistance())
+                else
+                    NoteS3WaitsForPlayer(2)
+                endif
             endif
         else
             int polled2 = CountDeadActors(S3House2Bloatflies)
@@ -1715,6 +1911,10 @@ Function UpdateS3HouseSearchProgress()
             s3Stage = 50
             StartS3Stage50Scene()
         endif
+    endif
+    ; fix1: the second talk waits for the player (StartS3Stage50Scene): looked at again every pass until it has started
+    if s3House2Cleared && !s3ConcordPointed && !s3Stage50SceneStarted && !s3Stage50Pending
+        StartS3Stage50Scene()
     endif
 EndFunction
 
@@ -1746,4 +1946,211 @@ bool Function CompleteS3AndPointToConcord()
     CompleteQuest()
     Trace("codsworth01 stage 100 concord_pointed=" + pointedStr)
     return True
+EndFunction
+
+; ---- trace-world lane, 13 Dec 2026 (scripts/mission/PARITY.md) ----
+
+Function WorldTick()
+{The lane's own tick (timer 7), kept apart from the talk's tick so that tick's order is untouched: 1 s while the quest
+ runs, 5 s after. Started with the quest and at every load.}
+    Actor player = Game.GetPlayer()
+    if nearTickOn && nearTicksLeft > 0 && !completed && !approachGreetDone
+        nearTicksLeft -= 1                                 ; fix1: a lean pass, one distance read
+        NearApproachTick(player)
+        StartTimer(NearTickSeconds, 7)
+        return
+    endif
+    if nearTickOn
+        NearApproachTick(player)                           ; first in a full pass too: its other reads take frames
+    endif
+    GuardCodsworthGround(player)
+    if !completed
+        CheckCodsworthApproach(player)
+    endif
+    SyncTalkObjective()
+    UpdateNearTick(player)
+    if completed
+        StartTimer(5.0, 7)
+    elseif nearTickOn
+        nearTicksLeft = 3
+        StartTimer(NearTickSeconds, 7)
+    else
+        StartTimer(1.0, 7)
+    endif
+EndFunction
+
+Function NearApproachTick(Actor player)
+{fix1: the greeting's own look, every NearTickSeconds while the player is inside NearTickRadius and no talk has been seen
+ (13 Dec: the 1 s tick ran 1.67 s apart and the 5 m greeting came at 1.85 m). One distance read; the full rule
+ (CheckCodsworthApproach) runs only once that read is inside GreetRadius.}
+    Actor cods = ResolveCodsworth()
+    if player == None || cods == None || approachGreetDone || completed
+        return
+    endif
+    nearTickCount += 1
+    if player.GetDistance(cods) <= GreetRadius           ; float max in another world
+        CheckCodsworthApproach(player)
+    endif
+EndFunction
+
+Function UpdateNearTick(Actor player)
+{Near mode on or off, from the full pass; one line per change.}
+    bool want = False
+    if GreetOnApproach && NearTickSeconds > 0.0 && !completed && !concordCleared && !approachGreetDone && !dialogueSeen && player != None
+        Actor cods = ResolveCodsworth()
+        if cods != None && !player.IsInInterior()
+            want = player.GetDistance(cods) <= NearTickRadius
+        endif
+    endif
+    if want != nearTickOn
+        nearTickOn = want
+        if want
+            nearTickCount = 0
+            nearTickOnAt = Utility.GetCurrentRealTime()
+        endif
+        Trace("codsworth01 near tick on=" + want + " interval=" + NearTickSeconds + " radius=" + NearTickRadius + " ticks=" + nearTickCount)
+    endif
+EndFunction
+
+Function SyncTalkObjective()
+{"Talk to Codsworth" is ticked when the first talk has handed over to the house search (stage 30 on) or the quest is
+ complete, and taken off the list when Concord was reached first. Nothing when the plugin has no such objective
+ (TalkObjective 0) or it was never shown.}
+    if TalkObjective <= 0 || !approachObjectiveDone || talkObjectiveClosed
+        return
+    endif
+    if concordCleared && !completed
+        talkObjectiveClosed = True
+        SetObjectiveDisplayed(TalkObjective, False, False)
+        Trace("codsworth01 talk objective hidden index=" + TalkObjective + " reason=concord_first")
+    elseif completed || s3House1Started || EffectiveStage() >= 30
+        talkObjectiveClosed = True
+        SetObjectiveCompleted(TalkObjective)
+        Trace("codsworth01 talk objective closed index=" + TalkObjective + " stage=" + EffectiveStage())
+    endif
+EndFunction
+
+Function CheckCodsworthApproach(Actor player)
+{The first approach, from the 1 s tick while the quest runs. Inside TalkObjectiveRadius of Codsworth himself: "Go home" is
+ ticked and "Talk to Codsworth" shown, once (only when the plugin carries that objective). Inside GreetRadius: Codsworth
+ starts the first talk himself, once, by the same activation the player's E press makes (the talk object when it stands,
+ else Codsworth), so the talk that opens is the one the E press opens. Never while a talk is open or pending, in a fight,
+ with the movement controls off, or once any talk has been seen.}
+    if completed || concordCleared || player == None || player.IsInInterior() || IsWarfareMode()
+        return
+    endif
+    Actor cods = ResolveCodsworth()
+    if cods == None || cods.IsDisabled() || cods.IsDead() || !cods.Is3DLoaded()
+        return
+    endif
+    float d = player.GetDistance(cods)                     ; float max in another world
+    if d > TalkObjectiveRadius
+        return
+    endif
+    if !approachObjectiveDone
+        approachObjectiveDone = True
+        if TalkObjective > 0 && EffectiveStage() < 20
+            SetObjectiveCompleted(10)
+            SetObjectiveDisplayed(TalkObjective, True, True)
+        endif
+        Trace("codsworth01 approach objective d=" + d + " radius=" + TalkObjectiveRadius + " talk_objective=" + TalkObjective)
+    endif
+    if !GreetOnApproach || approachGreetDone || d > GreetRadius
+        return
+    endif
+    if talkActivateBusy
+        approachGreetDone = True                           ; fix1: the player's own E press is opening the talk now
+        Trace("codsworth01 approach greet skipped reason=activation_in_flight d=" + d)
+        return
+    endif
+    if dialogueSeen || EffectiveStage() >= 20
+        approachGreetDone = True                           ; the player talked first: nothing to start
+        Trace("codsworth01 approach greet skipped reason=player_talked_first d=" + d)
+        return
+    endif
+    if talkBoxOpen || dialogueMenuOpen || sceneTalkPending || s3Stage50Pending
+        return
+    endif
+    if player.IsInCombat() || !Game.IsMovementControlsEnabled()
+        return
+    endif
+    approachGreetDone = True
+    ObjectReference target = cods
+    string via = "actor"
+    if talkProxy != None && !talkProxy.IsDeleted() && !talkProxy.IsDisabled()
+        target = talkProxy
+        via = "proxy"
+    endif
+    float nearFor = -1.0
+    if nearTickOn
+        nearFor = Utility.GetCurrentRealTime() - nearTickOnAt
+    endif
+    Trace("codsworth01 approach greet d=" + d + " radius=" + GreetRadius + " via=" + via + " near_tick=" + nearTickOn + " near_ticks=" + nearTickCount + " near_s=" + nearFor)
+    target.Activate(player, False)
+EndFunction
+
+Function GuardCodsworthGround(Actor player)
+{Codsworth's written height is the ground's own height at his spot (within a centimetre of the converted land), so a body
+ that loads there starts in the surface and can drop through it. Once per session, when his body is first loaded at his
+ spot, he is set GroundLift above his written height; whenever he is found FallDrop under it he is counted, logged and put
+ back GroundLift above it (at the house he is walking to during the search). Only in his own yard (GroundYardRadius), or
+ during the search, so a Codsworth who walks elsewhere later is left alone. The first GroundSampleLines passes with his
+ body loaded write his height: that line is what a game row reads.}
+    if GroundLift <= 0.0 || player == None || player.IsInInterior()
+        return
+    endif
+    Actor cods = ResolveCodsworth()
+    if cods == None || cods.IsDisabled() || cods.IsDead()
+        return
+    endif
+    if player.GetDistance(cods) > GroundWatchRadius        ; float max in another world
+        return
+    endif
+    float tx = CodsworthLocalX + MergeOffsetX
+    float ty = CodsworthLocalY + MergeOffsetY
+    float tz = CodsworthLocalZ
+    float cx = cods.GetPositionX()
+    float cy = cods.GetPositionY()
+    float cz = cods.GetPositionZ()
+    float ex = cx - tx
+    float ey = cy - ty
+    bool walking = IsS3HouseWalkActive()
+    bool inYard = ex * ex + ey * ey <= GroundYardRadius * GroundYardRadius
+    if !inYard && !walking
+        return
+    endif
+    bool loaded = cods.Is3DLoaded()
+    if cz < tz - FallDrop
+        groundFalls += 1
+        float rx = tx
+        float ry = ty
+        float rz = tz
+        if walking
+            rx = S3House1X
+            ry = S3House1Y
+            rz = S3House1Z
+            if s3House1Cleared
+                rx = S3House2X
+                ry = S3House2Y
+                rz = S3House2Z
+            endif
+        endif
+        cods.SetPosition(rx, ry, rz + GroundLift)
+        groundLifted = True
+        Trace("codsworth01 ground fell z=" + cz + " written_z=" + tz + " drop=" + (tz - cz) + " falls=" + groundFalls + " walking=" + walking + " loaded=" + loaded + " put_back=" + rx + " " + ry + " " + (rz + GroundLift))
+        return
+    endif
+    if !loaded
+        return
+    endif
+    if !groundLifted && !walking && ex * ex + ey * ey <= 1.0 && cz < tz + GroundLift * 0.5
+        groundLifted = True
+        cods.SetPosition(cx, cy, tz + GroundLift)
+        Trace("codsworth01 ground lift from_z=" + cz + " to_z=" + (tz + GroundLift) + " written_z=" + tz + " reason=first_3d")
+        return
+    endif
+    if groundSamples < GroundSampleLines
+        groundSamples += 1
+        Trace("codsworth01 ground sample n=" + groundSamples + " z=" + cz + " written_z=" + tz + " dz=" + (cz - tz) + " lifted=" + groundLifted + " falls=" + groundFalls + " walking=" + walking + " player_d=" + player.GetDistance(cods))
+    endif
 EndFunction

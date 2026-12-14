@@ -164,15 +164,18 @@ class CheckMapMarkers(unittest.TestCase):
         self.ids = {"bases": {}, "refs": {}, "map_markers": {"W": "000900"},
                     "map_marker_refs": {"W": {t: f"{0x900 + k:06X}" for k, t in enumerate(tags)}}}
 
-    def recs(self, lcsr_tail=map_markers.LCSR_TAIL, lcid=False, flags=0x400, late_other=False):
+    def recs(self, lcsr_tail=map_markers.LCSR_TAIL, lcid=False, flags=0x400, late_other=False, template_radius=False):
         recs = [{"sig": "WRLD", "fid": OWN | 0x803, "flags": 0, "fields": [(b"EDID", z("W"))]},
                 {"sig": "REFR", "fid": OWN | 0x810, "flags": 0, "fields": []}]
         rows, lcids = [], []
         for k, m in enumerate(self.ov["map_markers"]):
             fid = OWN | 0x900 + k
+            # the discovery radius as the writer writes it: the entry's own, else the template's (trace-world lane)
+            radius = map_markers.TEMPLATE_RADIUS_M if template_radius else m.get("radius", map_markers.TEMPLATE_RADIUS_M)
             recs.append({"sig": "REFR", "fid": fid, "flags": flags, "fields": [
                 (b"EDID", z("WMapMarker" + m["tag"])), (b"NAME", struct.pack("<I", map_markers.MAPMARKER_STAT)),
-                (b"DATA", struct.pack("<6f", *m["pos"], 0, 0, 0)), (b"XMRK", b"")]})
+                (b"DATA", struct.pack("<6f", *m["pos"], 0, 0, 0)), (b"XMRK", b""),
+                (b"XRDS", struct.pack("<f", radius))]})
             rows.append(struct.pack("<5I", map_markers.MAPMARKER_REF_TYPE, fid, OWN | 0x803,
                                     struct.unpack("<I", struct.pack("<hh", m["cell"][1], m["cell"][0]))[0], lcsr_tail))
             lcids.append(fid)
@@ -187,6 +190,12 @@ class CheckMapMarkers(unittest.TestCase):
     def test_written_chain_passes(self):
         self.assertEqual(mk.map_marker_problems(self.recs(), 1, self.ov, self.ids), [])
         self.assertEqual(mk.map_marker_ids(self.ids), {0x900, 0x901, 0x902, 0x903})
+
+    def test_a_plugin_left_at_the_templates_radius_fails(self):
+        # the build before the trace-world lane: every marker 30 m, so Sanctuary (50 m) and Red Rocket (25.7 m) are named
+        problems = mk.map_marker_problems(self.recs(template_radius=True), 1, self.ov, self.ids)
+        self.assertEqual(sorted(p.split(":")[0] for p in problems), ["RedRocket", "Sanctuary"])
+        self.assertTrue(all("discovery radius" in p for p in problems))
 
     def test_zero_tail_fails(self):
         self.assertTrue(mk.map_marker_problems(self.recs(lcsr_tail=0), 1, self.ov, self.ids))

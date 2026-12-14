@@ -2162,7 +2162,7 @@ class V2MissionTalkTests(unittest.TestCase):
             "ProxyScale": 1.6,
             "ProxyResyncDrift": 0.25,
             "MinTalkCameraDistance": 1.65,
-            "SafeTalkCameraDistance": 1.85,
+            "SafeTalkCameraDistance": 1.85, "CameraGuardInside": 0.75,
             "SceneOpenCheckSeconds": 1.5,
             "SceneMaxWaitChecks": 16,
             "MaxSceneRestarts": 3,
@@ -2174,6 +2174,8 @@ class V2MissionTalkTests(unittest.TestCase):
             "codsworthTalkReloaded": False,
             "concordCleared": False,
             "sceneTalkPending": False,
+            "talkActivateBusy": False, "talkActivateBusyAt": 0.0, "TalkActivateBusyMax": 5.0, "TalkLeaveRadius": 15.0,
+            "IsPlayerWithCodsworth": lambda _radius: True,     # fix1: the player stands with Codsworth here
             "sceneMenuOpened": False,
             "scenePhase1Entered": False,
             "scenePhase1At": 0.0,
@@ -2231,6 +2233,7 @@ class V2MissionTalkTests(unittest.TestCase):
             "CancelTimer": lambda *_: None,
             "RegisterForRemoteEvent": lambda obj, ev: c_regs.append((obj, ev)),
             "RegisterForMenuOpenCloseEvent": lambda *_: None,
+            "Utility": SimpleNamespace(GetCurrentRealTime=lambda: 100.0),     # fix1: the activation's safety clock
             "Game": SimpleNamespace(
                 GetPlayer=lambda: player,
                 GetFormFromFile=lambda fid, plg: min00_obj if (fid, plg) == (0x000800, "FO4SFMission.esm") else None,
@@ -2243,7 +2246,8 @@ class V2MissionTalkTests(unittest.TestCase):
              "ResolveCodsworthPostScene", "ResolveActiveCodsworthScene", "ShouldUseMessageBox",
              "EnsureCodsworthAlias", "EnsureKeeperCodsworthAlias", "RegisterCodsworthSceneEvents",
              "BindCodsworthActivation", "EnsureTalkProxy", "AdvanceTo", "IsWarfareMode",
-             "RestartOrFailCodsworthScene", "ObjectReference.OnActivate", "RunCodsworthTalk", "SyncProgress"),
+             "RestartOrFailCodsworthScene", "ObjectReference.OnActivate", "HandleTalkActivate", "RunCodsworthTalk",
+             "SyncProgress"),
             ("dialogueSeen", "dialogueMenuOpen", "talkBoxOpen", "talkSessionId", "codsworthTalkReloaded",
              "concordCleared", "sceneTalkPending", "sceneMenuOpened", "scenePhase1Entered", "scenePhase1At",
              "sceneCheckTicks", "sceneRestartCount", "ownSceneStopPending", "sceneAttemptStartedAt",
@@ -2252,7 +2256,8 @@ class V2MissionTalkTests(unittest.TestCase):
              "choice1Seen", "choice2Seen", "choice3Seen", "choice4Seen", "choicesCount", "completed",
              "s3CreatureSlotEmpty", "s3EmptyLogged", "s3Stage50SceneStarted",
              "s3Stage50Retries", "s3Stage50MenuOpened", "s3Stage50AttemptOpened", "s3Stage50Pending",
-             "s3Stage50Restarting", "s3Stage50Phase1", "s3Stage50Phase1At", "s3Stage50CheckTicks"),
+             "s3Stage50Restarting", "s3Stage50Phase1", "s3Stage50Phase1At", "s3Stage50CheckTicks",
+             "talkActivateBusy", "talkActivateBusyAt"),
         )
         exec(compile(c_code, "FO4SF_Codsworth01Quest.psc", "exec"), c_ns)
 
@@ -2695,7 +2700,7 @@ class A1dRealTalkTests(unittest.TestCase):
             "ProxyScale": 1.6,
             "ProxyResyncDrift": 0.25,
             "MinTalkCameraDistance": 1.65,
-            "SafeTalkCameraDistance": 1.85,
+            "SafeTalkCameraDistance": 1.85, "CameraGuardInside": 0.75,
             "SceneOpenCheckSeconds": 1.5,
             "SceneMaxWaitChecks": 16,
             "MaxSceneRestarts": 3,
@@ -2707,6 +2712,8 @@ class A1dRealTalkTests(unittest.TestCase):
             "codsworthTalkReloaded": False,
             "concordCleared": False,
             "sceneTalkPending": False,
+            "talkActivateBusy": False, "talkActivateBusyAt": 0.0, "TalkActivateBusyMax": 5.0, "TalkLeaveRadius": 15.0,
+            "IsPlayerWithCodsworth": lambda _radius: True,     # fix1: the player stands with Codsworth here
             "sceneMenuOpened": False,
             "scenePhase1Entered": False,
             "scenePhase1At": 0.0,
@@ -2797,7 +2804,7 @@ class A1dRealTalkTests(unittest.TestCase):
              "ClearObjectiveOnConcordStart", "AdvanceTo", "IsWarfareMode", "Actor.OnPlayerLoadGame",
              "OnMenuOpenCloseEvent", "EnsureSafeCodsworthCameraDistance", "RestartOrFailCodsworthScene",
              "Scene.OnBegin", "Scene.OnPhaseBegin", "Scene.OnEnd", "CheckCodsworthSceneOpen",
-             "ObjectReference.OnActivate", "RunCodsworthTalk", "OnStageSet", "SyncProgress"),
+             "ObjectReference.OnActivate", "HandleTalkActivate", "RunCodsworthTalk", "OnStageSet", "SyncProgress"),
             ("dialogueSeen", "dialogueMenuOpen", "talkBoxOpen", "talkSessionId", "codsworthTalkReloaded",
              "concordCleared", "sceneTalkPending", "sceneMenuOpened", "scenePhase1Entered", "scenePhase1At",
              "sceneCheckTicks", "sceneRestartCount", "ownSceneStopPending", "sceneAttemptStartedAt",
@@ -2806,7 +2813,8 @@ class A1dRealTalkTests(unittest.TestCase):
              "choice1Seen", "choice2Seen", "choice3Seen", "choice4Seen", "choicesCount", "completed",
              "s3CreatureSlotEmpty", "s3EmptyLogged", "s3Stage50SceneStarted",
              "s3Stage50Retries", "s3Stage50MenuOpened", "s3Stage50AttemptOpened", "s3Stage50Pending",
-             "s3Stage50Restarting", "s3Stage50Phase1", "s3Stage50Phase1At", "s3Stage50CheckTicks"),
+             "s3Stage50Restarting", "s3Stage50Phase1", "s3Stage50Phase1At", "s3Stage50CheckTicks",
+             "talkActivateBusy", "talkActivateBusyAt"),
         )
         exec(compile(c_code, "FO4SF_Codsworth01Quest.psc", "exec"), c_ns)
 

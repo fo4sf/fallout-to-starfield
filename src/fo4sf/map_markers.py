@@ -134,6 +134,15 @@ COMMONWEALTH_MARKERS = (
     ("Concord", "Concord", 0x00082138, -60286.01, 72977.79),
 )
 EDGE_KEEP_M = 200.0     # two cells inside the overlay, as the ray plans keep their probes
+# How close the player must come for the game to discover the place (the marker's radius, metres). The template marker's
+# own value is 30 m, which every marker got (trace-world lane, 13 Dec 2026: Sanctuary and Red Rocket never discovered on
+# the owner's walk). Fallout 4's own radii for the two places the opening walks into, in FO4 units / 70; a tag not named
+# here keeps the template's 30 m (Vault 111 stays 30 m: the lift exit's "only Vault 111 in range" arithmetic uses it).
+TEMPLATE_RADIUS_M = 30.0
+DISCOVERY_RADIUS_M = {
+    "Sanctuary": 3500.0 / FO4_UNITS_PER_M,      # 50.0 m
+    "RedRocket": 1800.0 / FO4_UNITS_PER_M,      # 25.71 m
+}
 
 
 def sf_cell(x, y, cell_m=100.0):
@@ -159,8 +168,11 @@ def overlay_markers(spawn, bounds_m, ground, markers=COMMONWEALTH_MARKERS, keep=
             z = float(ground(x, y))
         # an exported marker carries its FO4 type id as a sixth element; the core's fixed four are typed by tag
         sf_type = starfield_type(rest[0]) if rest else fixed_marker_type(tag)
-        out.append({"tag": tag, "name": name, "src": f"{src:06X}:Fallout4.esm",
-                    "pos": [round(x, 4), round(y, 4), round(z, 4)], "cell": sf_cell(x, y), "type": sf_type})
+        entry = {"tag": tag, "name": name, "src": f"{src:06X}:Fallout4.esm",
+                 "pos": [round(x, 4), round(y, 4), round(z, 4)], "cell": sf_cell(x, y), "type": sf_type}
+        if not rest and tag in DISCOVERY_RADIUS_M:           # the core's fixed four only (an exported row has no tag of ours)
+            entry["radius"] = round(DISCOVERY_RADIUS_M[tag], 4)
+        out.append(entry)
     if len({m["tag"] for m in out}) != len(out):
         raise ValueError("map marker tags repeat")
     return out

@@ -249,6 +249,7 @@ Event OnTimer(int aiTimerID)
             endif
         else
             if UseDestinationPosition
+                Log("FO4SF_LOADDOOR player_move by=door_own_timer kind=SetPosition tag=" + DoorTag + " dir=" + Direction + " to=" + activeTx + " " + activeTy + " " + activeTz)
                 if activeIsOut
                     FO4SF_Placement.HoldPlainBlackFrame()
                     FO4SF_Placement.SetPlayerMergedPosition(player, activeTx, activeTy, activeTz, DestinationHeading, 0.0, 0.0, "loaddoor_" + DoorTag, LogName)
@@ -293,6 +294,7 @@ Event OnTimer(int aiTimerID)
             activeAnchor = retryAnchor
             activeAnchorCell = retryAnchor.GetParentCell()
         endif
+        Log("FO4SF_LOADDOOR player_move by=door_own_timer kind=MoveTo tag=" + DoorTag + " dir=" + Direction + " anchor=" + activeAnchor)
         if activeIsOut
             bool retryMoveOk = FO4SF_Placement.MovePlayerToExteriorAnchor(player, activeAnchor, "loaddoor_" + DoorTag, LogName, true)
             if !retryMoveOk
