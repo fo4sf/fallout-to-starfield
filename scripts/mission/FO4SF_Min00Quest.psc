@@ -3385,9 +3385,10 @@ Function ReplayS7Events(string who)
 EndFunction
 
 bool Function IsOnMuseumRoof(Actor player)
-{A plain box around the museum roof in the merged frame. Fallout 4 uses a trigger box whose edges were not read
- (UNPROVEN); its one known point: the "left the roof" stage fired at local (-816.6, 995.2, 98.2), n=2344-2345,
- after the minigun was taken at local (-803.6, 984.1), n=2316. The north-west edge here lies between the two.}
+{A plain box around the museum roof in the merged frame: the fix1 test, kept for a plugin built before the
+ street fight's own data (fix2 reads Fallout 4's own boxes from the plugin, UpdateS7FightTriggers). Its one known
+ point then: the "left the roof" stage fired at local (-816.6, 995.2, 98.2), n=2344-2345, after the minigun was
+ taken at local (-803.6, 984.1), n=2316. The north-west edge here lies between the two.}
     if player == None || player.IsInInterior()
         return False
     endif
@@ -3398,8 +3399,9 @@ bool Function IsOnMuseumRoof(Actor player)
 EndFunction
 
 int Function S7HostilesAlive()
-{Every hostile this mission tracks that is still alive: the street raiders and the museum raiders. The second
- street wave and the Deathclaw are not built yet (PARITY.md MI-05); when they are, they are counted here.}
+{Every raider this mission tracks that is still alive: the first street raiders, the museum raiders and the
+ street fight's raiders (the plugin's own five, or the fix1 copies). The Deathclaw is counted apart
+ (S7DeathclawDone).}
     int alive = 0
     int i = 0
     if Raiders != None
@@ -3706,16 +3708,15 @@ Function UpdateS7Deathclaw(Actor player)
 EndFunction
 
 Function NoteS7FightHalfDone(int alive, bool clawDone)
-{Fallout 4 shows "Clear Concord of Hostiles" again when one half of the fight is over and the other is not
- (QF_Min00 stages 70 and 75). One line and one reminder each, at most once.}
+{One half of the fight is over and the other is not (QF_Min00 stages 70 and 75). Fallout 4 shows "Clear Concord
+ of Hostiles" again at that moment; ours does not (every objective line of this mission is shown once, through
+ the shared toast helper), so this is one log line each, at most once.}
     if clawDone && s7ClawPlaced && alive > 0 && !s7ClawDeadLogged
         s7ClawDeadLogged = True
-        SetObjectiveDisplayed(120, True, True)
-        Trace("s7 deathclaw_dead raiders_alive=" + alive + " objective_120=shown_again fo4_stage=75")
+        Trace("s7 deathclaw_dead raiders_alive=" + alive + " objective_120=not_shown_again fo4_stage=75")
     elseif !clawDone && s7ClawTriggered && alive == 0 && !s7RaidersDeadLogged
         s7RaidersDeadLogged = True
-        SetObjectiveDisplayed(120, True, True)
-        Trace("s7 raiders_dead deathclaw_alive=true objective_120=shown_again fo4_stage=70")
+        Trace("s7 raiders_dead deathclaw_alive=true objective_120=not_shown_again fo4_stage=70")
     endif
 EndFunction
 
@@ -3887,7 +3888,9 @@ Function UpdateS7RoofSteps(Actor player)
     ; was never taken, or whose prop could not be found, must not stall the mission: 60 goes on as well as 65.
     ; fix1: the count is only read once the street wave has been tried (made, or failed with a line), so the
     ; step cannot tick over an empty street in the second the roof is left.
-    if (s6FullStage >= 60 || fight) && s7LeftRoof && !s7HostilesCleared && s7WaveSpawned
+    ; fix2: with the plugin's own fight the roof need not have been left (Fallout 4 ends the step on the kills
+    ; alone: a player who shoots all of them from the roof is done).
+    if (s6FullStage >= 60 || fight) && (s7LeftRoof || fight) && !s7HostilesCleared && s7WaveSpawned
         int alive = S7HostilesAlive()
         if fight
             NoteS7FightHalfDone(alive, clawDone)

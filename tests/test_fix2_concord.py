@@ -261,6 +261,43 @@ class RaidersComeByTheBox(unittest.TestCase):
         self.assertEqual(len(mh.armed), 10)
 
 
+class ShotFromTheRoof(unittest.TestCase):
+    """Fallout 4 ends the step on the kills alone: the roof need not be left."""
+
+    def test_all_five_killed_from_the_roof_end_the_step_there(self):
+        mh = _mission()
+        _at(mh, AT_GUN)
+        _tick(mh)
+        ns = mh.ns
+        for a in mh.fight[:4]:
+            a.dead = True
+        _tick(mh)
+        self.assertEqual(ns["s6FullStage"], 65)
+        mh.fight[4].dead = True
+        _tick(mh)
+        self.assertFalse(ns["s7LeftRoof"])
+        self.assertEqual(len(_has(mh, "s7 deathclaw trigger why=raiders_dead")), 1)
+        self.assertEqual(ns["s6FullStage"], 80)
+
+    def test_with_a_deathclaw_it_still_has_to_die(self):
+        mh = _mission(claw=True)
+        _at(mh, AT_GUN)
+        _tick(mh)
+        for a in mh.fight:
+            a.dead = True
+        _tick(mh, 3)
+        self.assertTrue(mh.ns["s7ClawPlaced"])
+        self.assertEqual(mh.ns["s6FullStage"], 65)
+        mh.claw.dead = True
+        _tick(mh)
+        self.assertEqual(mh.ns["s6FullStage"], 80)
+
+    def test_nothing_ends_before_the_raiders_were_switched_on(self):
+        mh = _mission()
+        _tick(mh, 10)                                                           # on the roof, never at the gun
+        self.assertEqual(mh.ns["s6FullStage"], 65)
+
+
 class WalkingBackDownThroughTheMuseum(unittest.TestCase):
     """Going indoors from the roof counts as leaving (as a trigger's leave event does); the raiders wait for the
     player to come out. fix1 gave up after 30 s and ticked the step."""
@@ -394,7 +431,7 @@ class TheDeathclaw(unittest.TestCase):
         _tick(mh, 3)
         self.assertEqual(ns["s6FullStage"], 65)
         self.assertEqual(len(_has(mh, "s7 raiders_dead deathclaw_alive=true")), 1)
-        self.assertEqual(mh.obj_disp.count(120), 2)                             # shown again once, as Fallout 4 does
+        self.assertEqual(mh.obj_disp.count(120), 1)                             # every line of this mission is shown once
         mh.claw.dead = True
         _tick(mh)
         self.assertEqual(ns["s6FullStage"], 80)
