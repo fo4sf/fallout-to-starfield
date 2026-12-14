@@ -83,15 +83,17 @@ bug OPEN-02: the door must never wait on the plug-in animation).
 ### Lift ride and arrival at the top (`PrepareForLiftPlatform`, `BeginLiftHold`, `BeginArrivalBeat`, `FinishArrivalBeat`)
 
 The hidden trip of D-WORLD-22 is unchanged: it still runs under the held black, the game's location discovery is still
-released after the fade in and the platform rise, and stage 200 still follows that release. The beat only makes the
-landing check wait longer before the release.
+released after the fade in, and stage 200 still follows that release. Since fix1 (14 Dec 2026) the release comes at the
+end of the 8.9 s beat on the first exit, whether or not our platform has finished rising (before: after the rise, which
+made the lock 15.7 s in the owner's run of 13 Dec).
 
 | behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
 |---|---|---|---|---|
 | stepping on the platform | weapon away, first person, controls off before the box (n=1433 to n=1436; lift script) | first person and weapon away when the box is asked for; the controls go off when the ride is accepted, not at the box | PORT of weapon and camera. DEVIATION: our hold starts at "Continue", so a refused ride never leaves a hold behind | none yet |
 | controls during the ride | move, fight, camera switch, menu, activate, VATS, jump, favourites OFF; look and sneak on (n=1436) | the same set off (`BeginSceneHold` kind 3; jump goes with movement in Starfield) | PORT | none yet |
 | controls at the top | everything off, also look and sneak, from the load to the end of the clip (n=1458 to n=1469) | everything off from the black lifting to the end of the beat (`ArrivalBeatLockLook`); under the black the ride's set stays | PORT. Gap: look is locked later than in Fallout 4 (the black hides the difference) | none yet |
-| the ride-up clip | 8.9 s in first person after the black lifts: shaft, hatch to white, hand shields the eyes (n=1461 to n=1462; frames) | no clip. The player stays locked in first person for 8.9 s (`ArrivalBeatSeconds`) while our platform rises; if the rise takes longer than 8.9 s the hold lasts to the end of the rise | DEVIATION, stand-in S-47 | none yet |
+| the ride-up clip | 8.9 s in first person after the black lifts: shaft, hatch to white, hand shields the eyes (n=1461 to n=1462; frames) | no clip. The player stays locked in first person for 8.9 s (`ArrivalBeatSeconds`) while our platform rises. fix1 (14 Dec): the 8.9 s decide; with `ArrivalLandDuringRise` (default on) the landing and the controls come at the beat's end (timer 13) even when our platform clip (11.7 s) still runs under the floor box, and the player is not put back on the pad when it ends. Switch off = the hold lasts to the end of the rise, as before | DEVIATION, stand-ins S-47 and S-58. Fallout 4 also gives control before its platform clip ends (about a second; ours about 2 to 3 s) | fix1 second reader, offline tests; not run in game |
+| the black lifting | one black with one loading screen inside it; the picture returns after the load | the fade in is asked only when no LoadingMenu is open and the last close is 0.3 s old (`CompleteLandingFadeIn`, timer 14; after 6 s it is asked anyway); the beat counts from that moment. Our black holds four place changes with five to six loading menus (D-WORLD-22) | DEVIATION in length and count (the hidden trip), PORT of "no picture under a loading screen" | fix1 second reader, offline tests; not run in game |
 | objective "Exit Vault 111" | completed at the end of the clip (n=1463) | completed at stage 200, the end of the beat (it was stage 40, under the black) | PORT of the moment | none yet |
 | "Go home" | shown in the same instant (n=1463 to n=1466) | the landing quests start at stage 200, as before | PORT | none yet |
 | radio lines | three "signal found" lines as control returns (n=1466; frames); the stations appear on the RADIO page | two plain messages at stage 200 on the first exit; RADIO page untouched; the third line is not built (which quest gives it is UNPROVEN) | DEVIATION, stand-in S-48 | none yet |
