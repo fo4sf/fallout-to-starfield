@@ -743,7 +743,7 @@ class R11W1Tests(unittest.TestCase):
                 "_PStr": _PStr,
                 "Trace": logs.append,
                 "MinTalkCameraDistance": 1.65,
-                "SafeTalkCameraDistance": 1.85,
+                "SafeTalkCameraDistance": 1.85, "CameraGuardInside": 0.75,
                 "Math": SimpleNamespace(
                     Sqrt=math.sqrt,
                     Sin=lambda d: math.sin(math.radians(d)),

@@ -509,7 +509,11 @@ def _build_codsworth_harness(
         "s3EmptyLogged", "s3Stage50SceneStarted", "s3Stage50Retries", "s3Stage50MenuOpened", "s3Stage50AttemptOpened",
         "s3Stage50Pending", "s3Stage50Restarting", "s3Stage50Phase1", "s3Stage50Phase1At",
         "s3Stage50AttemptStartedAt", "s3Stage50CheckTicks", "ownSceneStopPending", "sceneAttemptStartedAt",
+        "s3WaitLoggedHouse", "s3Stage50WaitLogged",
     }
+    # fix1: a house and the second talk count only with the player near Codsworth. These cases have him there; a test
+    # that wants him away sets player_with["on"] = False (tests/test_fix1_world_codsworth.py runs the real rule).
+    player_with = {"on": True}
     ns = {
         "EnableS3HouseSearch": enable_s3,
         "Codsworth": cods_obj,
@@ -525,6 +529,15 @@ def _build_codsworth_harness(
         "CreaturePlugin": "FO4SF_RA5Creatures.esm",
         "CreatureBloatflyNpcId": 0x000809,
         "S3ArrivalRadius": 10.0,
+        "S3WitnessRadius": 20.0,
+        "S3TalkRadius": 6.0,
+        "TalkLeaveRadius": 15.0,
+        "s3WaitLoggedHouse": 0,
+        "s3Stage50WaitLogged": False,
+        "IsPlayerWithCodsworth": lambda _radius: player_with["on"],
+        "PlayerCodsworthDistance": lambda: 3.0,
+        "concordCleared": False,
+        "CloseSearchForConcordFirst": lambda: logs.append("codsworth01 search closed by=concord_first"),
         "S3House1X": -2313.44,
         "S3House1Y": -1372.02,
         "S3House1Z": 112.66,
@@ -630,6 +643,7 @@ def _build_codsworth_harness(
             "IsActorNearS3House",
             "GetCodsworthHouseDist",
             "IsArrivedAtS3House",
+            "NoteS3WaitsForPlayer",
             "StartS3House1Search",
             "StartS3House2Search",
             "RecordS3BloatflyKill",
@@ -646,7 +660,7 @@ def _build_codsworth_harness(
         state_vars,
         ns,
     )
-    return SimpleNamespace(ns=ns, logs=logs, stages=stages, obj_disp=obj_disp, obj_done=obj_done, timers=timers, min00=min00_q, state=quest_state, cods=cods_obj, player=player_actor, h1_marker=h1_marker, h2_marker=h2_marker, clock=clock, host_wb=host_wb)
+    return SimpleNamespace(ns=ns, logs=logs, stages=stages, obj_disp=obj_disp, obj_done=obj_done, timers=timers, min00=min00_q, state=quest_state, cods=cods_obj, player=player_actor, h1_marker=h1_marker, h2_marker=h2_marker, clock=clock, host_wb=host_wb, player_with=player_with)
 
 
 def _build_min00_harness(

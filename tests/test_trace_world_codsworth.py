@@ -75,6 +75,10 @@ def harness(**over):
         "dialogueMenuOpen": False, "sceneTalkPending": False, "s3Stage50Pending": False, "talkProxy": None,
         "approachObjectiveDone": False, "approachGreetDone": False, "talkObjectiveClosed": False,
         "groundLifted": False, "groundFalls": 0, "groundSamples": 0, "s3House1Cleared": False,
+        # fix1 (14 Dec): the names the approach and the tick gained; tests/test_fix1_world_codsworth.py covers them
+        "talkActivateBusy": False, "nearTickOn": False, "nearTicksLeft": 0, "nearTickCount": 0, "nearTickOnAt": 0.0,
+        "NearTickRadius": 30.0, "NearTickSeconds": 0.25,
+        "Utility": type("U", (), {"GetCurrentRealTime": staticmethod(lambda: 100.0)}),
         "GreetOnApproach": True, "GreetRadius": 5.0, "TalkObjectiveRadius": 16.6, "TalkObjective": 0,
         "GroundLift": 0.5, "FallDrop": 2.0, "GroundWatchRadius": 150.0, "GroundYardRadius": 30.0,
         "GroundSampleLines": 12, "CodsworthLocalX": -1146.709, "CodsworthLocalY": 1293.837,
@@ -212,13 +216,13 @@ class ApproachTests(unittest.TestCase):
     def test_the_lanes_own_tick_runs_the_checks_and_keeps_itself_going(self):
         ns, cods, log, objectives = harness()
         calls, timers = [], []
-        player = player_at(3.0)
+        player = player_at(40.0)                              # outside NearTickRadius: the plain 1 s cadence (fix1)
         ns["Game"] = type("G", (), {"GetPlayer": staticmethod(lambda: player),
                                     "IsMovementControlsEnabled": staticmethod(lambda: True)})
         ns["StartTimer"] = lambda seconds, timer_id: timers.append((seconds, timer_id))
         for name in ("GuardCodsworthGround", "CheckCodsworthApproach", "SyncTalkObjective"):
             ns[name] = (lambda n: (lambda *a: calls.append(n)))(name)
-        psc_mini.load(script(), ("WorldTick",), ns)
+        psc_mini.load(script(), ("WorldTick", "NearApproachTick", "UpdateNearTick"), ns)
         ns["WorldTick"]()
         self.assertEqual(calls, ["GuardCodsworthGround", "CheckCodsworthApproach", "SyncTalkObjective"])
         self.assertEqual(timers, [(1.0, 7)])
