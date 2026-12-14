@@ -456,7 +456,11 @@ EndFunction
 
 Function KeepNoFallPerk(Actor p)
     {Run by the 1 s check. In the suit the perk must be on; if something took it away (a race change, a load),
-     it is put back and one line says so. Out of the suit nothing is done here.}
+     it is put back and one line says so. Out of the suit nothing is done here.
+     Every call on the player lets other work of this script run in between, an exit included. So the suit state
+     is looked at again right before the perk is added, and once more after: a perk added while the player was
+     leaving is taken off again (second reader, fix2). Without this the player could keep the fall rule out of
+     the suit until the next entry.}
     if p == None || !InSuit
         return
     endif
@@ -465,7 +469,15 @@ Function KeepNoFallPerk(Actor p)
         return
     endif
     if !p.HasPerk(nf)
+        if !InSuit
+            return
+        endif
         p.AddPerk(nf, false)
+        if !InSuit
+            p.RemovePerk(nf)
+            Trace("no_fall readd_undone reason=left_suit_meanwhile has=" + p.HasPerk(nf))
+            return
+        endif
         Trace("no_fall lost_and_readded has=" + p.HasPerk(nf))
     endif
 EndFunction
@@ -839,6 +851,9 @@ Function StandFrameAtExit(Actor p)
     float ax = Math.sin(h) * EXIT_FRAME_AHEAD
     float ay = Math.cos(h) * EXIT_FRAME_AHEAD
     ActiveFrameRef.MoveTo(p, ax, ay, 0.0, true, false)
+    ; MoveTo copies all of the player's turn, the look up or down too. The frame stands upright and takes only
+    ; the player's heading (second reader, fix2; the roof frame is set the same way in PlaceRoofFrame).
+    ActiveFrameRef.SetAngle(0.0, 0.0, h)
     if IsWorldFrame(ActiveFrameRef)
         AdoptWorldFrame(ActiveFrameRef)
     endif

@@ -476,6 +476,14 @@ class FrameLeftInFront(unittest.TestCase):
         h.ns["RequestExit"]("test")
         self.assertEqual((h.player.x, h.player.y, h.player.heading), (-2050.0, -1650.0, 123.0))
 
+    def test_the_frame_stands_upright_when_the_player_looks_down(self):
+        # Second reader: MoveTo with "match rotation" copies the look pitch as well; the frame must not tip over.
+        h = _in_suit()
+        h.player.heading, h.player.pitch = 77.0, 35.0
+        self.assertTrue(h.ns["RequestExit"]("test"))
+        self.assertEqual(getattr(h.frame, "pitch", 0.0), 0.0)
+        self.assertAlmostEqual(h.frame.heading, 77.0)
+
     def test_exit_order_pieces_race_frame_outfit_core(self):
         body = r11._extract_fn(t._port_source(), "ExitSuit")[1]
         order = [body.index(word) for word in ("RemoveAllPaPieces(p)", "p.SetRace(OrigRace)", "StandFrameAtExit(p)",
@@ -579,6 +587,32 @@ class FallRule(unittest.TestCase):
         h.poll(3)
         self.assertEqual(h.player.perks, set())
         self.assertEqual(_lines(h, "no_fall lost_and_readded"), [])
+
+    def test_an_exit_that_runs_during_the_check_does_not_leave_the_perk_on(self):
+        # Second reader: a call on the player lets an exit run in between. Two moments are tried: the exit lands
+        # while the check asks "has the perk?", and while it adds the perk.
+        for moment in ("asking", "adding"):
+            h, perk = self._port()
+            h.ns["InSuit"] = True
+
+            def leave():
+                h.ns["InSuit"] = False
+                h.player.perks.discard(perk)                       # the exit's own "perk off"
+
+            def has(pk, moment=moment, h=h, leave=leave):
+                if moment == "asking" and h.ns["InSuit"]:
+                    leave()
+                return pk in h.player.perks
+
+            def add(pk, _notify=False, moment=moment, h=h, leave=leave):
+                if moment == "adding" and h.ns["InSuit"]:
+                    leave()
+                h.player.perks.add(pk)
+
+            h.player.HasPerk, h.player.AddPerk = has, add
+            h.ns["KeepNoFallPerk"](h.player)
+            self.assertEqual(h.player.perks, set(), moment)
+            self.assertEqual(_lines(h, "no_fall lost_and_readded"), [], moment)
 
     def test_the_plugin_builder_sets_falling_damage_to_nothing(self):
         text = PROGRAM_CS.read_text(encoding="utf-8")

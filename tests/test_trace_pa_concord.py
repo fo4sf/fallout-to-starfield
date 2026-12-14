@@ -91,7 +91,8 @@ class _Ref:
     def GetAngleZ(self):
         return self.heading
 
-    def SetAngle(self, _x, _y, z):
+    def SetAngle(self, x, _y, z):
+        self.pitch = float(x)
         self.heading = float(z)
 
     def MoveTo(self, target, ox=0.0, oy=0.0, oz=0.0, match_rotation=True, _rotate_offset=False):
@@ -99,6 +100,7 @@ class _Ref:
         self.world, self.interior, self.cell = target.world, target.interior, target.cell
         if match_rotation:
             self.heading = target.heading
+            self.pitch = getattr(target, "pitch", 0.0)             # the look up or down comes along too
 
     def PlaceAtMe(self, base, _count=1, _persist=False, disabled=False, *_rest):
         r = _Ref(f"placed_{getattr(base, 'name', base)}", self.x, self.y, self.z, self.world, self.interior, self.cell, base)
