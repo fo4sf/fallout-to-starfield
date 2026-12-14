@@ -469,6 +469,20 @@
       "constant": false
     },
     {
+      "id": "0x000869",
+      "type": "GLOB",
+      "edid": "FO4SF_PipboyOpenRequest",
+      "default": 0.0,
+      "constant": false
+    },
+    {
+      "id": "0x00086A",
+      "type": "GLOB",
+      "edid": "FO4SF_PipboyKeyHold",
+      "default": 0.0,
+      "constant": false
+    },
+    {
       "id": "0x000870",
       "type": "GLOB",
       "edid": "FO4SF_GameMode",

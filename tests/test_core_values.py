@@ -30,9 +30,9 @@ from fo4sf.core.cross_plugin_check import (  # noqa: E402
 )
 
 # parity not applicable: ordered by S1, A6, A12, B8, H00, N2, and G5 (0x000865..0x000868 + start/mode GLOBs 0x000870..0x000879 + SpecialMenuPending 0x000880..0x000887 + H00 suspect GLOBs 0x000890..0x000897)
-PINNED_CORE_VALUES_PLAYER_SHA256 = "7412912f53bd472d02b4f5cdbf5bf39e91d30347235e4d950089fc36851aa15b"
+PINNED_CORE_VALUES_PLAYER_SHA256 = "aee98eab37503a7030b36a7187557940d0221391d1e1681cd1a71203115b6e69"
 # parity not applicable: ordered by S1, A5, A6, A12, B8, H00, N2, and G5 (test profile builds FO4SFCoreValues.esm with --test-mode 1)
-PINNED_CORE_VALUES_TEST_SHA256 = "637fbd85ce04d17b44816a46e4b1789c2c0fa32fd68c6574a86f0558756adf46"
+PINNED_CORE_VALUES_TEST_SHA256 = "806822d0320141291b8ac4b3546efa22c31d68afd392858dad469fbbba1210e0"
 
 
 def _sha256_file(path: str) -> str:
@@ -120,7 +120,14 @@ class CoreValuesSchemaTests(unittest.TestCase):
             self.assertEqual(by_edid[ed].record_type, "GLOB")
             self.assertEqual(by_edid[ed].default, 0.0)
             self.assertFalse(by_edid[ed].constant)
-        self.assertEqual(len(records), 72)
+        # fix1 (14 Dec 2026): the Pip-Boy plugin's script route, FO4SF_PipboyOpenRequest (0x000869) and
+        # FO4SF_PipboyKeyHold (0x00086A), default 0.0, not constant
+        for ed, fid in (("FO4SF_PipboyOpenRequest", 0x000869), ("FO4SF_PipboyKeyHold", 0x00086A)):
+            self.assertEqual(core_form_id(ed), fid)
+            self.assertEqual(by_edid[ed].record_type, "GLOB")
+            self.assertEqual(by_edid[ed].default, 0.0)
+            self.assertFalse(by_edid[ed].constant)
+        self.assertEqual(len(records), 74)
 
     def test_start_mode_globals_owned_exclusively_by_core_values(self) -> None:
         catalog, problems = build_writer_catalog(ROOT)
