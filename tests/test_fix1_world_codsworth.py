@@ -82,6 +82,7 @@ def search_harness(**over):
         "CancelTimer": lambda timer_id: None,
         "CompleteS3AndPointToConcord": lambda: log.append("POINTED"),
         "CountDeadActors": lambda actors: 0,
+        "S3HideInsectsWhenEmpty": False,     # fix3: this harness keeps the pre-fix3 objectives (test_fix3_scripts)
     }
     cods.AllowPCDialogue = lambda on: None
     cods.BlockActivation = lambda a, b: None
@@ -97,7 +98,8 @@ def search_harness(**over):
     # the three helpers are loaded only where the script has them, so the cases below fail on the code before fix1 by
     # what it does (it advances and starts the talk at 425 m), not by a missing name
     names = [name for name in ("IsPlayerWithCodsworth", "PlayerCodsworthDistance", "NoteS3WaitsForPlayer",
-                               "CloseSearchForConcordFirst") if "Function " + name + "(" in text]
+                               "CloseSearchForConcordFirst", "InsectObjectiveHidden", "ShowInsectObjective",
+                               "CompleteInsectObjective") if "Function " + name + "(" in text]
     psc_mini.load(text, ["IsActorNearS3House", "GetCodsworthHouseDist", "IsArrivedAtS3House"] + names
                   + ["StartS3Stage50Scene", "RestartOrCompleteS3Stage50Scene", "UpdateS3HouseSearchProgress"], ns)
     return ns, cods, player, scene, log, stages

@@ -993,7 +993,8 @@ class R11Part3Slice1ATests(unittest.TestCase):
         from 2.9 km away (-3229, -4392, 261) on reload and KeepPreston with wfc01 rescue_dead, while disabled
         written-off raiders are skipped and .MoveTo( count remains exact 3."""
         m_psc = MIN00_PSC.read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\.MoveTo\(", m_psc)), 5, ".MoveTo( invariant broken!")
+        # fix3: the sixth is the home marker's own MoveTo (PlaceCodsworthHomeMarker), never Codsworth
+        self.assertEqual(len(re.findall(r"\.MoveTo\(", m_psc)), 6, ".MoveTo( invariant broken!")
 
         fo4_world = "WorldSpace<MarsPlanetWorld>"
         logs = []
