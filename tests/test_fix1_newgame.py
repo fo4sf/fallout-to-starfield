@@ -442,6 +442,56 @@ class Fault4PluginRouteTests(Harness):
         self.ns["RecoverSceneHoldOnLoad"]()
         self.assertEqual(hold.value, 0.0, "a load never leaves the Pip-Boy keys dead")
 
+    def test_a_long_hold_re_arms_the_plugins_thirty_seconds_and_no_refresh_outlives_the_hold(self):
+        """fix1 integration: the plugin gives its keys back 30 s after it first read the hold and counts again only
+        after it has read 0. The lift hold runs about 36 s: at 24 s the global drops to 0 for 0.4 s and comes back."""
+        hold = self.ns["PipboyKeyHoldGlobal"] = Glob(self.log, takes=False)
+        self.assertTrue(self.ns["BeginSceneHold"]("lift_ride", 3, 120.0))
+        self.assertEqual(hold.value, 1.0)
+        self.assertIn(("timer_start", 16, 24.0), self.log)
+        self.ns["RefreshPipboyKeyHold"](1)                    # timer 16
+        self.assertEqual(hold.value, 0.0, "the plugin must read 0 once to start its 30 s again")
+        self.assertIn(("timer_start", 17, 0.4), self.log)
+        self.ns["RefreshPipboyKeyHold"](2)                    # timer 17
+        self.assertEqual(hold.value, 1.0)
+        self.assertEqual(self.log.count(("timer_start", 16, 24.0)), 2, "and the next refresh is set")
+        self.assertTrue(self.held(), "the refresh never touches the hold itself")
+        # the hold ends inside the gap: the global stays 0 and timer 17 must not set it again
+        self.ns["RefreshPipboyKeyHold"](1)
+        self.ns["EndSceneHold"]("Landed")
+        self.assertIn(("timer_cancel", 16), self.log)
+        self.assertIn(("timer_cancel", 17), self.log)
+        self.ns["RefreshPipboyKeyHold"](2)                    # a timer that fires anyway
+        self.assertEqual(hold.value, 0.0, "no hold runs: the Pip-Boy keys stay free")
+        self.ns["RefreshPipboyKeyHold"](1)
+        self.assertEqual(hold.value, 0.0)
+        # a save made in a hold, loaded: the layer is gone, a refresh timer from the save writes nothing
+        self.assertTrue(self.ns["BeginSceneHold"]("pipboy_pickup", 1, 150.0))
+        self.ns["sceneHoldLayer"] = None
+        self.ns["RecoverSceneHoldOnLoad"]()
+        self.ns["RefreshPipboyKeyHold"](2)
+        self.assertEqual(hold.value, 0.0, "a load never leaves the Pip-Boy keys dead")
+        psc = read(PSC)
+        self.assertRegex(psc, r"(?m)^int Property PipboyOpenRequestId = 0x000869 Auto Const")
+        self.assertRegex(psc, r"(?m)^int Property PipboyKeyHoldId = 0x00086A Auto Const")
+        self.assertRegex(psc, r"(?m)^string Property PipboyOpenRequestPlugin = \"FO4SFCoreValues.esm\" Auto Const")
+        timer = body_of(psc, "OnTimer")
+        self.assertIn("if aiTimerID == 16\n        RefreshPipboyKeyHold(1)", timer)
+        self.assertIn("if aiTimerID == 17\n        RefreshPipboyKeyHold(2)", timer)
+
+    def test_the_bound_ids_are_the_core_values_records(self):
+        """fix1 integration: the two script defaults name records that core_values.json really holds."""
+        import json
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "src", "fo4sf", "core", "core_values.json"), encoding="utf-8") as f:
+            recs = {r["edid"]: r for r in json.load(f)["records"]}
+        for edid, fid in (("FO4SF_PipboyOpenRequest", 0x869), ("FO4SF_PipboyKeyHold", 0x86A)):
+            self.assertEqual(int(recs[edid]["id"], 16), fid)
+            self.assertEqual(recs[edid]["type"], "GLOB")
+            self.assertEqual(recs[edid]["default"], 0.0)
+            self.assertFalse(recs[edid]["constant"])
+
     def test_without_the_key_hold_binding_nothing_is_written_and_one_line_says_so(self):
         self.assertTrue(self.ns["BeginSceneHold"]("a", 1, 10.0))
         self.ns["EndSceneHold"]("test")

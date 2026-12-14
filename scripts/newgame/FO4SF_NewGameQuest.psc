@@ -134,8 +134,9 @@ float Property PipboyPickupSafety = 150.0 Auto Const
 {Safety timer: the pickup hold never outlives this many seconds.}
 string Property PipboyMenuName = "FO4SF_PipboyMenu" Auto Const
 {The Pip-Boy plugin's menu name, watched for the first open and the first close.}
-int Property PipboyOpenRequestId = 0 Auto Const
-{HOOK pipboy-plugin-request: form id of the global the Pip-Boy plugin watches for script requests. 0 = no such route yet.}
+int Property PipboyOpenRequestId = 0x000869 Auto Const
+{HOOK pipboy-plugin-request: form id of the global the Pip-Boy plugin watches for script requests. 0 = no such route.
+ fix1 integration: FO4SF_PipboyOpenRequest in FO4SFCoreValues.esm, bound here by its id (no plugin row needed).}
 string Property PipboyOpenRequestPlugin = "FO4SFCoreValues.esm" Auto Const
 GlobalVariable Property PipboyRequestGlobal Auto Const
 {fix1 HOOK pipboy-plugin-request, the preferred binding: the global the Pip-Boy plugin polls for script requests and
@@ -144,8 +145,16 @@ GlobalVariable Property PipboyRequestGlobal Auto Const
 GlobalVariable Property PipboyKeyHoldGlobal Auto Const
 {fix1 HOOK pipboy-plugin-key-hold: the global the Pip-Boy plugin reads as "a scripted scene holds the player" (1 while
  one of our holds runs, 0 otherwise). None = not bound; PipboyKeyHoldId is tried next.}
-int Property PipboyKeyHoldId = 0 Auto Const
-{fix1: form id of that global in PipboyOpenRequestPlugin. 0 = not bound.}
+int Property PipboyKeyHoldId = 0x00086A Auto Const
+{fix1: form id of that global in PipboyOpenRequestPlugin. 0 = not bound. fix1 integration: FO4SF_PipboyKeyHold.}
+float Property PipboyKeyHoldRefresh = 24.0 Auto Const
+{fix1 integration: the plugin gives its keys back 30 s after it first read the hold, whatever the script does, and
+ starts counting again only after it has read 0. Our lift hold runs about 36 s and the pickup up to 150 s. So a hold
+ that is still running after this many seconds drops the global to 0 for PipboyKeyHoldRefreshGap and sets it again.
+ 0 or less = no refresh (the plugin's 30 s then stands).}
+float Property PipboyKeyHoldRefreshGap = 0.4 Auto Const
+{fix1 integration: seconds the global stays 0 in a refresh (the plugin reads it about every 0.15 s). The Pip-Boy key
+ can open in this gap; that is the price of keeping the plugin's own safety timer.}
 float Property PipboyRequestAckWait = 0.6 Auto Const
 {fix1: seconds the script waits for the plugin to take a request (the global back at 0) before it takes the request back
  and falls back to the behaviour without a route.}
@@ -581,6 +590,7 @@ bool pipboyMenuOpenNow = false
 bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
 bool consoleClipSkipLogged = false                           ; fix1: the "no animation graph" line is written once
 bool pipboyKeyHoldNoRouteLogged = false                      ; fix1: the "no key-hold route" line is written once
+bool pipboyKeyHoldWanted = false                             ; fix1 integration: a hold of ours has the key-hold global at 1 (refresh timers 16, 17)
 float liftPlatformPreparedAt = 0.0                           ; fix1: real time of the step onto the lift platform (read-back clock)
 bool landingFadePrepared = false                             ; fix1: the landing's fade in has been asked for and is held or due
 string landingFadePath = ""                                  ; fix1: the path name of the held fade in (for its log lines)
@@ -1412,7 +1422,7 @@ Event OnStageSet(int auiStageID, int auiItemID)
     ApplyStage(auiStageID, cause)
 EndEvent
 
-; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw, 11=scene hold safety, 12=Pip-Boy first open/close, 13=arrival beat end (fix1), 14=landing fade in held for a loading menu (fix1), 15=lift platform read-back (fix1).
+; Shared OnTimer ownership: IDs 1=stage/lift tick, 2=mode box wait trace, 4=Warfare fade, 5=Story landing guard/fade, 6=unused (was the vault save relock, removed by D-V111-13; an id 6 ends at the id != 1 return), 7=pod autosave retry, 8=pod open/walk-out, 9=wrist 3D HasNode log, 10=baton 0.5 s auto-draw, 11=scene hold safety, 12=Pip-Boy first open/close, 13=arrival beat end (fix1), 14=landing fade in held for a loading menu (fix1), 15=lift platform read-back (fix1), 16=Pip-Boy key-hold refresh: global to 0 (fix1 integration), 17=Pip-Boy key-hold refresh: global back to 1 (fix1 integration).
 Event OnTimer(int aiTimerID)
     if aiTimerID == 11
         SceneHoldSafetyRelease()                             ; pip-exit lane: no scripted hold outlives its safety timer
@@ -1420,6 +1430,14 @@ Event OnTimer(int aiTimerID)
     endif
     if aiTimerID == 12
         HandlePipboyOpenTimer()
+        return
+    endif
+    if aiTimerID == 16
+        RefreshPipboyKeyHold(1)                              ; fix1 integration: key-hold global to 0 for the gap
+        return
+    endif
+    if aiTimerID == 17
+        RefreshPipboyKeyHold(2)                              ; fix1 integration: and back to 1
         return
     endif
     if aiTimerID == 15
@@ -5680,10 +5698,53 @@ Function SetPipboyKeyHold(bool on, string why)
     float holdWas = holdGlob.GetValue()
     if on
         holdGlob.SetValue(1.0)
-        Trace("pipboy key hold on=true why=" + why + " was=" + holdWas + " plugin_safety_s=30")
-    elseif holdWas >= 0.5
+        pipboyKeyHoldWanted = true
+        CancelTimer(17)
+        if PipboyKeyHoldRefresh > 0.0
+            StartTimer(PipboyKeyHoldRefresh, 16)             ; fix1 integration: the plugin's 30 s safety is re-armed before it ends
+        endif
+        Trace("pipboy key hold on=true why=" + why + " was=" + holdWas + " plugin_safety_s=30 refresh_s=" + PipboyKeyHoldRefresh)
+    else
+        pipboyKeyHoldWanted = false                          ; also when the global already reads 0 (the refresh gap)
+        CancelTimer(16)
+        CancelTimer(17)
+        if holdWas >= 0.5
+            holdGlob.SetValue(0.0)
+            Trace("pipboy key hold on=false why=" + why)
+        endif
+    endif
+EndFunction
+
+Function RefreshPipboyKeyHold(int step)
+{fix1 integration. Timer 16 (step 1): a hold of ours still runs, so the key-hold global goes to 0 and timer 17 is set.
+ Timer 17 (step 2): the hold still runs, so the global goes back to 1 and timer 16 is set again. Nothing is written
+ when no hold runs any more (ended, safety timer, load): every end of a hold clears the flag and both timers, and a
+ timer that fires anyway finds no input layer and stops. It never holds the player: it only writes the one global.}
+    if !pipboyKeyHoldWanted || sceneHoldLayer == None
+        if pipboyKeyHoldWanted
+            pipboyKeyHoldWanted = false
+            Trace("pipboy key hold refresh stopped step=" + step + " reason=no_hold_running")
+        endif
+        return
+    endif
+    GlobalVariable holdGlob = PipboyKeyHoldGlobal
+    if holdGlob == None && PipboyKeyHoldId > 0
+        holdGlob = Game.GetFormFromFile(PipboyKeyHoldId, PipboyOpenRequestPlugin) as GlobalVariable
+    endif
+    if holdGlob == None
+        pipboyKeyHoldWanted = false
+        return
+    endif
+    if step == 1
         holdGlob.SetValue(0.0)
-        Trace("pipboy key hold on=false why=" + why)
+        StartTimer(PipboyKeyHoldRefreshGap, 17)
+        Trace("pipboy key hold refresh step=1 value=0 gap_s=" + PipboyKeyHoldRefreshGap + " why=" + sceneHoldWhy)
+    else
+        holdGlob.SetValue(1.0)
+        if PipboyKeyHoldRefresh > 0.0
+            StartTimer(PipboyKeyHoldRefresh, 16)
+        endif
+        Trace("pipboy key hold refresh step=2 value=1 why=" + sceneHoldWhy)
     endif
 EndFunction
 

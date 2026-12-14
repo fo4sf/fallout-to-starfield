@@ -85,11 +85,12 @@ PIPEXIT_DEFAULTS = (
 FIX1_HELPERS = (
     "PlayConsoleClip", "LogLiftPlatformReadback", "NoteArrivalFirstExit", "ArrivalBeatOver", "HandleArrivalBeatTimer",
     "HandleLandingFadeTimer", "ResetLandingFadeHold", "GuardedCheckLanding", "SetPipboyKeyHold",
+    "RefreshPipboyKeyHold",                                   # fix1 integration (absent at 55939571 and earlier: left out)
 )
 FIX1_VARS = (
     "consoleClipSkipLogged", "liftPlatformPreparedAt", "landingFadePrepared", "landingFadePath", "landingFadeHeldAt",
     "landingFadeHoldWhy", "loadingMenuClosedAt", "arrivalFirstExitNoted", "landedDuringRise", "checkLandingBusy",
-    "checkLandingBusyAt", "pipboyKeyHoldNoRouteLogged",
+    "checkLandingBusyAt", "pipboyKeyHoldNoRouteLogged", "pipboyKeyHoldWanted",
 )
 FIX1_DEFAULTS = (
     ("consoleClipSkipLogged", False), ("liftPlatformPreparedAt", 0.0), ("landingFadePrepared", False),
@@ -97,6 +98,8 @@ FIX1_DEFAULTS = (
     ("arrivalFirstExitNoted", False), ("landedDuringRise", False), ("checkLandingBusy", False),
     ("checkLandingBusyAt", 0.0), ("pipboyKeyHoldNoRouteLogged", False), ("PipboyKeyHoldGlobal", None),
     ("PipboyKeyHoldId", 0),
+    # fix1 integration: the key-hold refresh (the harnesses keep the route unbound unless a test binds it)
+    ("pipboyKeyHoldWanted", False), ("PipboyKeyHoldRefresh", 24.0), ("PipboyKeyHoldRefreshGap", 0.4),
     ("ConsoleAnimGraph", False), ("LiftPlatformReadback", 1.5), ("PipboyRequestGlobal", None),
     ("PipboyRequestAckWait", 0.6), ("ArrivalLandDuringRise", True), ("ArrivalRiseLead", 0.0),
     ("LandingFadeClosedSettle", 0.3), ("LandingFadeLoadingWait", 6.0),

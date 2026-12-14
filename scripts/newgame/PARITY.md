@@ -61,6 +61,7 @@ console's "Stage3" call is in Fallout 4's quest script. One defect found and fix
 | behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
 |---|---|---|---|---|
 | Pip-Boy key before the pickup | dead from the first second to the first close after the pickup: every controls line from n=144 to n=1367 has the menu off, first on at n=1387 | `RequirePickup=1` in the repo ini (it was 0; the installed game has had 1 since 12 Dec). The plugin's own built-in default is still 0 and is not changed in this lane | PORT. Gap: between the pickup and the first close our key already works (the plugin does not read the game's menu-control switch) | none yet |
+| Pip-Boy key during a scripted hold (fix1 integration) | dead for the whole scene: the scene's input layer has the menu control off | the plugin reads `FO4SF_PipboyKeyHold` (FO4SFCoreValues.esm 0x86A, bound by `PipboyKeyHoldId`) and gives its keys back 30 s after it first read 1. A hold still running after 24 s (`PipboyKeyHoldRefresh`) writes 0 for 0.4 s (`PipboyKeyHoldRefreshGap`) and 1 again (timers 16, 17), which starts the plugin's 30 s again | DEVIATION (stand-in): the key can open in each 0.4 s gap. Ends when the plugin's safety time becomes a setting | offline tests (`test_fix1_newgame`); no game row yet |
 
 ### Door console (`ActivateGearDoorConsole`)
 
