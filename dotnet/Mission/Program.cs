@@ -8,6 +8,7 @@
 //         [--codsworth-model <mesh under Meshes>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
 //         [--load-doors <load_doors.json>] [--game <id>] [--codsworth-handy <Mr. Handy template plugin>]
+//         [--min00-street-fight <0|1>] [--min00-deathclaw-npc <NPC_ EditorID in Starfield.esm>]
 //   check <plugin> <Starfield.esm> <FO4TerrainCore.esm> <FO4ActorRaider.esm> [--no-alias] [--no-codsworth]
 //         [--codsworth-model <mesh>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
@@ -62,7 +63,9 @@ try
                                                        Mission.ArgOrNull(args, "--fo4-human-anims-esm"),
                                                        Mission.ArgOrNull(args, "--load-doors"),
                                                        Mission.ArgOrNull(args, "--game"),
-                                                       Mission.ArgOrNull(args, "--codsworth-handy")),
+                                                       Mission.ArgOrNull(args, "--codsworth-handy"),
+                                                       Mission.BoolFlag(args, "--min00-street-fight", true),
+                                                       Mission.ArgOrNull(args, "--min00-deathclaw-npc")),
         "check" when args.Length >= 5 => Mission.Check(args[1], args[2], args[3], args[4], !args.Contains("--no-alias"),
                                                        !args.Contains("--no-codsworth"),
                                                        Mission.ArgOrNull(args, "--codsworth-model"),
@@ -818,6 +821,9 @@ static class Mission
             },
         };
         if (helloResolved is not null) doc["codsworth_hellos"] = helloResolved;
+        // fix2: the street fight after the roof (actors' spots, trigger shapes, the quest script's two numbers).
+        var streetFight = ConcordStreetFight.Export(fo4, cache, placed, Units);
+        if (streetFight is not null) doc[ConcordStreetFight.PointsKey] = streetFight;
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
         File.WriteAllText(outPath, JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true }));
@@ -1264,7 +1270,8 @@ static class Mission
                             string? actorLooksDir = null, bool codsworthRaceFraming = false, bool r11FullMission = false,
                             string? creatureSlotsPath = null, bool fo4HumanAnims = false, bool task1bVaultRecovery = false,
                             string? creaturesEsmPath = null, string? fo4HumanAnimsEsmPath = null,
-                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null)
+                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null,
+                            bool min00StreetFight = true, string? min00DeathclawNpc = null)
     {
         if (codsworthRaceFraming && codsworthHandy is not null)
             throw new Refusal("--codsworth-race-framing cannot be used together with --codsworth-handy");
@@ -2225,6 +2232,31 @@ static class Mission
                 creatureSlots, fo4HumanAnims, task1bVaultRecovery, creaturesMod, humanAnimsMod, loadDoors);
         }
 
+        // fix2: the street fight after the roof (ConcordStreetFight.cs). Only with the full mission and only when the
+        // points file carries it; the Deathclaw's actor only when a creature record is named.
+        ConcordStreetFight.Result? streetFight = null;
+        if (r11FullMission)
+        {
+            FormKey? deathclawBase = null;
+            if (!string.IsNullOrWhiteSpace(min00DeathclawNpc))
+            {
+                if (!m.Cache.TryResolve<SF.INpcGetter>(min00DeathclawNpc, out var clawNpc))
+                    throw new Refusal($"--min00-deathclaw-npc: no NPC_ with EditorID {min00DeathclawNpc} in the masters");
+                deathclawBase = clawNpc.FormKey;
+            }
+            streetFight = ConcordStreetFight.Populate(
+                mod, cell, pts, script, new FormKey(modKey, FalloutActorLooks.ConcordRaiderNpcId),
+                (edid, lx, ly, lz) =>
+                {
+                    if (!NavmeshSnap.TryFindFloorZ(coreNavs, lx, ly, lz, out var fz)) return lz;
+                    Console.WriteLine($"  navmesh snap {edid}: z {lz:F3} -> {fz:F3} (dz={fz - lz:+0.000;-0.000;+0.000} m)");
+                    return fz;
+                },
+                MergeOffsetX, MergeOffsetY, min00StreetFight, deathclawBase);
+        }
+        else if (!string.IsNullOrWhiteSpace(min00DeathclawNpc))
+            throw new Refusal("--min00-deathclaw-npc needs --r11-full-mission 1");
+
         uint maxId = Math.Max(MissionHoldingCellId + 1, Math.Max(FalloutActorLooks.MaxAllocatedId, Math.Max(NextStoryMissionsA7cd.MaxAllocatedId, Math.Max(NextStoryMissionsA7.MaxAllocatedId, Math.Max(NextStoryMissionsA4.MaxAllocatedId, Math.Max(SanctuaryQuestId + 1, Math.Max(MinutemenFactionId + 1, CodsworthGreetedGlobId + 1)))))));
         if (alias) maxId = Math.Max(maxId, Math.Max(FirstPrestonReplyInfoId + 3, PrestonReply2MsgId + 1));
         if (codsworthQuest is not null) maxId = Math.Max(maxId, Math.Max(FirstCodsworthReplyInfoId + 4, CodsworthReply2MsgId + 1));
@@ -2249,7 +2281,9 @@ static class Mission
                                             (codsworthModel is null ? "; " : $", skin {CodsworthSkinEdid} model {codsworthModel}; ")) +
                           $"QUST {SanctuaryQuestEdid} {sanctuaryQuest.FormKey}; " +
                           $"QUST {ComQuestEdid} {com.FormKey} alias {ComAliasName} package {FollowPackageEdid} {FollowPackageId:X6}; " +
-                          $"holding CELL {cell.EditorID} {cell.FormKey} (0 WRLD overrides; core {world.FormKey} verified)");
+                          $"holding CELL {cell.EditorID} {cell.FormKey} (0 WRLD overrides; core {world.FormKey} verified)" +
+                          (streetFight is null ? "" : $"; street fight: {streetFight.Actors} actor ACHR(s) from 0x{ConcordStreetFight.FirstFightRefId:X}, " +
+                                                      $"{streetFight.Boxes} box(es), Deathclaw actor {(streetFight.Deathclaw ? "yes" : "none")}, switch {(streetFight.SwitchOn ? "on" : "off")}"));
         return 0;
         }
         finally
@@ -2635,8 +2669,12 @@ static class Mission
         else Need(arma is null && skin is null && (cods is null || cods.Skin.FormKey != new FormKey(key, CodsworthSkinId)),
                   "a build without --codsworth-model carries Codsworth's ARMA or ARMO");
 
-        Need(refs.All(r => r.FormKey.ID < CodsworthNpcId || r.FormKey.ID == CodsworthRefId || NextStoryMissionsA4.IsA4ActorRefId(r.FormKey.ID) || NextStoryMissionsA7.IsA7ActorRefId(r.FormKey.ID) || NextStoryMissionsA7cd.IsA7cdActorRefId(r.FormKey.ID) || (r11FullMission && NextStoryMissionsS2S6.IsS2S6ActorRefId(r.FormKey.ID))),
+        Need(refs.All(r => r.FormKey.ID < CodsworthNpcId || r.FormKey.ID == CodsworthRefId || NextStoryMissionsA4.IsA4ActorRefId(r.FormKey.ID) || NextStoryMissionsA7.IsA7ActorRefId(r.FormKey.ID) || NextStoryMissionsA7cd.IsA7cdActorRefId(r.FormKey.ID) || (r11FullMission && NextStoryMissionsS2S6.IsS2S6ActorRefId(r.FormKey.ID)) || (r11FullMission && ConcordStreetFight.IsFightRefId(r.FormKey.ID))),
              "an ACHR outside Preston, the raiders, Codsworth, A4, A7, and A7cd actors");
+        ConcordStreetFight.Check(
+            plug, cell,
+            plug.Quests.FirstOrDefault(x => x.FormKey == new FormKey(key, QuestId))?.VirtualMachineAdapter?.Scripts.FirstOrDefault(sc => sc.Name == ScriptName),
+            new FormKey(key, FalloutActorLooks.ConcordRaiderNpcId), r11FullMission, Need);
         Need(raiders.Count > 0 && raiders.All(r => r.Base.FormKey == new FormKey(key, FalloutActorLooks.ConcordRaiderNpcId)), "no raider ACHR on FO4_ConcordRaider (0x986)");
         Need(raiders.All(r => r.Position.X < -1500f && r.Position.Y < -1000f),
              "C3: a raider ACHR is still at unmerged coordinates instead of merged Concord coordinates");
@@ -3634,6 +3672,146 @@ static class Mission
             if (Check(Path.Combine(oAltDoors, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true) == 0)
                 { Console.WriteLine("FAIL  check passed test_game load_doors plugin under default fo4 load_doors"); return 1; }
             Console.WriteLine("verified: alternate load_doors.json game row propagates into FO4SF_LoadDoorQuest + S5 door VMAD");
+        }
+        {
+            // fix2: the street fight after the roof (ConcordStreetFight.cs), synthetic shapes only.
+            var fightPoints = Path.Combine(dir, "points_fight.json");
+            var basePts = File.ReadAllText(pointsPath).TrimEnd();
+            File.WriteAllText(fightPoints, basePts[..basePts.LastIndexOf('}')] + ",\n" + ConcordStreetFight.SyntheticPointsJson + "}");
+            static SF.Cell Hold(SF.StarfieldMod m) => m.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(sb => sb.Cells).First(c => c.FormKey.ID == MissionHoldingCellId);
+            static SF.PlacedNpc FightRef(SF.StarfieldMod m, uint id) => (SF.PlacedNpc)Hold(m).Persistent.First(x => x.FormKey.ID == id);
+            static ExtendedList<SF.ScriptProperty> FightProps(SF.StarfieldMod m) =>
+                m.Quests[new FormKey(m.ModKey, QuestId)].VirtualMachineAdapter!.Scripts.First(sc => sc.Name == ScriptName).Properties;
+            static T FightProp<T>(SF.StarfieldMod m, string name) where T : SF.ScriptProperty => (T)FightProps(m).First(x => x.Name == name);
+            SF.StarfieldMod LoadFight(string folder) => SF.StarfieldMod.CreateFromBinary(Path.Combine(folder, Plugin), rel, Styles(SfEsm, coreKey, raiderKey));
+
+            if (!ConcordStreetFight.SelfTestExport()) return 1;
+            var o = Path.Combine(outDir, "street_fight");
+            int rc = Write(sfPath, corePath, raiderPath, fightPoints, o, Plugin, World, true, CodsworthBody, r11FullMission: true);
+            if (rc == 0) rc = Check(Path.Combine(o, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true);
+            if (rc != 0) return rc;
+            {
+                var fm = LoadFight(o);
+                var plain = LoadFight(Path.Combine(outDir, "r11_full_mission"));
+                var ids = Hold(fm).Persistent.OfType<SF.PlacedNpc>().Where(a => ConcordStreetFight.IsFightRefId(a.FormKey.ID)).ToList();
+                bool ok = ids.Count == 5 && ids.Select(a => a.FormKey.ID).SequenceEqual(new uint[] { 0xB70, 0xB71, 0xB72, 0xB73, 0xB74 }) &&
+                          ids.All(a => (a.MajorRecordFlagsRaw & 0xC00) == 0xC00 && a.Base.FormKey == new FormKey(fm.ModKey, FalloutActorLooks.ConcordRaiderNpcId)) &&
+                          FightProp<SF.ScriptBoolProperty>(fm, ConcordStreetFight.PropSwitch).Data &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropBoxes).Data.Count == 40 &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropSpots).Data.Count == 15 &&
+                          FightProp<SF.ScriptIntProperty>(fm, ConcordStreetFight.PropKills).Data == 4 &&
+                          FightProps(fm).All(x => x.Name != ConcordStreetFight.PropClaw) &&
+                          MathF.Abs(ids[4].Position.X - ids[2].Position.X - ConcordStreetFight.SameMarkerStepM) < 1e-3f &&      // two at one marker stand apart
+                          MathF.Abs(ids[0].Position.X - (-850.0f + MergeOffsetX)) < 1e-3f && MathF.Abs(ids[0].Position.Y - (1020.0f + MergeOffsetY)) < 1e-3f &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropBoxes).Data.Take(10).Zip(new[]
+                              { 0f, 0f, -804.0f + MergeOffsetX, 985.0f + MergeOffsetY, 101.5f, 4.0f, 1.5f, 1.4f, MathF.Cos(0.5f), MathF.Sin(0.5f) },
+                              (x, y) => MathF.Abs(x - y) < 1e-3f).All(x => x) &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropBoxes).Data[20] == 1f &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropPit).Data.Zip(new[]
+                              { -868.0f + MergeOffsetX, 1060.0f + MergeOffsetY, 88.0f, 15.0f }, (x, y) => MathF.Abs(x - y) < 1e-3f).All(x => x) &&
+                          ((IMajorRecordGetterEnumerable)fm).EnumerateMajorRecords().Count() == ((IMajorRecordGetterEnumerable)plain).EnumerateMajorRecords().Count() + 5 &&
+                          fm.ModHeader.Stats.NextFormID == plain.ModHeader.Stats.NextFormID;
+                if (!ok) { Console.WriteLine("FAIL  street fight build: actors, flags, base, properties, spots or record count differ from the contract"); return 1; }
+                Console.WriteLine("verified: street fight adds 5 initially disabled ACHRs 0xB70..0xB74 and its properties, nothing else");
+            }
+            if (Check(Path.Combine(o, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: false) == 0)
+                { Console.WriteLine("FAIL  check passed a street fight plugin under default 0 mode"); return 1; }
+            {
+                var oDef = Path.Combine(outDir, "street_fight_default_mode");
+                rc = Write(sfPath, corePath, raiderPath, fightPoints, oDef, Plugin, World, true);
+                if (rc == 0) rc = Check(Path.Combine(oDef, Plugin), sfPath, corePath, raiderPath, true);
+                if (rc != 0) return rc;
+                if (!File.ReadAllBytes(Path.Combine(oDef, Plugin)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(outDir, "alias", Plugin))))
+                    { Console.WriteLine("FAIL  the points file's street fight changed a default (--r11-full-mission 0) build"); return 1; }
+                Console.WriteLine("verified: a default build ignores the street fight (byte-identical)");
+            }
+            {
+                var oOff = Path.Combine(outDir, "street_fight_switch_off");
+                rc = Write(sfPath, corePath, raiderPath, fightPoints, oOff, Plugin, World, true, CodsworthBody, r11FullMission: true, min00StreetFight: false);
+                if (rc == 0) rc = Check(Path.Combine(oOff, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true);
+                if (rc != 0) return rc;
+                if (FightProp<SF.ScriptBoolProperty>(LoadFight(oOff), ConcordStreetFight.PropSwitch).Data)
+                    { Console.WriteLine("FAIL  --min00-street-fight 0 left the switch on"); return 1; }
+                Console.WriteLine("verified: --min00-street-fight 0 writes the switch off");
+            }
+            {
+                var oClaw = Path.Combine(outDir, "street_fight_deathclaw");
+                rc = Write(sfPath, corePath, raiderPath, fightPoints, oClaw, Plugin, World, true, CodsworthBody, r11FullMission: true, min00DeathclawNpc: SfPapaKatzEdid);
+                if (rc == 0) rc = Check(Path.Combine(oClaw, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true);
+                if (rc != 0) return rc;
+                var cm = LoadFight(oClaw);
+                var claw = FightRef(cm, ConcordStreetFight.DeathclawRefId);
+                if ((claw.MajorRecordFlagsRaw & 0xC00) != 0xC00 || claw.Base.FormKey != new FormKey(SfEsm, SfPapaKatzId) ||
+                    FightProp<SF.ScriptObjectProperty>(cm, ConcordStreetFight.PropClaw).Object.FormKey != claw.FormKey)
+                    { Console.WriteLine("FAIL  --min00-deathclaw-npc did not place a disabled ACHR 0xB75 on the named record"); return 1; }
+                Console.WriteLine("verified: --min00-deathclaw-npc places the Deathclaw's ACHR on the named record only");
+                bool refused = false;
+                try { Write(sfPath, corePath, raiderPath, fightPoints, Path.Combine(outDir, "street_fight_deathclaw_refused"), Plugin, World, true, CodsworthBody, r11FullMission: true, min00DeathclawNpc: "FO4SF_NoSuchCreature"); }
+                catch (Refusal) { refused = true; }
+                if (!refused) { Console.WriteLine("FAIL  an unknown --min00-deathclaw-npc EditorID was accepted"); return 1; }
+                Console.WriteLine("refused: --min00-deathclaw-npc with an EditorID no master has");
+
+                var clawMutations = new (string Name, Action<SF.StarfieldMod> Edit)[]
+                {
+                    ("Deathclaw ACHR enabled at the start", m => FightRef(m, ConcordStreetFight.DeathclawRefId).MajorRecordFlagsRaw &= ~0x800),
+                    ("Deathclaw property without its ACHR", m => Hold(m).Persistent.Remove(FightRef(m, ConcordStreetFight.DeathclawRefId))),
+                    ("Deathclaw ACHR away from its spot", m => FightRef(m, ConcordStreetFight.DeathclawRefId).Position += new P3Float(3f, 0f, 0f)),
+                    ("Deathclaw ACHR on the raider base", m => FightRef(m, ConcordStreetFight.DeathclawRefId).Base.SetTo(new FormKey(m.ModKey, FalloutActorLooks.ConcordRaiderNpcId))),
+                };
+                foreach (var (name, edit) in clawMutations)
+                {
+                    var mm = LoadFight(oClaw);
+                    edit(mm);
+                    var md = Path.Combine(outDir, "street_fight_deathclaw_mutated");
+                    Directory.CreateDirectory(md);
+                    var mlo = new[] { SfEsm, coreKey, raiderKey };
+                    mm.BeginWrite.ToPath(Path.Combine(md, Plugin)).WithLoadOrder(mlo)
+                        .WithKnownMasters(mlo.Select(k => new KeyedMasterStyle(k, MasterStyle.Full)).ToArray()).Write();
+                    if (Check(Path.Combine(md, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true) == 0)
+                        { Console.WriteLine($"FAIL  check passed mutated street fight plugin: {name}"); return 1; }
+                    Console.WriteLine($"mutation rejected: {name} (street fight)");
+                }
+            }
+            var fightMutations = new (string Name, Action<SF.StarfieldMod> Edit)[]
+            {
+                ("a fight actor enabled at the start", m => FightRef(m, 0xB71).MajorRecordFlagsRaw &= ~0x800),
+                ("a fight actor not persistent", m => FightRef(m, 0xB72).MajorRecordFlagsRaw &= ~0x400),
+                ("a fight actor missing from the script's list", m => FightProp<SF.ScriptObjectListProperty>(m, ConcordStreetFight.PropActors).Objects.RemoveAt(4)),
+                ("a fight actor moved off its spot", m => FightRef(m, 0xB70).Position += new P3Float(0f, 2f, 0f)),
+                ("a fight actor on another base", m => FightRef(m, 0xB73).Base.SetTo(new FormKey(m.ModKey, PrestonNpcId))),
+                ("a fight actor at unmerged coordinates", m => { var a = FightRef(m, 0xB70); a.Position -= new P3Float(MergeOffsetX, MergeOffsetY, 0f);
+                                                                 var sp = FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropSpots).Data; sp[0] = a.Position.X; sp[1] = a.Position.Y; }),
+                ("two fight actors in each other", m => { var a = FightRef(m, 0xB74); a.Position = FightRef(m, 0xB72).Position;
+                                                          var sp = FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropSpots).Data; sp[12] = a.Position.X; sp[13] = a.Position.Y; sp[14] = a.Position.Z; }),
+                ("the box list cut short", m => FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropBoxes).Data.RemoveAt(39)),
+                ("no leave box", m => { var b = FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropBoxes).Data; for (int i = 0; i < b.Count; i += 10) b[i] = 0f; }),
+                ("no enter box", m => { var b = FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropBoxes).Data; for (int i = 0; i < b.Count; i += 10) b[i] = 1f; }),
+                ("a box with a turn that is no cosine and sine", m => FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropBoxes).Data[8] = 2f),
+                ("a box with no size", m => FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropBoxes).Data[5] = 0f),
+                ("the Deathclaw ball without a radius", m => FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropPit).Data[3] = 0f),
+                ("the Deathclaw spot outside its ball", m => FightProp<SF.ScriptFloatListProperty>(m, ConcordStreetFight.PropSpot).Data[0] += 100f),
+                ("no kill number", m => FightProps(m).Remove(FightProp<SF.ScriptIntProperty>(m, ConcordStreetFight.PropKills))),
+                ("no timer", m => FightProp<SF.ScriptFloatProperty>(m, ConcordStreetFight.PropTimer).Data = 0f),
+                ("no switch property", m => FightProps(m).Remove(FightProp<SF.ScriptBoolProperty>(m, ConcordStreetFight.PropSwitch))),
+                ("a Deathclaw property with no actor", m => FightProps(m).Add(new SF.ScriptObjectProperty
+                {
+                    Name = ConcordStreetFight.PropClaw, Flags = SF.ScriptProperty.Flag.Edited, Alias = -1,
+                    Object = new FormLink<SF.IStarfieldMajorRecordGetter>(new FormKey(m.ModKey, ConcordStreetFight.DeathclawRefId)),
+                })),
+            };
+            foreach (var (name, edit) in fightMutations)
+            {
+                var mm = LoadFight(o);
+                edit(mm);
+                var md = Path.Combine(outDir, "street_fight_mutated");
+                Directory.CreateDirectory(md);
+                var mlo = new[] { SfEsm, coreKey, raiderKey };
+                mm.BeginWrite.ToPath(Path.Combine(md, Plugin)).WithLoadOrder(mlo)
+                    .WithKnownMasters(mlo.Select(k => new KeyedMasterStyle(k, MasterStyle.Full)).ToArray()).Write();
+                if (Check(Path.Combine(md, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true) == 0)
+                    { Console.WriteLine($"FAIL  check passed mutated street fight plugin: {name}"); return 1; }
+                Console.WriteLine($"mutation rejected: {name} (street fight)");
+            }
         }
         {
             var handyKey = ModKey.FromFileName("FO4SF_RA2Handy.esm");

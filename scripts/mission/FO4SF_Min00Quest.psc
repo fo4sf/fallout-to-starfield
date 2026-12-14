@@ -72,6 +72,29 @@ ObjectReference[] Property S5MuseumLootMarkers Auto Const
 ObjectReference Property S4DisplayMusketRef Auto Const
 ObjectReference[] Property S4FusionCellRefs Auto Const
 Actor Property SturgesRef Auto Const
+; fix2 (14 Dec 2026): the street fight after the roof, by the mission plugin's own placed actors and Fallout 4's
+; own trigger shapes. Every number below is read from the player's own Fallout 4 files when the plugin is built
+; (dotnet/Mission "points"), so none is written here. A plugin built before them leaves all of them empty and the
+; script keeps the fix1 stand-in (S-51).
+bool Property EnableS7StreetFight = False Auto Const
+{The switch for the whole street fight (modes without story missions leave it off; the actors then stay disabled).}
+Actor[] Property S7FightActors Auto Const
+{The street raiders' placed actors, initially disabled (three wave raiders, the roof lookout, the boss).}
+float[] Property S7FightSpots Auto Const
+{Three numbers per actor of S7FightActors: where it stands, merged frame.}
+float[] Property S7FightBoxes Auto Const
+{Ten numbers per trigger box: kind (0 = entering switches the raiders on, 1 = leaving orders the attack), unused,
+ centre x y z, half sizes x y z, cosine and sine of the box's turn about the up axis.}
+float[] Property S7DeathclawPit Auto Const
+{Centre x y z and radius of the ball around the pit: the player inside it brings the Deathclaw.}
+float[] Property S7DeathclawSpot Auto Const
+{Where the Deathclaw stands when it is switched on, merged frame.}
+Actor Property S7Deathclaw Auto Const
+{The Deathclaw's placed actor, initially disabled. None while no creature record stands for it.}
+int Property S7DeathclawKills = 0 Auto Const
+{Street raiders dead before the Deathclaw comes whatever else happened.}
+float Property S7DeathclawFailsafeSeconds = 0.0 Auto Const
+{Seconds after the attack order before the Deathclaw comes whatever else happened.}
 int Property PipePistolId = 0x0008A2 Auto Const
 int Property PipeRifleId = 0x0008A3 Auto Const
 int Property Ammo38Id = 0x0008A1 Auto Const
@@ -313,6 +336,40 @@ float s7WaveElapsed = 0.0
 float S7WaveTrySafetySeconds = 30.0
 float S7WaveHardCapSeconds = 600.0
 float s7WaveTryWait = 0.0
+
+; fix2 (14 Dec 2026; PARITY.md MI-11..MI-17): the street fight in Fallout 4's order, with the plugin's own actors.
+; DON'T REPEAT
+;   1. The raiders came when the suit went on and the attack when "z under 93 m": Fallout 4 uses neither. Its
+;      raiders are switched on by a small box at the minigun (or one at the front door, or one on the balcony)
+;      and attack when the player leaves the roof box (or the front door box). Suit and gun are not asked for.
+;   2. A wave that was "not tried within 30 s" counted as failed, so walking back down through the museum would
+;      have ticked "Clear Concord" on the stairs. Placed actors wait for the player to be outdoors; only a move
+;      that is really refused (S7FightPlaceTries times) is given up, with a line.
+;   3. The step ended on dead raiders alone. Fallout 4 also needs the Deathclaw to have come and died.
+;   4. Never count an actor that could not be put in the street: it is switched off again and left out.
+;   5. No creature id was made up: while the plugin names no Deathclaw the script says so and goes on without.
+int S7FightPlaceTries = 5
+float S7FightBodyHeight = 1.8
+float S7ClawSafetySeconds = 300.0
+float S7ClawHardCapSeconds = 600.0
+float S7ClawStrayDist = 200.0
+bool s7FightOn = False
+bool s7FightInLeaveBox = False
+int s7FightTries = 0
+bool s7FightWaitLogged = False
+bool[] s7FightGunLooked
+bool s7ClawTriggered = False
+bool s7ClawPresent = False
+bool s7ClawPlaced = False
+int s7ClawTries = 0
+float s7ClawElapsed = 0.0
+bool s7ClawDeadLogged = False
+bool s7RaidersDeadLogged = False
+; Second reader (fix2): "Clear Concord" must not wait for ever on a box that is never entered (boxes that do not
+; fit our world, a gun that came another way). With the gun taken and the player outdoors this many checks without
+; any box having fired, the raiders are switched on with a line.
+int S7FightNoBoxChecks = 60
+int s7FightNoBoxWait = 0
 ; The group's move to the museum front: only after the player has stood outdoors near the museum for this many
 ; checks in a row without a jump (the door's own "confirmed" cannot be read from here).
 int S9ExitSettleTicksNeeded = 2
@@ -3333,9 +3390,10 @@ Function ReplayS7Events(string who)
 EndFunction
 
 bool Function IsOnMuseumRoof(Actor player)
-{A plain box around the museum roof in the merged frame. Fallout 4 uses a trigger box whose edges were not read
- (UNPROVEN); its one known point: the "left the roof" stage fired at local (-816.6, 995.2, 98.2), n=2344-2345,
- after the minigun was taken at local (-803.6, 984.1), n=2316. The north-west edge here lies between the two.}
+{A plain box around the museum roof in the merged frame: the fix1 test, kept for a plugin built before the
+ street fight's own data (fix2 reads Fallout 4's own boxes from the plugin, UpdateS7FightTriggers). Its one known
+ point then: the "left the roof" stage fired at local (-816.6, 995.2, 98.2), n=2344-2345, after the minigun was
+ taken at local (-803.6, 984.1), n=2316. The north-west edge here lies between the two.}
     if player == None || player.IsInInterior()
         return False
     endif
@@ -3346,8 +3404,9 @@ bool Function IsOnMuseumRoof(Actor player)
 EndFunction
 
 int Function S7HostilesAlive()
-{Every hostile this mission tracks that is still alive: the street raiders and the museum raiders. The second
- street wave and the Deathclaw are not built yet (PARITY.md MI-05); when they are, they are counted here.}
+{Every raider this mission tracks that is still alive: the first street raiders, the museum raiders and the
+ street fight's raiders (the plugin's own five, or the fix1 copies). The Deathclaw is counted apart
+ (S7DeathclawDone).}
     int alive = 0
     int i = 0
     if Raiders != None
@@ -3387,12 +3446,309 @@ int Function S7WaveAlive()
     return alive
 EndFunction
 
+bool Function S7StreetFightReady()
+{True when the plugin carries the street fight's own actors and trigger shapes and the switch is on. A save in
+ which the fix1 stand-in wave was already made keeps the stand-in to its end.}
+    if !EnableS7StreetFight || S7FightActors == None || S7FightBoxes == None || S7FightSpots == None
+        return False
+    endif
+    if S7FightActors.Length == 0 || S7FightBoxes.Length < 10 || S7FightSpots.Length < S7FightActors.Length * 3
+        return False
+    endif
+    if s7WaveSpawned && !s7FightOn
+        return False
+    endif
+    return True
+EndFunction
+
+bool Function S7InFightBox(float px, float py, float pz, int o)
+{The player's body against one turned box of S7FightBoxes (o = its first number). Fallout 4's boxes are engine
+ trigger volumes; here the same shape is tested by numbers once a second, so an event can be up to a second late.}
+    float dx = px - S7FightBoxes[o + 2]
+    float dy = py - S7FightBoxes[o + 3]
+    float lx = dx * S7FightBoxes[o + 8] - dy * S7FightBoxes[o + 9]
+    float ly = dx * S7FightBoxes[o + 9] + dy * S7FightBoxes[o + 8]
+    if lx < 0.0
+        lx = -lx
+    endif
+    if ly < 0.0
+        ly = -ly
+    endif
+    float low = S7FightBoxes[o + 4] - S7FightBoxes[o + 7]
+    float high = S7FightBoxes[o + 4] + S7FightBoxes[o + 7]
+    return lx <= S7FightBoxes[o + 5] && ly <= S7FightBoxes[o + 6] && pz + S7FightBodyHeight >= low && pz <= high
+EndFunction
+
+bool Function S7InDeathclawBall(Actor player)
+{The player's middle inside the ball around the pit.}
+    if S7DeathclawPit == None || S7DeathclawPit.Length < 4
+        return False
+    endif
+    float dx = player.GetPositionX() - S7DeathclawPit[0]
+    float dy = player.GetPositionY() - S7DeathclawPit[1]
+    float dz = player.GetPositionZ() + S7FightBodyHeight * 0.5 - S7DeathclawPit[2]
+    return dx * dx + dy * dy + dz * dz <= S7DeathclawPit[3] * S7DeathclawPit[3]
+EndFunction
+
+Function S7FightSwitchOn(Actor player, string why)
+{Fallout 4's DN092 stage 75: the street raiders are switched on. Here they are also put in the street, at once
+ when the player is outdoors, else at the first check outdoors.}
+    if s7FightOn
+        return
+    endif
+    s7FightOn = True
+    Trace("s7 fight on why=" + why + " actors=" + S7FightActors.Length + " stage=" + s6FullStage + " in_suit=" + s7Entered + " fo4_stage=75")
+EndFunction
+
+Function UpdateS7FightTriggers(Actor player)
+{Once a second from Preston's talk on. Fallout 4: entering a small box (at the minigun, on the balcony, at the
+ front door) switches the raiders on; leaving the roof box or the front door box orders the attack, and switches
+ them on first if that was missed (QF_DN092 stage 76). Going indoors counts as leaving, as a trigger's leave
+ event does. The suit and the gun are not asked for.}
+    bool outdoors = !player.IsInInterior() && IsCommonwealthExterior(player)
+    float px = player.GetPositionX()
+    float py = player.GetPositionY()
+    float pz = player.GetPositionZ()
+    bool inEnter = False
+    bool inLeave = False
+    int o = 0
+    while outdoors && o + 10 <= S7FightBoxes.Length
+        if S7InFightBox(px, py, pz, o)
+            if S7FightBoxes[o] < 0.5
+                inEnter = True
+            else
+                inLeave = True
+            endif
+        endif
+        o += 10
+    endwhile
+    if inEnter && !s7FightOn
+        S7FightSwitchOn(player, "entered_box")
+    endif
+    if !s7FightOn && s7LeftRoof
+        ; Second reader: a save from fix1 in which the roof was left and its wave not yet tried. Fallout 4's attack
+        ; stage switches the raiders on when that was missed; without this nothing would ever make them.
+        S7FightSwitchOn(player, "roof_left_before")
+    elseif !s7FightOn && s6FullStage >= 65 && outdoors
+        s7FightNoBoxWait += 1
+        if s7FightNoBoxWait >= S7FightNoBoxChecks
+            Trace("s7 fight safety reason=no_box_entered checks=" + s7FightNoBoxWait + " pos=" + px + " " + py + " " + pz)
+            S7FightSwitchOn(player, "safety_no_box")
+        endif
+    endif
+    bool left = s7FightInLeaveBox && !inLeave
+    s7FightInLeaveBox = inLeave
+    if !s7LeftRoof && !inLeave && (left || s7FightOn)
+        if !s7FightOn
+            S7FightSwitchOn(player, "left_box")
+        endif
+        s7LeftRoof = True
+        Trace("s7 roof_left pos=" + px + " " + py + " " + pz + " left_box=" + left + " outdoors=" + outdoors + " fo4_stage=76")
+    endif
+    if s7FightOn && !s7WaveSpawned && !outdoors && !s7FightWaitLogged
+        s7FightWaitLogged = True
+        Trace("s7 fight place waits reason=player_not_outdoors")
+    endif
+EndFunction
+
+Function PlaceS7FightActors(Actor player)
+{Puts the plugin's street raiders at their spots through the shared placement rule and switches them on. Called
+ only with the player outdoors in the Commonwealth. An actor whose move is refused is switched off again and
+ tried at the next check; after S7FightPlaceTries checks the ones that stand are the fight.}
+    int n = S7FightActors.Length
+    if s7Wave == None || s7Wave.Length != n
+        s7Wave = new Actor[n]
+        s7FightGunLooked = new bool[n]
+    endif
+    s7FightTries += 1
+    int made = 0
+    int i = 0
+    while i < n
+        Actor w = S7FightActors[i]
+        if s7Wave[i] != None
+            made += 1
+        elseif w == None
+            Trace("s7 fight raider " + i + " placed=false reason=not_in_plugin")
+        elseif w.IsDead()
+            Trace("s7 fight raider " + i + " placed=false reason=dead_already")
+        else
+            int k = i * 3
+            w.EnableNoWait(False)
+            string put = PlaceAt(w, "FightRaider", S7FightSpots[k], S7FightSpots[k + 1], S7FightSpots[k + 2], player, "s7_fight", "in the street", False, True)
+            if put == "placed" || put == "at spot"
+                ArmRaiderForCombat(w, 200 + i)
+                EquipBalancedRaiderSidearm(w, i)
+                s7Wave[i] = w
+                made += 1
+                Trace("s7 fight raider " + i + " placed=true how=" + put + " at " + w.GetPositionX() + " " + w.GetPositionY() + " " + w.GetPositionZ() + " cell=" + w.GetParentCell() + " loaded=" + w.Is3DLoaded())
+            else
+                w.DisableNoWait(False)
+                Trace("s7 fight raider " + i + " placed=false put=" + put + " try=" + s7FightTries)
+            endif
+        endif
+        i += 1
+    endwhile
+    if made == n || s7FightTries >= S7FightPlaceTries
+        s7WaveSpawned = True
+        s7WaveFailed = made == 0
+        Trace("s7 wave spawned=" + made + " failed=" + s7WaveFailed + " standin=false placed_actors=true of=" + n + " tries=" + s7FightTries)
+    endif
+EndFunction
+
+int Function S7FightMade()
+    int made = 0
+    if s7Wave != None
+        int i = 0
+        while i < s7Wave.Length
+            if s7Wave[i] != None
+                made += 1
+            endif
+            i += 1
+        endwhile
+    endif
+    return made
+EndFunction
+
+int Function S7FightKills()
+    int kills = 0
+    if s7Wave != None
+        int i = 0
+        while i < s7Wave.Length
+            Actor w = s7Wave[i]
+            if w != None && w.IsDead()
+                kills += 1
+            endif
+            i += 1
+        endwhile
+    endif
+    return kills
+EndFunction
+
+bool Function S7DeathclawDone()
+{The Deathclaw's part of the fight is over: it was called and is dead, or it was called and the plugin has none
+ (or its move was refused). Never true before it was called: Fallout 4 ends the step only after it.}
+    if !s7ClawTriggered
+        return False
+    endif
+    if !s7ClawPresent || S7Deathclaw == None
+        return True
+    endif
+    return s7ClawPlaced && S7Deathclaw.IsDead()
+EndFunction
+
+Function UpdateS7Deathclaw(Actor player)
+{Fallout 4's three ways to the Deathclaw (DN092 stage 77), the first one wins: enough street raiders dead, the
+ player inside the ball around the pit, or the timer that starts with the attack order. Fallout 4 keeps sending
+ more raiders until its kill number is reached; ours has the first five only, so "enough" is all of them when
+ the plugin's number is larger. Then the Deathclaw is put at its spot and switched on; one that is not loaded or
+ out of reach after S7ClawSafetySeconds, or still alive after S7ClawHardCapSeconds, is removed.}
+    if !s7FightOn || s7HostilesCleared
+        return
+    endif
+    bool outdoors = !player.IsInInterior() && IsCommonwealthExterior(player)
+    if !s7ClawTriggered
+        string why = ""
+        int kills = S7FightKills()
+        int need = S7DeathclawKills
+        int made = S7FightMade()
+        if need <= 0 || need > made
+            need = made
+        endif
+        float limit = S7DeathclawFailsafeSeconds
+        if limit <= 0.0
+            limit = S7WaveSafetySeconds
+        endif
+        if s7WaveSpawned && kills >= need
+            why = "raiders_dead"
+        elseif outdoors && S7InDeathclawBall(player)
+            why = "pit_ball"
+        elseif s7WaveAttack && s7WaveElapsed >= limit
+            why = "timer"
+        endif
+        if why == ""
+            return
+        endif
+        s7ClawTriggered = True
+        s7ClawPresent = S7Deathclaw != None
+        Trace("s7 deathclaw trigger why=" + why + " kills=" + kills + " need=" + need + " plugin_need=" + S7DeathclawKills + " fight_s=" + s7WaveElapsed + " present=" + s7ClawPresent + " fo4_stage=77")
+        if !s7ClawPresent
+            Trace("s7 deathclaw present=false reason=no_creature_record_in_plugin fight_ends_without_it=true")
+        endif
+    endif
+    if !s7ClawPresent
+        return
+    endif
+    Actor claw = S7Deathclaw
+    if !s7ClawPlaced
+        if !outdoors
+            return
+        endif
+        if S7DeathclawSpot == None || S7DeathclawSpot.Length < 3
+            s7ClawPresent = False
+            Trace("s7 deathclaw given_up=true reason=no_spot_in_plugin")
+            return
+        endif
+        s7ClawTries += 1
+        claw.EnableNoWait(False)
+        string put = PlaceAt(claw, "Deathclaw", S7DeathclawSpot[0], S7DeathclawSpot[1], S7DeathclawSpot[2], player, "s7_claw", "at the pit", False, True)
+        if put == "placed" || put == "at spot"
+            s7ClawPlaced = True
+            claw.StartCombat(player, False)
+            Trace("s7 deathclaw placed=true how=" + put + " at " + claw.GetPositionX() + " " + claw.GetPositionY() + " " + claw.GetPositionZ() + " loaded=" + claw.Is3DLoaded())
+        else
+            claw.DisableNoWait(False)
+            Trace("s7 deathclaw placed=false put=" + put + " try=" + s7ClawTries)
+            if s7ClawTries >= S7FightPlaceTries
+                s7ClawPresent = False
+                Trace("s7 deathclaw given_up=true reason=move_refused tries=" + s7ClawTries)
+            endif
+        endif
+        return
+    endif
+    if claw.IsDead()
+        return
+    endif
+    s7ClawElapsed = s7ClawElapsed + 1.0
+    bool loaded = claw.Is3DLoaded()
+    bool hardCap = s7ClawElapsed >= S7ClawHardCapSeconds
+    if hardCap || (s7ClawElapsed >= S7ClawSafetySeconds && (!loaded || player.GetDistance(claw) > S7ClawStrayDist))
+        Trace("s7 deathclaw safety_remove loaded=" + loaded + " d=" + player.GetDistance(claw) + " after_s=" + s7ClawElapsed + " hard_cap=" + hardCap)
+        claw.Kill(None)
+        claw.DisableNoWait(False)
+        if !claw.IsDead()
+            s7ClawPresent = False
+        endif
+    elseif loaded && ((s7ClawElapsed as int) % 4) == 0 && (!claw.IsInCombat() || claw.GetCombatTarget() != player)
+        claw.StartCombat(player, False)
+    endif
+EndFunction
+
+Function NoteS7FightHalfDone(int alive, bool clawDone)
+{One half of the fight is over and the other is not (QF_Min00 stages 70 and 75). Fallout 4 shows "Clear Concord
+ of Hostiles" again at that moment; ours does not (every objective line of this mission is shown once, through
+ the shared toast helper), so this is one log line each, at most once.}
+    if clawDone && s7ClawPlaced && alive > 0 && !s7ClawDeadLogged
+        s7ClawDeadLogged = True
+        Trace("s7 deathclaw_dead raiders_alive=" + alive + " objective_120=not_shown_again fo4_stage=75")
+    elseif !clawDone && s7ClawTriggered && alive == 0 && !s7RaidersDeadLogged
+        s7RaidersDeadLogged = True
+        Trace("s7 raiders_dead deathclaw_alive=true objective_120=not_shown_again fo4_stage=70")
+    endif
+EndFunction
+
 Function SpawnS7Wave(Actor player)
 {Fallout 4 switches five street raiders on as the player suits up (DN092 stage 75) and they attack when the roof
  is left (stage 76). The mission plugin has no wave actors yet (backlog card 09), so this is a stand-in
  (STAND-INS S-51): S7WaveSize copies of the first street raiders, made on the road west of the museum, armed
  like the first ones. Tried once; if no copy can be made the mission goes on as before and says so.}
     if s7WaveSpawned || player == None || player.IsInInterior() || !IsCommonwealthExterior(player)
+        return
+    endif
+    if S7StreetFightReady()
+        ; fix2: the plugin's own placed actors, switched on by Fallout 4's own trigger; no copies are made.
+        if s7FightOn
+            PlaceS7FightActors(player)
+        endif
         return
     endif
     s7WaveSpawned = True
@@ -3446,12 +3802,15 @@ Function UpdateS7Wave(Actor player)
 {Once a second while the roof steps run. Makes the wave when the suit is on; orders the attack when the roof is
  left (again every 4 s for any that stopped); after S7WaveSafetySeconds removes a wave raider the player cannot
  see or reach.}
-    if player == None || s6FullStage < 60 || s7HostilesCleared
+    bool fight = S7StreetFightReady()
+    if player == None || (s6FullStage < 60 && !fight) || s7HostilesCleared
         return
     endif
     if !s7WaveSpawned
         SpawnS7Wave(player)
-        if !s7WaveSpawned && s7LeftRoof
+        ; fix2: placed actors wait for the player to be outdoors (walking back down through the museum must not
+        ; end the fight before it began); only the fix1 copies keep the 30 s rule.
+        if !fight && !s7WaveSpawned && s7LeftRoof
             s7WaveTryWait = s7WaveTryWait + 1.0
             if s7WaveTryWait >= S7WaveTrySafetySeconds
                 s7WaveSpawned = True
@@ -3484,6 +3843,12 @@ Function UpdateS7Wave(Actor player)
                     s7Wave[i] = None
                 endif
             elseif order && loaded && (first || !w.IsInCombat() || w.GetCombatTarget() != player)
+                if s7FightGunLooked != None && i < s7FightGunLooked.Length && !s7FightGunLooked[i]
+                    ; fix2: a placed actor was armed before its body was loaded; armed once more now that it is
+                    ; (fix1 lesson 3: a gun given to a body that is not loaded may not be in the hands).
+                    s7FightGunLooked[i] = True
+                    ArmRaiderForCombat(w, 200 + i)
+                endif
                 w.SetRestrained(False)
                 w.StartCombat(player, False)
                 ordered += 1
@@ -3513,10 +3878,15 @@ Function UpdateS7RoofSteps(Actor player)
     if s6FullStage == 60 && PlayerHasMinigun(player)
         OnMinigunTaken("check")
     endif
-    if s6FullStage < 60
+    ; fix2: with the plugin's own street fight the suit is not asked for (Fallout 4's boxes only ask for the end
+    ; of Preston's talk: a player who walks out by the front door without the armor gets the same fight).
+    bool fight = S7StreetFightReady()
+    if s6FullStage < 60 && !fight
         return
     endif
-    if !s7LeftRoof
+    if fight
+        UpdateS7FightTriggers(player)
+    elseif !s7LeftRoof
         if IsOnMuseumRoof(player)
             s7OnRoof = True
         elseif s7OnRoof || (!player.IsInInterior() && IsCommonwealthExterior(player))
@@ -3525,15 +3895,28 @@ Function UpdateS7RoofSteps(Actor player)
         endif
     endif
     UpdateS7Wave(player)
+    bool clawDone = True
+    if fight
+        UpdateS7Deathclaw(player)
+        clawDone = S7DeathclawDone()
+    endif
     ; Fallout 4 does not ask for the minigun here (QF_Min00 stages 70/75/80 test the kills only), so a gun that
     ; was never taken, or whose prop could not be found, must not stall the mission: 60 goes on as well as 65.
     ; fix1: the count is only read once the street wave has been tried (made, or failed with a line), so the
     ; step cannot tick over an empty street in the second the roof is left.
-    if s6FullStage >= 60 && s7LeftRoof && !s7HostilesCleared && s7WaveSpawned
+    ; fix2: with the plugin's own fight the roof need not have been left (Fallout 4 ends the step on the kills
+    ; alone: a player who shoots all of them from the roof is done).
+    if (s6FullStage >= 60 || fight) && (s7LeftRoof || fight) && !s7HostilesCleared && s7WaveSpawned
         int alive = S7HostilesAlive()
-        if alive == 0
+        if fight
+            NoteS7FightHalfDone(alive, clawDone)
+        endif
+        if alive == 0 && clawDone
             bool waveMade = !s7WaveFailed
             Trace("s7 clear_check alive=0 wave_made=" + waveMade + " wave_attack=" + s7WaveAttack + " fight_s=" + s7WaveElapsed)
+            if fight
+                Trace("s7 clear_check placed_actors=true deathclaw_came=" + s7ClawTriggered + " deathclaw_present=" + s7ClawPresent + " stage_before=" + s6FullStage)
+            endif
             if s6FullStage < 65
                 Trace("s7 stage 80 without_minigun=true")
             endif
@@ -3555,8 +3938,13 @@ bool Function ReportS7ToPreston(Actor player)
         return False
     endif
     Trace("s7 report_to_preston activated stage=80")
-    ; Fallout 4's stage 90 closes any roof line still open (QF_Min00 stage 90: "lingering" objectives). Here only
-    ; "Grab the Minigun" can still be open (the two before it are closed by step 60).
+    ; Fallout 4's stage 90 closes any roof line still open (QF_Min00 stage 90: "lingering" objectives). fix2: the
+    ; street fight no longer asks for the suit, so the core and suit lines can still be open here as well.
+    if S7StreetFightReady()
+        SetObjectiveCompleted(90)
+        SetObjectiveCompleted(95)
+        SetObjectiveCompleted(110)
+    endif
     SetObjectiveCompleted(115)
     return CompleteS9LobbyTalkAndReward(player)
 EndFunction
