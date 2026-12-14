@@ -109,7 +109,23 @@ static class NextStoryMissionsS2S6
     public const string S6SettlerStandInArmorEdid = "FO4SF_S6_SettlerClothes_StandIn";
     public const string S6SettlerStandInOutfitEdid = "FO4SF_S6_SettlerOutfit_StandIn";
     public const string S6SettlerStandInName = "Settler Clothes";
-    public const uint MaxAllocatedId = 0xBE6;
+    // fix3 (owner run 14 Dec 2026, B4 snap-back + B2 idle): Codsworth walks home with a travel package instead of a MoveTo
+    // in front of the player, and sandboxes around his yard spot instead of a SetRestrained hold. Both packages sit on the
+    // keeper's Codsworth alias (FO4SF_CodsworthKeeper 0x814, alias 1) and are switched by FO4SF_CodsworthHomeMode
+    // (0 none = default, 1 walk home, 2 sandbox), written by FO4SF_Min00Quest. Their target is the linked ref
+    // FO4SF_CodsworthHomeMarker (an XMarker in the holding cell, moved to his spot at runtime).
+    public const uint CodsworthWalkHomePackId = 0xBE6;
+    public const string CodsworthWalkHomePackEdid = "FO4SF_CodsworthWalkHomePack";
+    public const uint CodsworthYardSandboxPackId = 0xBE7;
+    public const string CodsworthYardSandboxPackEdid = "FO4SF_CodsworthYardSandboxPack";
+    public const uint CodsworthHomeMarkerId = 0xBE8;
+    public const string CodsworthHomeMarkerEdid = "FO4SF_CodsworthHomeMarker";
+    public const uint CodsworthHomeModeGlobId = 0xBE9;
+    public const string CodsworthHomeModeGlobEdid = "FO4SF_CodsworthHomeMode";
+    // Starfield.esm UC_NA_VH_Sandbox_LinkedRef: PLDT type 6 (linked reference, no keyword), radius 6.5 m, no conditions.
+    public const uint SfSandboxLinkedRefId = 0x03D5BF;
+    public const string SfSandboxLinkedRefEdid = "UC_NA_VH_Sandbox_LinkedRef";
+    public const uint MaxAllocatedId = 0xBEA;
 
     // B1: Real converted FO4 NIF model paths for every S2-S6 activator
     public const string DisplayMusketModelPath = @"fo4sf\weapons\lasermusket\fo4_lasermusket.nif";
@@ -705,6 +721,31 @@ static class NextStoryMissionsS2S6
         var packH1 = BuildTravelPack(S3PackHouse01Id, S3PackHouse01Edid, 30, 32);
         var packH2 = BuildTravelPack(S3PackHouse02Id, S3PackHouse02Edid, 36, 38);
 
+        // fix3: Codsworth's walk home (DefaultTraveltoLinkedRef) and yard sandbox (UC_NA_VH_Sandbox_LinkedRef), keeper alias 1
+        var homeModeGlob = AddGlob(mod, modKey, CodsworthHomeModeGlobId, CodsworthHomeModeGlobEdid, 0f);
+        PlacePersistentMarker(holdingCell, modKey, CodsworthHomeMarkerId, CodsworthHomeMarkerEdid, xMarkerKey, new P3Float(0, 0, 0), false);
+        SF.Package BuildHomePack(uint id, string edid, uint baseId, string baseEdid, float mode)
+        {
+            if (!cache.TryResolve<SF.IPackageGetter>(new FormKey(SfEsm, baseId), out var basePack) || basePack.EditorID != baseEdid)
+                throw new Mission.Refusal($"Starfield.esm {baseId:X6} is not the PACK {baseEdid}");
+            var p = (SF.Package)basePack.Duplicate(new FormKey(modKey, id));
+            p.EditorID = edid;
+            p.FormVersion = 581;
+            var gd = new SF.GetGlobalValueConditionData { RunOnType = SF.Condition.RunOnType.Subject };
+            gd.FirstParameter.Link.SetTo(homeModeGlob.FormKey);
+            p.Conditions.Add(new SF.ConditionFloat { CompareOperator = SF.CompareOperator.EqualTo, ComparisonValue = mode, Data = gd });
+            mod.Packages.Add(p);
+            return p;
+        }
+        var walkHomePack = BuildHomePack(CodsworthWalkHomePackId, CodsworthWalkHomePackEdid, SfTravelToLinkedRefId, SfTravelToLinkedRefEdid, 1f);
+        var yardSandboxPack = BuildHomePack(CodsworthYardSandboxPackId, CodsworthYardSandboxPackEdid, SfSandboxLinkedRefId, SfSandboxLinkedRefEdid, 2f);
+        var keeperQuest = mod.Quests.FirstOrDefault(q => q.FormKey == new FormKey(modKey, Mission.KeeperQuestId));
+        var keeperCodsAlias = keeperQuest?.Aliases?.OfType<SF.QuestReferenceAlias>().FirstOrDefault(a => a.ID == Mission.KeeperCodsworthAlias);
+        if (keeperCodsAlias is null)
+            throw new Mission.Refusal($"fix3: keeper quest 0x{Mission.KeeperQuestId:X} has no Codsworth alias {Mission.KeeperCodsworthAlias} for the home packages");
+        keeperCodsAlias.PackageData.Add(new FormLink<SF.IPackageGetter>(walkHomePack.FormKey));
+        keeperCodsAlias.PackageData.Add(new FormLink<SF.IPackageGetter>(yardSandboxPack.FormKey));
+
         var s3FlyMarkers = new List<SF.PlacedObject>(6);
         for (int i = 0; i < S3BloatflyPositions.Length; i++)
             s3FlyMarkers.Add(PlacePersistentMarker(holdingCell, modKey, FirstS3BloatflyMarkerId + (uint)i, $"FO4SF_S3_BloatflyMarker_{(uint)i}", xMarkerKey, S3BloatflyPositions[i], true));
@@ -1095,6 +1136,15 @@ static class NextStoryMissionsS2S6
              $"R11 full mission lacks S3 Travel PACKs (0x{S3PackHouse01Id:X}, 0x{S3PackHouse02Id:X})");
         Need(plug.Packages.Any(p => p.FormKey == new FormKey(key, S5MuseumRaiderPursuePackId)),
              $"R11 full mission lacks ground raider pursue PACK {S5MuseumRaiderPursuePackEdid} (0x{S5MuseumRaiderPursuePackId:X})");
+        // fix3: Codsworth's home packages on the keeper's Codsworth alias, switched by the home-mode global (default 0)
+        var keeperQ = plug.Quests.FirstOrDefault(q => q.FormKey == new FormKey(key, Mission.KeeperQuestId));
+        var keeperCods = (keeperQ?.Aliases ?? []).OfType<SF.IQuestReferenceAliasGetter>().FirstOrDefault(a => a.ID == Mission.KeeperCodsworthAlias);
+        Need(keeperCods is not null &&
+             keeperCods.PackageData.Any(l => l.FormKey == new FormKey(key, CodsworthWalkHomePackId)) &&
+             keeperCods.PackageData.Any(l => l.FormKey == new FormKey(key, CodsworthYardSandboxPackId)),
+             $"fix3: keeper Codsworth alias lacks {CodsworthWalkHomePackEdid}/{CodsworthYardSandboxPackEdid}");
+        Need(plug.Globals.Any(g => g.FormKey == new FormKey(key, CodsworthHomeModeGlobId) && g.EditorID == CodsworthHomeModeGlobEdid),
+             $"fix3: no GLOB {CodsworthHomeModeGlobEdid} (0x{CodsworthHomeModeGlobId:X})");
 
         var min00 = plug.Quests.FirstOrDefault(q => q.FormKey == new FormKey(key, Mission.QuestId));
         var groundRaiderAlias = (min00?.Aliases ?? []).OfType<SF.IQuestReferenceAliasGetter>()

@@ -65,6 +65,12 @@ float Property S3WitnessRadius = 20.0 Auto Const
 {With the creature slot empty, a house counts only while the player is this near Codsworth, outdoors, with him loaded.}
 float Property S3TalkRadius = 6.0 Auto Const
 {The second talk starts only with the player this near Codsworth (Fallout 4: he greets the player at the last house).}
+float Property S3TravelReleaseSettle = 0.25 Auto Const
+{fix3 (B4): seconds between releasing Codsworth's holds and switching his house travel package on.}
+bool Property S3HideInsectsWhenEmpty = true Auto Const
+{fix3 (owner run 14 Dec, B4): "Kill the Insects" (objectives 32 and 34) is neither shown nor ticked while the creature
+ slot is empty (no bloatfly exists yet; owner: real creatures only, no Starfield stand-in). The search still moves on
+ when Codsworth reaches each house with the player near (arrival advance), as before.}
 float Property TalkLeaveRadius = 15.0 Auto Const
 {A talk's own restart is dropped once the player is farther than this from Codsworth, or indoors.}
 float Property NearTickRadius = 30.0 Auto Const
@@ -1371,6 +1377,26 @@ Function PlaceMarkerInCommonwealth(ObjectReference mk, float tx, float ty, float
     mk.EnableNoWait(False)
 EndFunction
 
+bool Function InsectObjectiveHidden()
+{fix3 (B4): no bloatfly exists (creature slot empty), so "Kill the Insects" stays hidden.}
+    return S3HideInsectsWhenEmpty && s3CreatureSlotEmpty
+EndFunction
+
+Function ShowInsectObjective(int idx)
+    if InsectObjectiveHidden()
+        Trace("codsworth01 s3 objective=" + idx + " text=kill_the_insects shown=false reason=creature_slot_empty")
+        return
+    endif
+    SetObjectiveDisplayed(idx, True, True)
+EndFunction
+
+Function CompleteInsectObjective(int idx)
+    if InsectObjectiveHidden()
+        return                                              ; never shown, so never ticked: no insects were killed
+    endif
+    SetObjectiveCompleted(idx)
+EndFunction
+
 Function DriveCodsworthToS3Marker(ObjectReference marker, float tx, float ty, float tz)
     if marker != None
         PlaceMarkerInCommonwealth(marker, tx, ty, tz)
@@ -1380,9 +1406,20 @@ Function DriveCodsworthToS3Marker(ObjectReference marker, float tx, float ty, fl
         return
     endif
     EnsureCodsworthAlias(cods)
+    ; fix3 (owner run 14 Dec, B4 slow start: 15 s after stage 30 he was still 3.4 m from his spot): release every hold
+    ; FIRST (restraint, the keeper's walk-home/sandbox mode), let the release land, then link the marker and evaluate.
     cods.SetRestrained(False)
-    cods.SetLinkedRef(marker, None, True)
+    GlobalVariable homeMode = Game.GetFormFromFile(0x000BE9, "FO4SFMission.esm") as GlobalVariable
+    float modeWas = -1.0
+    if homeMode != None
+        modeWas = homeMode.GetValue()
+        homeMode.SetValue(0.0)
+    endif
     cods.EvaluatePackage()
+    Utility.Wait(S3TravelReleaseSettle)
+    cods.SetLinkedRef(marker, None, True)
+    cods.EvaluatePackage(True)
+    Trace("codsworth01 s3 travel release_before_travel=true restrained=false home_mode_was=" + modeWas + " settle_s=" + S3TravelReleaseSettle + " then link=" + marker + " evaluate_reset=true")
 EndFunction
 
 Function InitS3SpawnedArrays()
@@ -1546,11 +1583,11 @@ bool Function StartS3House1Search()
     SetStage(30)
     applied = 30
     s3Stage = 30
+    SpawnS3HouseBloatflies(1)                               ; fix3: first, so the insect objective knows the slot
     SetObjectiveDisplayed(30, True, True)
-    SetObjectiveDisplayed(32, True, True)
+    ShowInsectObjective(32)
     SetActive(True)
     DriveCodsworthToS3Marker(S3House1Marker, S3House1X, S3House1Y, S3House1Z)
-    SpawnS3HouseBloatflies(1)
     Trace("codsworth01 stage 30 house=1")
     SetStage(32)
     applied = 32
@@ -1568,10 +1605,10 @@ bool Function StartS3House2Search()
     SetStage(36)
     applied = 36
     s3Stage = 36
-    SetObjectiveDisplayed(34, True, True)
+    SpawnS3HouseBloatflies(2)                               ; fix3: first, so the insect objective knows the slot
+    ShowInsectObjective(34)
     SetActive(True)
     DriveCodsworthToS3Marker(S3House2Marker, S3House2X, S3House2Y, S3House2Z)
-    SpawnS3HouseBloatflies(2)
     Trace("codsworth01 stage 36 house=2")
     SetStage(38)
     applied = 38
@@ -1868,7 +1905,7 @@ Function UpdateS3HouseSearchProgress()
             SetStage(34)
             applied = 34
             s3Stage = 34
-            SetObjectiveCompleted(32)
+            CompleteInsectObjective(32)
             Trace("codsworth01 house1_cleared dead=" + s3House1Dead + "/" + S3House1RequiredKills + " stage=34")
             StartS3House2Search()
         endif
@@ -1903,7 +1940,7 @@ Function UpdateS3HouseSearchProgress()
             SetStage(40)
             applied = 40
             s3Stage = 40
-            SetObjectiveCompleted(34)
+            CompleteInsectObjective(34)
             SetObjectiveCompleted(30)
             Trace("codsworth01 house2_cleared dead=" + s3House2Dead + "/" + S3House2RequiredKills + " stage=40")
             SetStage(50)

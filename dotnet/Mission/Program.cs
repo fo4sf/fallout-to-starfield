@@ -3284,6 +3284,7 @@ static class Mission
         sf.Statics.Add(new SF.Static(new FormKey(SfEsm, XMarkerId), rel) { EditorID = "XMarker" });
         sf.Packages.Add(new SF.Package(new FormKey(SfEsm, FollowPackageId), rel) { EditorID = FollowPackageEdid });
         sf.Packages.Add(new SF.Package(new FormKey(SfEsm, NextStoryMissionsS2S6.SfTravelToLinkedRefId), rel) { EditorID = NextStoryMissionsS2S6.SfTravelToLinkedRefEdid });
+        sf.Packages.Add(new SF.Package(new FormKey(SfEsm, NextStoryMissionsS2S6.SfSandboxLinkedRefId), rel) { EditorID = NextStoryMissionsS2S6.SfSandboxLinkedRefEdid });
         sf.Packages.Add(new SF.Package(new FormKey(SfEsm, NextStoryMissionsS2S6.SfDefaultFollowPackageId), rel) { EditorID = NextStoryMissionsS2S6.SfDefaultFollowPackageEdid });
         sf.Packages.Add(new SF.Package(new FormKey(SfEsm, RaiderCombatPackageId), rel) { EditorID = RaiderCombatPackageEdid });
         sf.Packages.Add(new SF.Package(new FormKey(SfEsm, RaiderSandboxPackageId), rel) { EditorID = RaiderSandboxPackageEdid });

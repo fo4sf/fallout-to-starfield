@@ -32,7 +32,11 @@ TEMPLATE = "meshes\\actors\\minibota\\mesh\\minibota_base\\minibota_mesh.nif"
 OUT_NAME = "fo4port/actors/codsworth/codsworth"
 ARMS = (("LArm", "C_Arm1"), ("MArm", "C_Arm2"), ("RArm", "C_Arm3"))
 HANDY_LENS_BGEM = "materials\\actors\\robot\\handylens.bgem"
-CODSWORTH_STEEL_TINT = (0.88, 0.90, 0.92, 0.72)
+# fix3 (owner run 14 Dec 2026, B2 "his texture is still off"): the old 72 % brushed-steel tint (0.88, 0.90, 0.92, 0.72)
+# washed Fallout 4's own colour map out to chalk white in the sun. The tint is gone: w = 0 keeps FO4's _color map as is.
+CODSWORTH_STEEL_TINT = (1.0, 1.0, 1.0, 0.0)
+# Metalness is read from Fallout 4's own map (<part>_s.dds, red = specular) per material, as the mean of the red
+# channel; this constant is only the fallback for a part without an _s map.
 CODSWORTH_METALNESS = 0.85
 CODSWORTH_FALLBACK_ROUGHNESS = 0.45
 
@@ -50,14 +54,29 @@ def _roughness_texture_file(mat: dict) -> str:
     return r.strip() if isinstance(r, str) else ""
 
 
-def patch_codsworth_steel_mat(mat: dict) -> dict:
+def fo4_spec_metalness(spec_dds: bytes):
+    """fix3: Fallout 4's _s map is BC5 (red = specular, green = gloss). The part's metalness is the mean of the red
+    channel over the top mip, 0..1, rounded to 3 places. None when the map is not BC5 or cannot be read."""
+    from fo4sf import textures
+    try:
+        h = textures.read_dds_header(spec_dds)
+        if h["fourcc"] not in (b"BC5U", b"ATI2") and h["dxgi"] not in (83, 84):
+            return None
+        r, _g = textures.decode_bc5(spec_dds[h["data_offset"]:], h["width"], h["height"])
+    except Exception:
+        return None
+    return round(float(r.mean()) / 255.0, 3)
+
+
+def patch_codsworth_steel_mat(mat: dict, metalness: float = None) -> dict:
     """Calibrate FO4 Mr. Handy brushed-steel PBR parameters while preserving any real _rough.dds map:
     blend bright brushed-steel tint over the dark FO4 _color.dds seams, enable Metalness=0.85 (slot 4),
     and keep MRTextureFile slot 3 (_rough.dds) when present (UseReplacement=False); only when no roughness
     texture exists, fall back to a non-mirror Roughness=0.45 so Metalness > 0.5 never pairs with Roughness < 0.4
     without a roughness texture."""
     tx, ty, tz, tw = CODSWORTH_STEEL_TINT
-    m_str = f"{CODSWORTH_METALNESS:g}"
+    metal = CODSWORTH_METALNESS if metalness is None else float(metalness)
+    m_str = f"{metal:g}"
     r_str = f"{CODSWORTH_FALLBACK_ROUGHNESS:g}"
     rough_file = _roughness_texture_file(mat)
     has_rough_tex = bool(rough_file)
@@ -129,7 +148,7 @@ def patch_codsworth_steel_mat(mat: dict) -> dict:
         tex = layer.setdefault("Textures", {})
         tex["Metalness"] = {
             "File": "",
-            "Replacement": {"w": 1, "x": CODSWORTH_METALNESS, "y": CODSWORTH_METALNESS, "z": CODSWORTH_METALNESS},
+            "Replacement": {"w": 1, "x": metal, "y": metal, "z": metal},
             "UseReplacement": True,
         }
         if has_rough_tex:
@@ -294,6 +313,13 @@ def build(a, staging):
             materials[s_name] = mat
     lens_mat = convert_handy_lens_material(src, conv)
     default = conv.neutral
+    mat_metalness = {}                                                      # fix3: metalness from FO4's own _s map
+    for s_name, spec_path in s_dds_converted.items():
+        mat_rel = materials.get(s_name)
+        raw_s = src.texture(spec_path) if (mat_rel and hasattr(src, "texture")) else None
+        m = fo4_spec_metalness(raw_s) if raw_s else None
+        if m is not None and mat_rel not in mat_metalness:
+            mat_metalness[mat_rel] = m
     for mat_rel in sorted(set(materials.values())):
         if mat_rel and mat_rel != default:
             mat_path = os.path.join(staging, *mat_rel.replace("\\", "/").split("/"))
@@ -304,7 +330,7 @@ def build(a, staging):
                 except (OSError, UnicodeDecodeError, ValueError):
                     raw_mat = None
                 if isinstance(raw_mat, dict):
-                    patched = patch_codsworth_steel_mat(raw_mat)
+                    patched = patch_codsworth_steel_mat(raw_mat, mat_metalness.get(mat_rel))
                     pipeline.write_staged(mat_path, (json.dumps(patched, indent="\t", sort_keys=True) + "\n").encode("utf-8"))
     if a.one_material and materials:                                        # shapes without one fall back to it too
         default = materials[next(iter(materials))]
@@ -323,6 +349,8 @@ def build(a, staging):
               "materials": materials,
               "handy_lens_material": lens_mat,
               "s_dds_converted": s_dds_converted,
+              "tint": list(CODSWORTH_STEEL_TINT),
+              "metalness_from_fo4_s": mat_metalness,
               "files": sorted(files), **res.report}
     with open(os.path.join(staging, "codsworth_report.json"), "w") as f:
         json.dump(report, f, indent=1)

@@ -150,6 +150,19 @@ float Property HeldRadius = 3.0 Auto Const
 int Property RewardCount = 100 Auto Const
 {Fallout 4 gives 100 caps (DialogueConcordArea stage 40).}
 
+float Property CodsworthWalkHomeNear = 30.0 Auto Const
+{fix3 (owner run 14 Dec, B4): Codsworth is never MoveTo'd back to his spot while his body is loaded and the player is
+ within this many m of him or can see him. He walks home instead (travel package FO4SF_CodsworthWalkHomePack).}
+float Property CodsworthWalkHomeLogEvery = 30.0 Auto Const
+{Seconds between the "walk home still going" lines.}
+bool Property CodsworthSandboxAtHome = true Auto Const
+{fix3 (B2 idle): at his spot Codsworth sandboxes around it (FO4SF_CodsworthYardSandboxPack, 6.5 m about the home marker)
+ instead of being held with SetRestrained. Without the records (older FO4SFMission.esm) the old hold stays.}
+int Property CodsworthHomeMarkerId = 0x000BE8 Auto Const
+int Property CodsworthHomeModeId = 0x000BE9 Auto Const
+{FO4SFMission.esm: FO4SF_CodsworthHomeMarker (REFR, XMarker in the holding cell) and FO4SF_CodsworthHomeMode (GLOB:
+ 0 = neither package, 1 = walk home, 2 = sandbox at home). Both packages sit on the keeper's Codsworth alias.}
+
 float Property CodsworthCheck = 5.0 Auto Const
 {Seconds between the keeper's relocation checks (KeepCodsworth, KeepPreston).}
 
@@ -201,6 +214,11 @@ int relocateFails = 0
 int codsworthFails = 0
 int prestonFails = 0
 int keeperChecks = 0
+bool codsworthWalkingHome = False                  ; fix3: the walk-home package is on (mode 1)
+float codsworthWalkHomeAt = 0.0
+float codsworthWalkHomeLogAt = 0.0
+int codsworthHomeMode = -1                          ; fix3: last mode written to FO4SF_CodsworthHomeMode (-1 = not yet)
+bool codsworthRouteMissingLogged = False
 int prestonMoves = 0
 float prestonOff = -1.0
 string prestonState = "none"
@@ -2677,6 +2695,8 @@ bool Function PlaceCodsworth(Actor player)
     FO4SF_Codsworth01Quest cods01 = Game.GetFormFromFile(0x000816, "FO4SFMission.esm") as FO4SF_Codsworth01Quest
     if cods01 != None && cods01.IsS3HouseWalkActive()
         codsworthHeld = False
+        codsworthWalkingHome = False
+        SetCodsworthHomeMode(0, "s3_house_walk")          ; fix3: the search's own travel packages drive him
         codsworthState = HeldState("s3_house_walk", codsworthHeld)
         return False
     endif
@@ -2684,16 +2704,139 @@ bool Function PlaceCodsworth(Actor player)
     float ty = CodsworthLocalY + MergeOffsetY
     float tz = CodsworthLocalZ
     bool fighting = Codsworth.GetCombatState() != 0       ; released already (ReleaseCodsworthInFight)
+    float offNow = SpotOff(Codsworth, tx, ty, tz)
+    ; fix3 (owner run 14 Dec, B4): the keeper MoveTo'd him 54 m home from 1.5 m in front of the player. Never while the
+    ; player is near him or can see him: walk him home with the travel package; MoveTo only when he is out of sight.
+    if !fighting && offNow > HoldRadius && CodsworthInView(player)
+        codsworthOff = offNow
+        codsworthHeld = False
+        codsworthState = WalkCodsworthHome(player, tx, ty, tz, offNow)
+        return False
+    endif
     string s = PlaceAt(Codsworth, "Codsworth", tx, ty, tz, player, "keeper", "in Sanctuary", fighting)
     codsworthOff = SpotOff(Codsworth, tx, ty, tz)
     if s == "placed" || s == "move failed"
         codsworthMoves += 1
     endif
-    if HoldDue(s, fighting, codsworthHeld, codsworthOff)
-        HoldCodsworth("keeper")
+    if s == "placed" && codsworthWalkingHome
+        Trace("codsworth walk_home ended why=moved_out_of_sight walked_s=" + (Utility.GetCurrentRealTime() - codsworthWalkHomeAt))
+        codsworthWalkingHome = False
+    endif
+    bool arrivedHome = codsworthWalkingHome && s == "at spot" && codsworthOff <= HeldRadius * 2.0
+    if arrivedHome || HoldDue(s, fighting, codsworthHeld, codsworthOff)
+        if codsworthWalkingHome
+            Trace("codsworth walk_home ended why=arrived off=" + codsworthOff + " walked_s=" + (Utility.GetCurrentRealTime() - codsworthWalkHomeAt))
+            codsworthWalkingHome = False
+        endif
+        if CodsworthSandboxAtHome && PlaceCodsworthHomeMarker(player, tx, ty, tz) && SetCodsworthHomeMode(2, "at_spot")
+            SandboxCodsworth("keeper")
+        else
+            HoldCodsworth("keeper")
+        endif
     endif
     codsworthState = HeldState(s, codsworthHeld)
+    if codsworthWalkingHome
+        codsworthState = "walking home"
+    endif
     return s == "move failed"
+EndFunction
+
+bool Function CodsworthInView(Actor player)
+{fix3 (B4): his body is loaded and the player is within CodsworthWalkHomeNear m of him or has him in line of sight.}
+    if player == None || Codsworth == None || !Codsworth.Is3DLoaded()
+        return False
+    endif
+    if player.GetDistance(Codsworth) < CodsworthWalkHomeNear
+        return True
+    endif
+    return player.HasDetectionLOS(Codsworth)
+EndFunction
+
+GlobalVariable Function ResolveCodsworthHomeMode()
+    return Game.GetFormFromFile(CodsworthHomeModeId, "FO4SFMission.esm") as GlobalVariable
+EndFunction
+
+bool Function SetCodsworthHomeMode(int mode, string why)
+{fix3: write FO4SF_CodsworthHomeMode (0 none, 1 walk home, 2 sandbox) and re-evaluate his package when it changes.
+ False when the plugin has no such global (older FO4SFMission.esm).}
+    GlobalVariable g = ResolveCodsworthHomeMode()
+    if g == None
+        if !codsworthRouteMissingLogged
+            codsworthRouteMissingLogged = True
+            Trace("codsworth home_route=missing glob_id=" + CodsworthHomeModeId + " marker_id=" + CodsworthHomeMarkerId + " fallback=hold_and_wait")
+        endif
+        return False
+    endif
+    if (g.GetValue() as int) != mode
+        g.SetValue(mode as float)
+        codsworthHomeMode = mode
+        Trace("codsworth home_mode=" + mode + " why=" + why)
+        if Codsworth != None
+            Codsworth.EvaluatePackage()
+        endif
+    endif
+    return True
+EndFunction
+
+bool Function PlaceCodsworthHomeMarker(Actor player, float tx, float ty, float tz)
+{fix3: the home marker at his spot in the world the player walks in, linked to Codsworth (target of both packages).}
+    ObjectReference mk = Game.GetFormFromFile(CodsworthHomeMarkerId, "FO4SFMission.esm") as ObjectReference
+    if mk == None || Codsworth == None || player == None
+        return False
+    endif
+    if player.IsInInterior() || !IsCommonwealthExterior(player)
+        return False
+    endif
+    float ex = mk.GetPositionX() - tx
+    float ey = mk.GetPositionY() - ty
+    if mk.GetWorldSpace() != player.GetWorldSpace() || ex * ex + ey * ey > 1.0
+        mk.MoveTo(player, tx - player.GetPositionX(), ty - player.GetPositionY(), tz - player.GetPositionZ(), False, False)
+        Trace("codsworth home marker placed at " + mk.GetPositionX() + " " + mk.GetPositionY() + " " + mk.GetPositionZ() + " target " + tx + " " + ty + " " + tz)
+    endif
+    mk.EnableNoWait(False)
+    if Codsworth.GetLinkedRef() != mk
+        Codsworth.SetLinkedRef(mk, None, True)
+    endif
+    return True
+EndFunction
+
+string Function WalkCodsworthHome(Actor player, float tx, float ty, float tz, float off)
+{fix3 (B4): Codsworth is off his spot and the player is near or sees him. Release any hold first (fix3: release before
+ the package), point him at the home marker and switch the walk-home package on. No MoveTo.}
+    float dp = player.GetDistance(Codsworth)
+    bool seen = player.HasDetectionLOS(Codsworth)
+    if !PlaceCodsworthHomeMarker(player, tx, ty, tz) || ResolveCodsworthHomeMode() == None
+        SetCodsworthHomeMode(0, "no_route")
+        if !codsworthWalkingHome
+            Trace("codsworth snap refused d=" + dp + " off=" + off + " seen=" + seen + " near=" + CodsworthWalkHomeNear + " route=missing action=wait_until_out_of_sight")
+        endif
+        return "off, in view (no walk-home route)"
+    endif
+    float now = Utility.GetCurrentRealTime()
+    if !codsworthWalkingHome
+        Codsworth.SetRestrained(False)
+        codsworthWalkingHome = True
+        codsworthWalkHomeAt = now
+        codsworthWalkHomeLogAt = now
+        SetCodsworthHomeMode(1, "walk_home")
+        Codsworth.EvaluatePackage(True)
+        Trace("codsworth snap refused d=" + dp + " off=" + off + " seen=" + seen + " near=" + CodsworthWalkHomeNear + " route=walk_home_package released_first=true")
+    elseif now - codsworthWalkHomeLogAt >= CodsworthWalkHomeLogEvery
+        codsworthWalkHomeLogAt = now
+        SetCodsworthHomeMode(1, "walk_home")
+        Trace("codsworth walk_home going d=" + dp + " off=" + off + " seen=" + seen + " walked_s=" + (now - codsworthWalkHomeAt))
+    endif
+    return "walking home"
+EndFunction
+
+Function SandboxCodsworth(string who)
+{fix3 (B2 idle): at his spot he sandboxes around the home marker (package, mode 2) instead of SetRestrained(True).}
+    SnapActorToFloor(Codsworth, "codsworth")
+    Codsworth.SetRestrained(False)
+    EnsureActorTalkable(Codsworth)
+    codsworthHeld = True
+    codsworthHolds += 1
+    Trace("hold codsworth by=" + who + " off=" + codsworthOff + " kind=sandbox_package restrained=false")
 EndFunction
 
 string Function PlaceAt(ObjectReference a, string name, float tx, float ty, float tz, Actor player, string who, string where, bool fighting, bool ignoreRadius = False)

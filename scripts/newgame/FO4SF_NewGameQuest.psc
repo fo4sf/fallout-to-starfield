@@ -175,6 +175,12 @@ float Property ConsoleHoldSafety = 25.0 Auto Const
 bool Property ConsoleAnimGraph = false Auto Const
 {fix1: the ported door console has an animation graph, so its cover ("Stage2") and button ("Stage3") clips may be asked
  for. False until the console model is converted with its graph: asking without one is a Papyrus error.}
+bool Property ConsoleBlockAfterDoor = true Auto Const
+{fix3 (owner run 14 Dec, A6): once the door has started (stage 30) the console takes no more presses and shows no
+ "Activate" prompt (BlockActivation(true, true) on the console and the ported console), as Fallout 4's console is done.}
+bool Property ConsoleFaceLevel = true Auto Const
+{fix3 (A6 framing): before the console raise the player is turned to face the console and the view is levelled (pitch 0),
+ so the raised wrist is framed against a level view, not a view pitched down at the console at point-blank range.}
 string Property ConsoleScreenLine1 = "VAULT DOOR REMOTE ACCESS" Auto Const
 string Property ConsoleScreenLine2 = "READY" Auto Const
 float Property LiftHoldSafety = 120.0 Auto Const
@@ -621,6 +627,7 @@ bool pipboyFirstOpenSeen = false
 bool pipboyMenuOpenNow = false
 bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
 bool consoleClipSkipLogged = false                           ; fix1: the "no animation graph" line is written once
+bool consoleBlocked = false                                  ; fix3: the console's activation has been blocked after the door
 bool pipboyKeyHoldNoRouteLogged = false                      ; fix1: the "no key-hold route" line is written once
 bool pipboyKeyHoldWanted = false                             ; fix1 integration: a hold of ours has the key-hold global at 1 (refresh timers 16, 17)
 float liftPlatformPreparedAt = 0.0                           ; fix1: real time of the step onto the lift platform (read-back clock)
@@ -5363,6 +5370,54 @@ Function EnsureVaultInteractivesRegistered()
             endif
         endif
     endif
+    if GetStage() >= 30
+        BlockConsoleAfterDoor("registered_after_door")      ; a save from after the door (fix3, A6)
+    endif
+EndFunction
+
+Function BlockConsoleAfterDoor(string why)
+{fix3 (owner run 14 Dec, A6): after the door had started the console still offered "VAULT DOOR CONTROLS / ACTIVATE [E]".
+ Fallout 4's console is spent once the door opens. Block activation and hide the prompt on the console activator and on
+ the ported console. One line: console block after_door=true why=.. console=.. port=..}
+    if !ConsoleBlockAfterDoor
+        return
+    endif
+    ObjectReference portCon = portConsoleWatchedRef
+    if portCon == None && ConsoleRefId > 0
+        portCon = Game.GetFormFromFile(ConsoleRefId, VaultPlugin) as ObjectReference
+    endif
+    bool didConsole = false
+    bool didPort = false
+    if consoleWatchedRef != None
+        consoleWatchedRef.BlockActivation(true, true)
+        didConsole = consoleWatchedRef.IsActivationBlocked()
+    endif
+    if portCon != None && portCon != consoleWatchedRef
+        portCon.BlockActivation(true, true)
+        didPort = portCon.IsActivationBlocked()
+    endif
+    if !consoleBlocked
+        Trace("console block after_door=true why=" + why + " console=" + didConsole + " port=" + didPort + " hide_text=true stage=" + GetStage())
+    endif
+    consoleBlocked = true
+EndFunction
+
+Function FaceConsoleLevel(Actor player, ObjectReference target)
+{fix3 (A6 framing, FIX-PLAN S-M route): turn the player to the console and level the view before the raise. SetAngle on
+ the player is the route the door and talk scripts already use (FO4SF_LoadDoorQuest, Codsworth camera_guard).}
+    if !ConsoleFaceLevel || player == None || target == None
+        return
+    endif
+    float fromZ = player.GetAngleZ()
+    float fromX = player.GetAngleX()
+    float toZ = fromZ + player.GetHeadingAngle(target)
+    if toZ < 0.0
+        toZ += 360.0
+    elseif toZ >= 360.0
+        toZ -= 360.0
+    endif
+    player.SetAngle(0.0, 0.0, toZ)
+    Trace("console framing face_level=true pitch_from=" + fromX + " pitch_to=0 heading_from=" + fromZ + " heading_to=" + toZ + " target=" + target)
 EndFunction
 
 Event Actor.OnItemEquipped(Actor akSender, Form akBaseObject, ObjectReference akReference)
@@ -5496,6 +5551,10 @@ Function ActivateGearDoorConsole()
     if stage < 10 || stage >= 40
         return
     endif
+    if stage >= 30 && consoleSceneDone && ConsoleBlockAfterDoor
+        BlockConsoleAfterDoor("press_after_door")          ; fix3 (A6): the door is open, the console is spent
+        return
+    endif
     bool hasPipboy = PipboyAcquiredGlobal != None && PipboyAcquiredGlobal.GetValue() >= 0.5
     if !hasPipboy && (TestModeGlobal == None || TestModeGlobal.GetValue() == 0.0)
         if NoPipboyMsg != None
@@ -5521,6 +5580,14 @@ Function ActivateGearDoorConsole()
     endif
     float conStartedAt = Utility.GetCurrentRealTime()
     if held && conPlayer != None
+        ObjectReference faceTarget = consoleWatchedRef
+        if ConsoleRefId > 0
+            ObjectReference faceCon = Game.GetFormFromFile(ConsoleRefId, VaultPlugin) as ObjectReference
+            if faceCon != None
+                faceTarget = faceCon
+            endif
+        endif
+        FaceConsoleLevel(conPlayer, faceTarget)             ; fix3 (A6 framing): level view, facing the console, before the raise
         Idle armIdle = Game.GetFormFromFile(0x000C154F, "Starfield.esm") as Idle
         if armIdle != None
             conPlayer.PlayIdle(armIdle)                      ; the raise we have; Fallout 4 pulls the plug here
@@ -5584,6 +5651,7 @@ Function ActivateGearDoorConsole()
         AdvanceTo(30, "vault_console")
         Trace("catwalk hint shown")
     endif
+    BlockConsoleAfterDoor("door_started")                   ; fix3 (A6): no "Activate" on the console after the door opens
 EndFunction
 
 Function PlayConsoleClip(ObjectReference portCon, string clip)
