@@ -236,14 +236,15 @@ Being studied: a "standalone" install, where the launcher keeps a separate, stri
 conversion runs like its own game. The launcher can already make a separate FO4SF game folder beside the player's
 Starfield (on main since 1 Nov, **offline tests only**); the stripped-down, standalone form is not built.
 
-Tools for the next test kits, all drafts with **offline tests only**: an offline check that refuses a test plugin with
+Tools for the next test kits, **offline tests only**. Still drafts: an offline check that refuses a test plugin with
 known load problems before it goes to the PC, wired into one test kit so far
-([#712](https://github.com/fo4sf/fo4-to-starfield/pull/712)); one shared writer that copies real Starfield records
-instead of writing them from nothing ([#715](https://github.com/fo4sf/fo4-to-starfield/pull/715)); and a count of how
+([#712](https://github.com/fo4sf/fo4-to-starfield/pull/712)), and one shared writer that copies real Starfield records
+instead of writing them from nothing ([#715](https://github.com/fo4sf/fo4-to-starfield/pull/715)). The count of how
 many of Fallout 4's own scripts compile against Starfield's
-([#710](https://github.com/fo4sf/fo4-to-starfield/pull/710)). Its first run on the test PC found two faults in the
-tool. A corrected run of the same sample of 301 scripts compiled 139 of 201 logic scripts and 97 of 100 scene and
-topic scripts unchanged (10 Nov; one sample, and compiling is not the same as working in the game).
+([#710](https://github.com/fo4sf/fo4-to-starfield/pull/710)) has been on main since 21 Nov: the tool and its tests,
+not a new compile. Its first run on the test PC found two faults in the tool. A corrected run of the same sample of
+301 scripts, a helper script on the test PC and not that reviewed tool, compiled 139 of 201 logic scripts and 97 of
+100 scene and topic scripts unchanged (10 Nov; one sample, and compiling is not the same as working in the game).
 
 ## What already works
 
