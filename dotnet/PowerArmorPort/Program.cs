@@ -385,9 +385,10 @@ static class PowerArmorPort
         aa.Race.SetTo(humanRaceKey);
         aa.AdditionalRaces.Clear();
         aa.AdditionalRaces.Add(new FormLink<IRaceGetter>(paRaceKey));
-        // Fallout 4: only the frame's addon has a first-person model (its own first-person frame mesh); the arm
-        // pieces get theirs from attached mods. That mesh is not converted, so the frame may borrow a Starfield
-        // sleeve (firstPersonDonor); every other piece has none, as in Fallout 4.
+        // Fallout 4: only the frame's addon names a first-person model (its own first-person frame mesh); the
+        // piece addons name none (its archive also holds a first-person mesh per arm that no record names in
+        // plain text; how the game picks those is not read). The frame mesh is not converted, so the frame may
+        // borrow a Starfield sleeve (firstPersonDonor); every other piece has none, as in Fallout 4's records.
         aa.FirstPersonModel = null;
         if (firstPersonDonor?.FirstPersonModel is { } fp)
             aa.FirstPersonModel = new GenderedItem<Model?>(
