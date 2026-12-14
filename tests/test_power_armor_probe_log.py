@@ -311,5 +311,31 @@ class TableTests(unittest.TestCase):
         self.assertIn("stage 10 SwitchToPowerArmor: entered (IsInPowerArmor true)", out)
 
 
+class AvFormsTests(unittest.TestCase):
+    """PT-1 init reading of the six engine-created power armor condition values, shown, never judged."""
+
+    def avforms(self, **override):
+        ids = dict(pl.AV_KEYS)
+        ids.update(override)
+        return [line(1.15, "avforms", **{k: ("none" if v is None else s32(v)) for k, v in ids.items()})]
+
+    def test_resolved_values_are_listed_and_the_verdict_is_unchanged(self):
+        base = pl.summarize(head() + sat() + steps())
+        s = pl.summarize(head() + self.avforms() + sat() + steps())
+        self.assertEqual(s["avforms"]["av_head"], 0x2EF)
+        self.assertEqual(s["avforms"]["av_rleg"], 0x388)
+        self.assertEqual(s["verdict"], base["verdict"])
+        out = pl.report(s)
+        self.assertIn("power armor condition values by Starfield.esm id at init (GetFormFromFile): 2EF 000002EF, 2F0 000002F0, "
+                      "2F1 000002F1, 35D 0000035D, 35E 0000035E, 388 00000388", out)
+        self.assertFalse(any("did not resolve" in l for l in out))
+        self.assertFalse(any("Starfield.esm id at init" in l for l in pl.report(base)))
+
+    def test_a_value_that_does_not_resolve_is_named_as_the_engines_lookup(self):
+        out = pl.report(pl.summarize(head() + self.avforms(av_torso=None) + sat() + steps()))
+        self.assertTrue(any("2F0 none" in l for l in out), out)
+        self.assertTrue(any("not at the body part data" in l for l in out), out)
+
+
 if __name__ == "__main__":
     unittest.main()

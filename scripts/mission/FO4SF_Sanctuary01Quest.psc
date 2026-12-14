@@ -150,7 +150,9 @@ Function RegisterMenuGuards()
     RegisterForMenuOpenCloseEvent("MessageBoxMenu")
     RegisterForMenuOpenCloseEvent("ContainerMenu")
     RegisterForMenuOpenCloseEvent("BarterMenu")
-    RegisterForMenuOpenCloseEvent("TerminalMenu")
+    ; Starfield's terminal screen is "GenesisTerminalMenu" ("TerminalMenu" is Fallout 4's name; Starfield answers
+    ; "not a valid menu name", two errors per start on 13 Dec). Same name as sfse/common/blocking_menus.h.
+    RegisterForMenuOpenCloseEvent("GenesisTerminalMenu")
     RegisterForMenuOpenCloseEvent("BookMenu")
     RegisterForMenuOpenCloseEvent("DataMenu")
     RegisterForMenuOpenCloseEvent("InventoryMenu")

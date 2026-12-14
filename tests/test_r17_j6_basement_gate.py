@@ -109,6 +109,7 @@ class J6BasementGateTests(unittest.TestCase):
             "s6FusionCorePickedPending": False,
             "obj90DisplayedOnce": False,
             "obj95DisplayedOnce": False,
+            "ReplayS7Events": lambda *_a: None,
             "Trace": logs.append,
             "LookupOptionalForm": lookup_form,
             "ResolveActivePrestonScene": lambda *a: None,
@@ -193,18 +194,26 @@ class J6BasementGateTests(unittest.TestCase):
         self.assertIn("s6 basement_gate unlocked reason=lockpick", env.logs)
         self.assertEqual(env.stages_set, [45])
 
-    def test_fusion_core_picked_before_gate_stage_advances_stage50_on_gate_open(self):
+    def test_fusion_core_picked_after_talk_does_not_wait_for_the_gate(self):
+        # 13 Dec Fallout 4 run (n=2223-2236; QF_Min00 stages 45 and 50 test the core alone): once Preston has
+        # asked (stage 40), a core in hand goes straight to "put it in the armor"; the gate is not required.
         env = self._build_env(initial_stage=40, gate_locked=True, has_fusion_core=True)
-        # Pick up core BEFORE gate opens (s6FullStage == 40 < 45)
         self.assertTrue(env.ns["AdvanceS6FusionCorePicked"]())
-        self.assertTrue(env.ns["s6FusionCorePickedPending"])
-        self.assertEqual(env.stages_set, [])
-        # Unlock gate via terminal -> stage 45 immediately cascades into stage 50 + obj 90 done + obj 95 shown
-        env.ns["TryOpenS6BasementGate"]("terminal")
+        self.assertFalse(env.ns["s6FusionCorePickedPending"])
         self.assertEqual(env.stages_set, [45, 50])
         self.assertIn(87, env.objectives_done)
         self.assertIn(90, env.objectives_done)
+        self.assertIn((90, True, False), env.objectives_disp)
         self.assertIn((95, True, False), env.objectives_disp)
+        # Opening the gate afterwards changes nothing.
+        env.ns["TryOpenS6BasementGate"]("terminal")
+        self.assertEqual(env.stages_set, [45, 50])
+
+    def test_fusion_core_picked_before_the_talk_only_waits_for_the_talk(self):
+        env = self._build_env(initial_stage=35, gate_locked=True, has_fusion_core=True)
+        self.assertTrue(env.ns["AdvanceS6FusionCorePicked"]())
+        self.assertTrue(env.ns["s6FusionCorePickedPending"])
+        self.assertEqual(env.stages_set, [])
 
 
 if __name__ == "__main__":
