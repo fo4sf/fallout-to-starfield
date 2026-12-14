@@ -770,6 +770,11 @@ def stage(a):
         r12_write_args = list(r12_check_args)
         if t1b_ready:
             r12_write_args += ["--task1b-vault-recovery", "1"]
+        # fix2: the street fight after the Concord roof (dotnet/Mission ConcordStreetFight.cs).
+        if not int(getattr(a, "min00_street_fight", 1)):
+            r12_write_args += ["--min00-street-fight", "0"]
+        if getattr(a, "min00_deathclaw_npc", None):
+            r12_write_args += ["--min00-deathclaw-npc", a.min00_deathclaw_npc]
 
         run(tool + ["write", a.starfield, a.core, a.raider, points, out, "--plugin", PLUGIN] + alias + cods + looks_args + r12_write_args)
         check = run(tool + ["check", os.path.join(out, PLUGIN), a.starfield, a.core, a.raider] + alias + cods + looks_args + r12_check_args)
@@ -1735,6 +1740,12 @@ def main(argv=None):
                    help="optional per-game load_doors.json path (default: src/fo4sf/core/load_doors.json)")
     s.add_argument("--game", default=None,
                    help="target game id in load_doors.json (default: fo4)")
+    s.add_argument("--min00-street-fight", nargs="?", const=1, default=1, type=int, choices=(0, 1),
+                   help="1 (default): the street fight after the Concord roof is switched on in a full-mission build; "
+                        "0: its actors and data are written but the switch is off")
+    s.add_argument("--min00-deathclaw-npc", default=None,
+                   help="EditorID of an NPC_ in the masters that stands for the Deathclaw; without it no Deathclaw "
+                        "actor is placed and the mission says so")
     s.add_argument("--codsworth-race-framing", action="store_true",
                    help="opt into ModelARace standing dialogue camera framing edits on FO4SF_CodsworthRace")
     g = sub.add_parser("log")
