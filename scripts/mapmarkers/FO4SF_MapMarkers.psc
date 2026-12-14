@@ -126,6 +126,29 @@ float Property ArrivalWatchSeconds = 90.0 Auto Const
 {How long, after the new game's ride asked for it, the first quest watches for the player to stand outdoors.}
 float Property ArrivalWatchInterval = 0.1 Auto Const
 
+; fix1 (after the owner's run of 13 Dec 2026, 18:03; scripts/mapmarkers/PARITY.md).
+; DON'T REPEAT: (4) Concord's marker stayed undiscovered with the player 2 m from it, the museum's at 2.4 m: Place moved
+; both in at the landing, after the ride's hidden trip had listed the world's markers. (5) About 300 markers were moved
+; in during the arrival (18:08:42 to 18:09:03) and slowed the new game's timers. (6) AddToMap and MoveTo were called on
+; the landing spot's pad, trigger and heading, which are not map markers: three errors a session.
+float Property ArrivalNearX = -2200.0 Auto Const
+float Property ArrivalNearY = -1560.0 Auto Const
+{The middle of the opening walk (Vault 111, Sanctuary, Red Rocket, Concord, the museum), in merged coordinates.}
+float Property ArrivalNearRadius = 600.0 Auto Const
+{Every map marker whose spot lies this near that point joins the arrival set (16 of 313 in the 13 Dec build). 0: none.}
+int Property ArrivalLeaveId = 0x0A775B Auto Const
+{The core's Vault 111 marker: the new game places it itself (its arrival hop), so the arrival set never touches it.}
+string Property NewGamePlugin = "FO4SFNewGame.esm" Auto Const
+int Property NewGameQuestId = 0x000800 Auto Const
+int Property ArrivalStageFrom = 30 Auto Const
+int Property ArrivalStageDone = 200 Auto Const
+{The new game quest's stages from the lift's start (30) to the confirmed landing (200): Place moves nothing between them.}
+float Property ArrivalDeferMax = 90.0 Auto Const
+{Safety timer: Place waits for the landing at most this long, counted from its first outdoor pass of the arrival. 0: never waits.}
+string Property LoadDoorPlugin = "FO4SFMission.esm" Auto Const
+int Property LoadDoorQuestId = 0x000BDE Auto Const
+{The load doors' controller quest (FO4SF_LoadDoorQuest.IsBusy): Border is not read while a door moves the player.}
+
 string LogName = "fo4sf_map"
 ; the border signal's state: -1 none written this session, 0 off (our world), 1 on; ourWorld is the player's world
 ; seen while in one of the core's cells (the runtime instance changes every launch, so it is learned, not a property)
@@ -175,6 +198,17 @@ bool arrivalResolved = False
 bool arrivalWatch = False
 bool arrivalRefused = False
 float arrivalWatchAt = 0.0
+; fix1: each starts in its safe state at False / 0 / None (a save from before them brings them in unset)
+bool landingLooked = False
+int landingAt = 0
+bool deferDone = False
+bool deferring = False
+float deferAt = 0.0
+bool newGameLooked = False
+Quest newGameQuest = None
+bool loadDoorLooked = False
+ScriptObject loadDoorCtl = None
+bool borderSkipLogged = False
 
 Event OnInit()
     Debug.OpenUserLog(LogName)
@@ -202,6 +236,7 @@ Function ResetBudget()
         landingShown = False
         settledWorld = None
         arrivalResolved = False                                 ; and the arrival set may stand at other places in the list
+        landingLooked = False
     endif
 EndFunction
 
@@ -228,6 +263,10 @@ bool Function NewSession()
         hops = 0
         waitLogged = False
         travelLogged = False
+        landingLooked = False
+        newGameLooked = False
+        loadDoorLooked = False
+        borderSkipLogged = False
         if holding
             Game.FadeOutGame(False, True, 0.0, 0.5, False)      ; a load ends a hold (its loading screen may fade in too)
             holding = False
@@ -320,11 +359,19 @@ Function Place(Actor player)
     if !inside
         return
     endif
+    if ArrivalDefers()                                        ; fix1: nothing is moved in while the new game's ride lands
+        return
+    endif
     if settledWorld == w && Probe(player)
         Reload(player, w)                                     ; all in place: the first quest may reload the world
         return
     endif
     settledWorld = None
+    int padAt = LandingAt()
+    if padAt >= 0 && !refused[padAt]
+        refused[padAt] = True                                 ; fix1: "cannot be moved" every session (Papyrus log, 13 Dec)
+        Trace("landing pad " + padAt + ": left in its own world (the game refuses to move it); not tried this session")
+    endif
     int moved = 0
     int i = 0
     while i < Markers.Length && moves < MaxMoves              ; the budget holds per move, not per batch
@@ -441,6 +488,17 @@ Function Border(Actor player)
     endif
     lastRealTime = rt
     if player.IsInInterior()
+        return
+    endif
+    ; fix1: during a load door's two-step move the player's cell is gone for a moment and its id cannot be read
+    ; (GetFormID on a dead cell, Papyrus log 13 Dec 18:13:22). The last state is kept; the next pass reads it.
+    bool has3d = player.Is3DLoaded()
+    bool doorBusy = LoadDoorBusy()
+    if !has3d || doorBusy
+        if !borderSkipLogged
+            borderSkipLogged = True
+            Trace("border check skipped: the player is mid-move (3d=" + has3d + " door_busy=" + doorBusy + "); state kept, logged once a session")
+        endif
         return
     endif
     int core = Markers[0].GetFormID() / 16777216
@@ -568,6 +626,7 @@ Function Reload(Actor player, WorldSpace w)
         return
     endif
     hopWorld = w
+    Trace("player_move by=mapmarkers_reload kind=MoveTo to=" + HopMarker + " from=" + hopX + " " + hopY + " " + hopZ)
     player.MoveTo(HopMarker)
     Trace("reload " + hops + ": out to " + HopMarker + " and back to " + hopX + " " + hopY + " " + hopZ + " in " + w)
     float waited = 0.0
@@ -615,6 +674,7 @@ Function ComeBack(Actor player)
     float az = anchor.GetPositionZ()
     int tries = 0
     while player.IsInInterior() && tries < 2
+        Trace("player_move by=mapmarkers_comeback kind=MoveTo to=" + anchor + " offset_to=" + hopX + " " + hopY + " " + hopZ + " try=" + tries)
         player.MoveTo(anchor, hopX - ax, hopY - ay, hopZ - az, False, False)
         tries += 1
         float gone = 0.0
@@ -642,6 +702,7 @@ Function ComeBack(Actor player)
     float dy = player.GetPositionY() - hopY
     bool snapped = back == hopWorld && dx * dx + dy * dy > 4.0
     if snapped
+        Trace("player_move by=mapmarkers_comeback kind=SetPosition to=" + hopX + " " + hopY + " " + hopZ)
         player.SetPosition(hopX, hopY, hopZ)
     endif
     player.SetAngle(0.0, 0.0, hopA)
@@ -736,8 +797,171 @@ int Function PlaceArrivalSet(Actor player, float waited = -1.0)
     ResolveArrivalSet()
     arrivalRefused = False
     int moved = PlaceArrivalOne(player, arrivalIdxA) + PlaceArrivalOne(player, arrivalIdxB)
-    Trace("arrival set: moved=" + moved + " refused=" + arrivalRefused + " waited=" + waited + " world=" + player.GetWorldSpace() + " player=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " loaded=" + player.Is3DLoaded())
+    int near = 0
+    if !arrivalRefused && ArrivalNearRadius > 0.0 && SignalQuest()
+        near = PlaceArrivalNearAll(player)
+    endif
+    Trace("arrival set: moved=" + moved + " refused=" + arrivalRefused + " waited=" + waited + " world=" + player.GetWorldSpace() + " player=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " loaded=" + player.Is3DLoaded() + " near=" + near)
+    return moved + near
+EndFunction
+
+int Function PlaceArrivalNearAll(Actor player)
+{fix1, the first quest: after its two named markers, every quest of the plugin (this one and the ones after it) puts its
+ markers near the opening walk into the player's world, so Concord and the Museum of Freedom are in it too when the
+ ride's hidden trip lists the world's markers. Stops at once when the player has left (the trip began). Returns how many
+ were moved; one summary line.}
+    WorldSpace w = player.GetWorldSpace()
+    float t0 = Utility.GetCurrentRealTime()
+    int total = 0
+    int id = GetFormID()
+    int k = 0
+    bool stopped = False
+    FO4SF_MapMarkers q = Self
+    while q != None && k < 64 && !stopped
+        int got = q.PlaceArrivalNear(player, w, ArrivalNearX, ArrivalNearY, ArrivalNearRadius, ArrivalLeaveId)
+        if got < 0
+            stopped = True
+        else
+            total += got
+        endif
+        k += 1
+        q = Game.GetForm(id + k) as FO4SF_MapMarkers
+    endwhile
+    Trace("arrival near: moved=" + total + " quests=" + k + " stopped=" + stopped + " radius=" + ArrivalNearRadius + " centre=" + ArrivalNearX + " " + ArrivalNearY + " took_s=" + (Utility.GetCurrentRealTime() - t0))
+    return total
+EndFunction
+
+int Function PlaceArrivalNear(Actor player, WorldSpace w, float cx, float cy, float radius, int leaveId)
+{One quest's share. Only a map marker (never the landing spot's pad, trigger or heading), never leaveId, and only one that
+ is not in the player's world yet: a marker already in it is Place's business. The player is read again before every
+ move; -1 when they went indoors or to another world (the caller stops), else how many were moved.}
+    int moved = 0
+    int i = 0
+    while i < Markers.Length
+        float x = LocalX[i] + MergeOffsetX
+        float y = LocalY[i] + MergeOffsetY
+        float dx = x - cx
+        float dy = y - cy
+        ObjectReference m = Markers[i]
+        if m != None && dx * dx + dy * dy <= radius * radius && !IsRefused(i) && IsMapMarkerEntry(i)
+            if player.IsInInterior() || player.GetWorldSpace() != w
+                Trace("arrival near: stopped at " + i + " after " + moved + " moves: the player went indoors or to another world")
+                return -1
+            endif
+            if player.GetDistance(m) > SameWorld              ; float max: not in this world yet
+                int low = m.GetFormID() % 16777216
+                if low < 0
+                    low += 16777216
+                endif
+                if leaveId == 0 || low != leaveId
+                    float z = LocalZ[i]
+                    m.Enable(False)
+                    m.MoveTo(player, x - player.GetPositionX(), y - player.GetPositionY(), z - player.GetPositionZ(), False, False)
+                    if player.GetDistance(m) > SameWorld
+                        Trace("arrival near: " + i + " refused, still in its own world after the move")
+                    else
+                        m.SetPosition(x, y, z)
+                        moved += 1
+                        Trace("arrival near: moved " + i + " to " + x + " " + y + " " + z)
+                    endif
+                endif
+            endif
+        endif
+        i += 1
+    endwhile
     return moved
+EndFunction
+
+bool Function IsRefused(int i)
+    return refused != None && i < refused.Length && refused[i]
+EndFunction
+
+int Function LandingAt()
+{Where the landing spot's pad stands in Markers (it is fourth from the end of the one quest that lists the landing spot:
+ pad, trigger, marker, heading), -1 when this quest lists none. Looked up once a session.}
+    if !landingLooked
+        landingLooked = True
+        landingAt = -1
+        int i = Markers.Length - 4
+        if i >= 0
+            ObjectReference pad = Markers[i]
+            if pad != None && pad.GetBaseObject() == Game.GetForm(LandingPadID)
+                landingAt = i
+            endif
+        endif
+    endif
+    return landingAt
+EndFunction
+
+bool Function IsMapMarkerEntry(int i)
+{False for the landing spot's pad, trigger and heading: they are in the list to be moved with it, and are not map markers.}
+    int at = LandingAt()
+    return at < 0 || i < at || i == at + 2
+EndFunction
+
+bool Function LoadDoorBusy()
+{True while a load door of ours is moving the player (FO4SF_LoadDoorQuest.IsBusy, by name: no compile-time tie).}
+    if !loadDoorLooked
+        loadDoorLooked = True
+        loadDoorCtl = None
+        if Game.IsPluginInstalled(LoadDoorPlugin)
+            Form f = Game.GetFormFromFile(LoadDoorQuestId, LoadDoorPlugin)
+            if f != None
+                loadDoorCtl = f.CastAs("FO4SF_LoadDoorQuest")
+            endif
+        endif
+    endif
+    if loadDoorCtl == None
+        return False
+    endif
+    return loadDoorCtl.CallFunction("IsBusy", new Var[0]) as bool
+EndFunction
+
+bool Function ArrivalDefers()
+{fix1: True while the new game's ride is between the lift's start and its confirmed landing (its quest stage, which it
+ already sets: ArrivalStageFrom up to ArrivalStageDone), so Place's general pass moves nothing in then. A hold with its own
+ safety timer: ArrivalDeferMax seconds after the first deferred pass Place goes on whatever the stage says. One line
+ when it starts and one when it ends, with the reason.}
+    if deferDone || ArrivalDeferMax <= 0.0
+        return False
+    endif
+    if !newGameLooked
+        newGameLooked = True
+        newGameQuest = None
+        if Game.IsPluginInstalled(NewGamePlugin)
+            newGameQuest = Game.GetFormFromFile(NewGameQuestId, NewGamePlugin) as Quest
+        endif
+    endif
+    if newGameQuest == None
+        deferDone = True
+        return False
+    endif
+    int st = newGameQuest.GetStage()
+    float now = Utility.GetCurrentRealTime()
+    if st >= ArrivalStageFrom && st < ArrivalStageDone
+        if !deferring || now < deferAt                         ; first deferred pass, or a new launch's clock
+            if !deferring
+                Trace("place deferred: new game arrival stage=" + st + ", until stage " + ArrivalStageDone + " or " + ArrivalDeferMax + " s")
+            endif
+            deferring = True
+            deferAt = now
+        endif
+        if now - deferAt <= ArrivalDeferMax
+            return True
+        endif
+        deferring = False
+        deferDone = True
+        Trace("place resumes: why=safety_timer after_s=" + (now - deferAt) + " new game stage=" + st)
+        return False
+    endif
+    if deferring
+        deferring = False
+        Trace("place resumes: why=stage after_s=" + (now - deferAt) + " new game stage=" + st)
+    endif
+    if st >= ArrivalStageDone
+        deferDone = True
+    endif
+    return False
 EndFunction
 
 int Function PlaceArrivalOne(Actor player, int i)
@@ -824,18 +1048,26 @@ EndFunction
 
 int Function PrepareKnownUndiscoveredSingle()
     int count = 0
+    int skipped = 0
     int i = 0
     while i < Markers.Length
         ObjectReference m = Markers[i]
         if m != None
-            if m.IsDisabled()
-                m.Enable(False)
+            if IsMapMarkerEntry(i)
+                if m.IsDisabled()
+                    m.Enable(False)
+                endif
+                m.AddToMap(False)
+                count += 1
+            else
+                skipped += 1                                  ; fix1: the landing spot's pad, trigger, heading
             endif
-            m.AddToMap(False)
-            count += 1
         endif
         i += 1
     endwhile
+    if skipped > 0
+        Trace("prepare: skipped " + skipped + " landing references that are not map markers (pad at " + LandingAt() + ")")
+    endif
     return count
 EndFunction
 

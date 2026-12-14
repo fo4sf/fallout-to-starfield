@@ -123,6 +123,7 @@ def harness(quest_low=2048, **over):
         "ArrivalSetIdA": 0x0A775A, "ArrivalSetIdB": 0x0A7759, "ArrivalWatchSeconds": 90.0, "ArrivalWatchInterval": 0.1,
         "arrivalIdxA": -1, "arrivalIdxB": -1, "arrivalResolved": False, "arrivalWatch": False,
         "arrivalRefused": False, "arrivalWatchAt": 0.0, "moves": 0, "late": False,
+        "ArrivalNearRadius": 0.0,                             # fix1's near set is off here: tests/test_fix1_world_markers.py
         "suppressNextDarkHold": False, "holding": False,
         "Trace": log.append, "Release": lambda why: None,
         "SignalQuest": lambda: quest_low == 2048,

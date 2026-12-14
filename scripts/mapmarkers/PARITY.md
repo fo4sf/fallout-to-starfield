@@ -21,3 +21,16 @@ Vault 111) is not undone and not edited by any of this.
 | Vault 111 at the lift | no banner in the reference run: the marker starts discovered (the first banner of the game is Sanctuary's) | our banner at the lift exit stays (D-WORLD-22, confirmed 13 Dec); its marker keeps the 30 m radius the exit's "only Vault 111 in range" arithmetic uses | DEVIATION, decided by the owner | Fix B lane |
 | other places at the exit | undiscovered until found | from the exit spot Sanctuary's marker is 119 m away (radius 50 m) and Red Rocket's 315 m (radius 25.7 m): neither is in range (D-WORLD-05) | PORT | arithmetic in `tests/test_trace_world_markers.py` |
 | every other marker (Concord, the museum, ...) | discovered on approach | unchanged: `Place` moves them in after the landing, so they are listed only after the next interior or load. Not in this change | DEVIATION, open | none |
+
+## Concord, the museum, and the arrival (fix1, 14 Dec 2026, after the owner's run of 13 Dec, 18:03)
+
+DON'T REPEAT: (4) Concord's marker stayed undiscovered with the player 2 m from it and the museum's at 2.4 m: `Place`
+had moved both in at the landing, after the ride's hidden trip listed the world's markers; (5) about 300 markers were
+moved in while the ride was landing; (6) `AddToMap` and `MoveTo` on the landing spot's pad, trigger and heading.
+
+| behaviour | Fallout 4 | ours | port or deviation | second reader |
+|---|---|---|---|---|
+| places of the opening walk discover on approach | all are in the world when the player arrives | DEVIATION, forced, widened: after its two named markers the first quest has every quest put its map markers within `ArrivalNearRadius` (600 m) of the middle of the opening walk into the arrival world (`PlaceArrivalNearAll`, 16 of 313 in the 13 Dec build), before the hidden trip. Vault 111's marker is left to the new game (`ArrivalLeaveId`). Nothing is marked by script. It stops when the player has left | DEVIATION | none; not run in game |
+| markers during the arrival | nothing to move | `Place` moves nothing while the new game quest's stage is from 30 (lift started) up to 200 (landed), at most `ArrivalDeferMax` (90 s) from its first outdoor pass (`ArrivalDefers`) | DEVIATION (ours alone) | none; not run in game |
+| the landing spot's pad, trigger, heading | not Fallout 4's | never added to the map and the pad never moved (`IsMapMarkerEntry`, `LandingAt`) | ours | none |
+| the border signal during a door's move | none | not read while a load door moves the player or the player's body is not loaded (`LoadDoorBusy`, FO4SF_LoadDoorQuest.IsBusy) | ours | none |
