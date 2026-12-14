@@ -409,6 +409,30 @@ float Property ArrivalHopWait = 6.0 Auto Const
  without the trip (no banner at the exit; one log line says so).}
 float Property ArrivalHopSettle = 1.5 Auto Const
 {Mode 3: once the player stands in the start room, the longest wait for their 3D there before going back.}
+; ---- fix2 (14 Dec 2026, loads lane): fewer loading menus under the lift's black ----
+; DON'T REPEAT (owner run 13 Dec: six "loading menu opened" in about 15 s at the lift exit, black 16.1 s; Fallout 4: one
+; black of 11.65 s with one loading menu of 6.6 s). Read from the log, each call on the player was a loading menu:
+; (1) MoveTo the exit target, (2) MoveTo the start room, (3) the SetAngle that followed it there, (4) MoveTo the exit
+; target again, (5) the SetPosition to the pad, (6) the SetAngle that followed it. (1), (2) and (4) are the hidden trip
+; itself (D-WORLD-22, kept). (3) and (6) were turns nobody needed twice: the heading now rides along from the start
+; room. (5) goes only with one move straight to the pad, which rests on a guess about the engine next to a known hang
+; (2h-4): built, read back, with the old way as its fallback, and OFF until a game probe passes (owner rule).
+bool Property ArrivalHopCarriesHeading = true Auto Const
+{true (default): on the hidden trip the start room's marker is turned to ArrivalHeading (the marker, not the player)
+ and the player takes its rotation with the move in; the move back keeps the player's own heading, and the turn at the
+ top is made only when the heading is off by more than ArrivalHeadingTolerance. If the heading did not come along, the
+ player is turned once in the start room. false: the three turns as before.}
+float Property ArrivalHeadingTolerance = 2.0 Auto Const
+{Degrees: the player is turned only when their heading is farther than this from ArrivalHeading.}
+bool Property ArrivalDirectBack = false Auto Const
+{true: the trip's way back is ONE move to the pad (MoveTo the core Vault 111 marker, which the trip has just put into
+ this world, plus the offset to the pad), instead of the exit target and then a SetPosition. Read back: a miss (still
+ in the start room after ArrivalDirectWait) goes the old way; a landing off the pad is put right by the SetPosition.
+ false (default, until the probe row passes): the old way.}
+float Property ArrivalDirectWait = 2.0 Auto Const
+{Seconds after the direct move's call returned that the player may still be in the start room before the old way is taken.}
+float Property ArrivalDirectTolerance = 0.5 Auto Const
+{Metres: a direct landing farther than this from the pad is put right by the SetPosition.}
 string Property ArrivalDiscoveryNotice = "" Auto Const
 {Our own stand-in text shown once when ArrivalDiscoveryFix applies (the game shows no discovery banner on this path).
  Empty (default): no text.}
@@ -563,6 +587,14 @@ bool discoveryAttachPending = false
 int arrivalHopPhase = 0
 float arrivalHopAt = 0.0
 float arrivalHopInRoomAt = 0.0
+; fix2 (false / 0 are the safe states; a save from before these brings them in unset)
+bool arrivalHopHeadingCarried = false                        ; the player left for the start room with the marker's rotation
+bool arrivalHopTurned = false                                ; the one fallback turn in the start room was made
+bool arrivalHopHeadingRead = false                           ; the heading was read back in the start room on this trip
+bool arrivalHopLoadingLogged = false
+float surfaceDirectAt = 0.0                                  ; the direct way back was asked (real time); 0 while not pending
+bool surfaceDirectMissed = false                             ; the direct way back missed on this ride: the old way only
+bool surfaceKeptHeading = false                              ; the last move to the surface kept the player's heading
 WorldSpace arrivalHopWorld = None
 bool arrivalHopSameWorld = false
 string arrivalHopNote = "not_begun"
@@ -2340,14 +2372,64 @@ Function Surface(Actor player)
     surfaceCogRising = false
     surfaceCogDone = false
     surfaceCogCarryLogged = false
-    bool moveStarted = FO4SF_Placement.MovePlayerToExteriorAnchor(player, anchor, "surface", LogName, false)
+    ; fix2: the hidden trip's way back. Straight to the pad when switched on (SurfaceDirectBack); else the exit target
+    ; with the player's own heading kept (it was set in the start room); else, and on every other move, as before.
+    bool moveStarted = false
+    surfaceDirectAt = 0.0
+    surfaceKeptHeading = false
+    string moveHow = "exit_target"
+    if arrivalHopPhase == 2
+        if ArrivalDirectBack && !surfaceDirectMissed
+            moveStarted = SurfaceDirectBack(player)
+            if moveStarted
+                moveHow = "direct_to_pad"
+                surfaceKeptHeading = true
+            endif
+        endif
+        if !moveStarted && ArrivalHopCarriesHeading
+            moveStarted = FO4SF_PlacementLive.MovePlayerToExteriorAnchorKeepHeading(player, anchor, "surface_back", LogName, false)
+            if moveStarted
+                moveHow = "exit_target_keep_heading"
+                surfaceKeptHeading = true
+            endif
+        endif
+    endif
+    if !moveStarted
+        moveStarted = FO4SF_Placement.MovePlayerToExteriorAnchor(player, anchor, "surface", LogName, false)
+    endif
     if !moveStarted
         FailExit("surface_anchor_inside_footprint")
         return
     endif
     surfaceMoves += 1
     surfaceMovedAt = Utility.GetCurrentRealTime()
+    if moveHow == "direct_to_pad"
+        surfaceDirectAt = surfaceMovedAt
+    endif
+    Trace("surface move how=" + moveHow + " hop_phase=" + arrivalHopPhase + " kept_heading=" + surfaceKeptHeading + " want_heading=" + ArrivalHeading)
     Trace("surface moveto pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " world=" + player.GetWorldSpace() + " moves=" + surfaceMoves)
+EndFunction
+
+bool Function SurfaceDirectBack(Actor player)
+{fix2, only with ArrivalDirectBack on and only as the hidden trip's way back: ONE move to the pad. The target is the
+ core Vault 111 marker, which BeginArrivalDiscoveryHop put into this world a few seconds ago, plus the offset from its
+ spot to the pad; the player's heading is kept. UNPROVEN until the probe row: that this lands on the pad in one loading
+ menu. False (one log line from the helper says why): the caller goes the old way. FinishSurface reads the landing
+ back: still in the start room after ArrivalDirectWait, the old way; off the pad, the SetPosition as before.}
+    ObjectReference core = CoreVault111Marker()
+    if core == None || player == None
+        Trace("surface direct back refused reason=core_marker_missing")
+        return false
+    endif
+    if arrivalHopWorld == None || core.GetWorldSpace() != arrivalHopWorld
+        Trace("surface direct back refused reason=core_marker_not_in_arrival_world core_world=" + core.GetWorldSpace() + " arrival_world=" + arrivalHopWorld)
+        return false
+    endif
+    float padX = FO4SF_Placement.ToMergedX(ArrivalX, MergeOffsetX)
+    float padY = FO4SF_Placement.ToMergedY(ArrivalY, MergeOffsetY)
+    bool started = FO4SF_PlacementLive.MovePlayerToMergedSpot(player, core, padX, padY, ArrivalZ, "surface_direct", LogName, false, false, MergeOffsetX, MergeOffsetY)
+    Trace("surface direct back started=" + started + " core=" + core + " pad=" + padX + " " + padY + " " + ArrivalZ + " interior_after_call=" + player.IsInInterior())
+    return started
 EndFunction
 
 Function FinishSurface(Actor player)
@@ -2357,6 +2439,21 @@ Function FinishSurface(Actor player)
  player is out this function only waits for it (ContinueArrivalDiscoveryHop), which then calls Surface again.}
     if arrivalHopPhase == 1
         ContinueArrivalDiscoveryHop(player)
+        return
+    endif
+    if surfaceDirectAt > 0.0 && player.IsInInterior()
+        float directWaited = Utility.GetCurrentRealTime() - surfaceDirectAt
+        if directWaited < 0.0 || directWaited > ArrivalDirectWait
+            ; fix2: the direct way back did nothing. The old way, at once, and never the direct way again on this ride.
+            Trace("surface direct back missed: still inside after " + directWaited + " s cell=" + player.GetParentCell() + ": the old way")
+            surfaceDirectAt = 0.0
+            surfaceDirectMissed = true
+            int movesBeforeMiss = surfaceMoves
+            Surface(player)
+            if surfaceMoves > movesBeforeMiss
+                surfaceMoves = movesBeforeMiss               ; the old way after a miss is not a retry of the exit's own move
+            endif
+        endif
         return
     endif
     if surfaceMovedAt > 0.0 && Utility.GetCurrentRealTime() - surfaceMovedAt > SurfaceWait * 3.0
@@ -2413,6 +2510,15 @@ Function FinishSurface(Actor player)
     float offDist = SqrtF(offSq)
     bool within5m = coreBefore && offSq <= 25.0 && preDz > -FallDrop && preDz < 3.0
     bool didSetPos = false
+    bool wasDirect = surfaceDirectAt > 0.0
+    if wasDirect
+        ; fix2: the direct way back is read back against the pad itself, not against 5 m: the platform rises under the
+        ; player's feet. Off the pad, the SetPosition puts it right, as on the old way.
+        bool onPad = within5m && offSq <= ArrivalDirectTolerance * ArrivalDirectTolerance
+        Trace("surface direct back landed on_pad=" + onPad + " off_sq=" + offSq + " dz=" + preDz + " core_cell=" + coreBefore + " pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " waited=" + (Utility.GetCurrentRealTime() - surfaceDirectAt))
+        within5m = onPad
+        surfaceDirectAt = 0.0
+    endif
     Trace("surface pre_setposition target=" + x + " " + y + " " + ArrivalZ + " cell=" + beforeCell + " world=" + w)
     if SinglePassLandingFade && !surfaceFadeInDone
         FO4SF_Placement.HoldPlainBlackFrame()
@@ -2420,11 +2526,23 @@ Function FinishSurface(Actor player)
     if !exitUsedFallback
         EnsureHilltopFloorBoxAtPad(player, "pre_setposition")
     endif
+    bool didTurn = false
     if !h00SkipSetPos
         if within5m
-            player.SetAngle(0.0, 0.0, ArrivalHeading)
+            if ArrivalHopCarriesHeading
+                didTurn = FO4SF_PlacementLive.TurnIfNeeded(player, ArrivalHeading, ArrivalHeadingTolerance, "finish_surface_on_pad", LogName)
+            else
+                player.SetAngle(0.0, 0.0, ArrivalHeading)
+                didTurn = true
+            endif
         else
-            FO4SF_Placement.SetPlayerMergedPosition(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, "finish_surface", LogName)
+            if ArrivalHopCarriesHeading
+                ; fix2: the SetPosition as before; the turn only when the heading is off (each is a loading menu)
+                didTurn = FO4SF_PlacementLive.SetPlayerMergedPositionKeepHeading(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, ArrivalHeadingTolerance, "finish_surface", LogName)
+            else
+                FO4SF_Placement.SetPlayerMergedPosition(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, "finish_surface", LogName)
+                didTurn = true
+            endif
             if SinglePassLandingFade && !surfaceFadeInDone
                 FO4SF_Placement.HoldPlainBlackFrame()
             endif
@@ -2432,6 +2550,7 @@ Function FinishSurface(Actor player)
             didSetPos = true
         endif
     endif
+    Trace("surface place decision direct=" + wasDirect + " set_position=" + didSetPos + " set_angle=" + didTurn + " kept_heading=" + surfaceKeptHeading + " hop_phase=" + arrivalHopPhase + " carried=" + arrivalHopHeadingCarried + " room_turn=" + arrivalHopTurned)
     WorldSpace afterWorld = player.GetWorldSpace()
     Cell afterCell = player.GetParentCell()
     string cellHex = "none"
@@ -3046,6 +3165,8 @@ EndFunction
 Function ResetArrivalDiscoveryHop(string why)
 {A failed exit or a load in mid ride: the hold ends, and a trip that was not confirmed back may run on the next ride.}
     ReleaseArrivalDiscoveryInput(why)
+    surfaceDirectAt = 0.0                                    ; fix2: no direct way back is pending after a failed exit or a load
+    surfaceDirectMissed = false
     if arrivalHopPhase != 0 && arrivalHopPhase != 3
         arrivalHopPhase = 0
         arrivalHopNote = "not_begun"
@@ -3125,6 +3246,12 @@ bool Function BeginArrivalDiscoveryHop(Actor player, WorldSpace w)
     arrivalHopNote = "out"
     arrivalHopAt = Utility.GetCurrentRealTime()
     arrivalHopInRoomAt = 0.0
+    arrivalHopHeadingCarried = false                         ; fix2: this trip's own notes
+    arrivalHopTurned = false
+    arrivalHopHeadingRead = false
+    arrivalHopLoadingLogged = false
+    surfaceDirectMissed = false
+    surfaceDirectAt = 0.0
     arrivalHopPhase = 1
     FO4SF_Placement.HoldPlainBlackFrame()
     EnterStartRoom(player)                                   ; the new game's own move into FO4SF_StartRoomCell
@@ -3150,10 +3277,35 @@ Function ContinueArrivalDiscoveryHop(Actor player)
     elseif waited < ArrivalHopWait
         return
     endif
+    ; fix2: never the next place change under an open LoadingMenu (the start room's own load), at most ArrivalHopWait
+    if inRoom && landingLoadingMode && loadingMenuOpen && waited < ArrivalHopWait
+        if !arrivalHopLoadingLogged
+            arrivalHopLoadingLogged = true
+            Trace("arrival discovery hop waits why=loading_menu_open waited=" + waited + " safety_s=" + ArrivalHopWait)
+        endif
+        return
+    endif
     FO4SF_Placement.HoldPlainBlackFrame()
     if !inRoom && !player.IsInInterior()
         SkipArrivalDiscoveryHop("stop_not_reached")          ; the hold stays until the landing releases it
         return
+    endif
+    ; fix2: the heading for the top is read back here. Not carried by the move in: one turn, here, in the room nobody
+    ; sees, and one more pass (waited for at most ArrivalHopWait like everything else in this function).
+    if inRoom && arrivalHopHeadingCarried && !arrivalHopHeadingRead
+        arrivalHopHeadingRead = true                         ; read once per trip
+        float roomHeading = player.GetAngleZ()
+        float roomOff = FO4SF_PlacementLive.HeadingOff(roomHeading, ArrivalHeading)
+        if roomOff > ArrivalHeadingTolerance
+            arrivalHopTurned = true
+            player.SetAngle(0.0, 0.0, ArrivalHeading)
+            Trace("arrival discovery hop heading not_carried have=" + roomHeading + " want=" + ArrivalHeading + " off_deg=" + roomOff + ": player turned in the start room")
+            if waited < ArrivalHopWait
+                return
+            endif
+        else
+            Trace("arrival discovery hop heading carried have=" + roomHeading + " want=" + ArrivalHeading + " off_deg=" + roomOff)
+        endif
     endif
     arrivalHopPhase = 2
     arrivalHopNote = "back"
@@ -3899,9 +4051,20 @@ bool Function EnterStartRoom(Actor player)
     if StartRoomMarkerRef == None || player == None
         return false
     endif
-    player.MoveTo(StartRoomMarkerRef, 0.0, 0.0, 0.0, False, False)
-    startRoomMoves += 1
-    player.SetAngle(0.0, 0.0, 0.0)
+    if arrivalHopPhase == 1 && ArrivalHopCarriesHeading
+        ; fix2, the hidden trip only. 13 Dec: the SetAngle on the player here was a loading menu of its own, and the
+        ; turn at the top was another. The marker is turned (not the player) and the player takes its rotation with
+        ; the move; ContinueArrivalDiscoveryHop reads the heading back and turns the player once if it did not come.
+        StartRoomMarkerRef.SetAngle(0.0, 0.0, ArrivalHeading)
+        player.MoveTo(StartRoomMarkerRef, 0.0, 0.0, 0.0, True, False)
+        startRoomMoves += 1
+        arrivalHopHeadingCarried = true
+        Trace("arrival discovery hop heading marker_heading=" + StartRoomMarkerRef.GetAngleZ() + " want=" + ArrivalHeading + " player_turned_here=false")
+    else
+        player.MoveTo(StartRoomMarkerRef, 0.0, 0.0, 0.0, False, False)
+        startRoomMoves += 1
+        player.SetAngle(0.0, 0.0, 0.0)
+    endif
     bool ok = player.GetParentCell() == StartRoomMarkerRef.GetParentCell()
     Trace("enter start room ok=" + ok + " pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " cell=" + player.GetParentCell())
     return ok

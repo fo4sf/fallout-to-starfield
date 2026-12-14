@@ -114,6 +114,11 @@ class Harness:
             "activeAnchorCell": None, "activeTargetPlugin": "", "activeTargetFormId": 0, "activeFallbackPlugin": "",
             "activeFallbackFormId": 0, "activeDirection": "in", "activeDoorTag": "museum_door", "lastReason": "",
             "activeStep": "", "lastDoorEndAt": 0.0, "lastDoorTag": "", "stepOneLogged": False,
+            # fix2 (loads lane): the script's new variables and switches at their defaults (one move off), so these
+            # tests keep describing the two-step way; tests/test_fix2_loads.py has the rest.
+            "OneMove": False, "OneMoveTolerance": 0.5, "FadeInClosedSettle": 0.3, "FadeInLoadingWait": 6.0,
+            "loadingMenuOpen": False, "loadingMenuClosedAt": 0.0, "activeLoadingCycles": 0, "activeMoves": 0,
+            "activeOneMove": False, "fadeHeld": False, "fadeHoldAt": 0.0, "fadeHoldLogged": False, "fadeBeganAt": 0.0,
             "EnsureInitialized": lambda: None, "ResolvePrimaryAnchor": lambda *a: self.anchor,
             "ResolveRetryAnchor": lambda *a: self.anchor, "Log": self.log,
             "StartTimer": lambda seconds, timer_id: self.timers.append((seconds, timer_id)),
@@ -125,7 +130,8 @@ class Harness:
         text = script()
         names = ["BeginDoorTransition", "OnTimer", "ClearState", "FinishFailed", "IsTransitionReady", "ConfirmLanding",
                  "IsCoreCellMatch", "NeedsMoveTo", "AdvanceAttemptAndRetryMove", "FormatPos"]
-        names += [n for n in ("ShiftToDestination", "HeadingOff", "IsBusy", "LogPlayerState", "OnMenuOpenCloseEvent")
+        names += [n for n in ("ShiftToDestination", "HeadingOff", "IsBusy", "LogPlayerState", "OnMenuOpenCloseEvent",
+                              "FadeMustWait", "AtDestination", "KeepOneMoveLanding")       # the last three: fix2
                   if ("Function " + n + "(" in text or "Event " + n + "(" in text)]
         if "Event Actor.OnLocationChange(" in text:
             names.append("Actor.OnLocationChange")
@@ -240,6 +246,9 @@ class UnnamedMoveTests(unittest.TestCase):
         h.ns["OnTimer"](1)                                     # the second step is made
         h.ns["OnMenuOpenCloseEvent"]("LoadingMenu", True)
         self.assertIn("step=settle", h.lines("loading_menu opened")[-1])
+        # fix2 (loads lane): the loading menu closes, as a real one does. Before fix2 this test left it open and the
+        # door confirmed anyway; an exit's fade in now waits for the close (tests/test_fix2_loads.py).
+        h.ns["OnMenuOpenCloseEvent"]("LoadingMenu", False)
         h.clock[0] += 0.4
         h.ns["OnTimer"](1)                                     # confirmed
         self.assertFalse(h.ns["busy"])
