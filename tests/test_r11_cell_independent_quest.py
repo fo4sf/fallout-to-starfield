@@ -846,11 +846,12 @@ def _build_min00_harness(
         "obj110DisplayedOnce", "obj115DisplayedOnce", "obj120DisplayedOnce", "obj140DisplayedOnce",
         "s7CoreIn", "s7Entered", "s7MinigunTaken", "s7OnRoof", "s7LeftRoof", "s7HostilesCleared",
         # fix1 (14 Dec 2026): street wave, settled exit move, museum raider guns
-        "s7Wave", "s7WaveSpawned", "s7WaveFailed", "s7WaveAttack", "s7WaveElapsed",
+        "s7Wave", "s7WaveSpawned", "s7WaveFailed", "s7WaveAttack", "s7WaveElapsed", "s7WaveTryWait",
         "s9ExitSettleTicks", "s9ExitLastX", "s9ExitLastY", "s9ExitLastZ", "s9ExitWaitSec", "s9ExitWaitLogged",
         "s9ExitTries", "s9AheadHeldLogged", "s5RaiderGunOk", "s5RaiderArmTries",
     }
     ns = {
+        "s7WaveTryWait": 0.0,
         "s7Wave": None, "s7WaveSpawned": False, "s7WaveFailed": False, "s7WaveAttack": False, "s7WaveElapsed": 0.0,
         "s9ExitSettleTicks": 0, "s9ExitLastX": 0.0, "s9ExitLastY": 0.0, "s9ExitLastZ": 0.0, "s9ExitWaitSec": 0.0,
         "s9ExitWaitLogged": False, "s9ExitTries": 0, "s9AheadHeldLogged": False,

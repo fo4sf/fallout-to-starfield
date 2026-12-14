@@ -484,6 +484,61 @@ class ClearConcordNeedsSomethingToClear(unittest.TestCase):
         self.assertEqual(ns["s6FullStage"], 80)
 
 
+class ClearConcordWaitsAlwaysEnd(unittest.TestCase):
+    """Second reader: the two waits the wave adds to the last roof step each end by a timer of their own."""
+
+    def test_a_wave_raider_in_sight_but_never_killed_is_removed_at_the_hard_cap(self):
+        mh = ClearConcordNeedsSomethingToClear()._suit_on_the_roof()
+        ns = mh.ns
+        mh.player.x, mh.player.y, mh.player.z = ClearConcordNeedsSomethingToClear.STREET
+        wave = ns["s7Wave"]
+        cap = int(ns["S7WaveHardCapSeconds"])
+        self.assertGreater(cap, int(ns["S7WaveSafetySeconds"]))
+        for _ in range(cap - 1):
+            ns["UpdateS7RoofSteps"](mh.player)
+        self.assertFalse(any(w.dead for w in wave))               # loaded and near: the 300 s rule leaves them
+        self.assertEqual(ns["s6FullStage"], 65)
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertTrue(all(w.dead for w in wave))
+        capped = [ln for ln in _has(mh, "s7 wave safety_remove raider=") if "hard_cap=true" in ln.lower()]
+        self.assertEqual(len(capped), 3)
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 80)
+
+    def test_a_wave_that_was_never_tried_ends_by_its_own_timer(self):
+        mh = t.MissionRoofSteps()._mission()
+        ns = mh.ns
+        dead = r11._FakeActor("street_raider_0", dead=True)
+        ns["Raiders"], ns["raiderCleared"] = [dead], [False]
+        ns["AdvanceS6PrestonGroupTalk"]()
+        ns["OnPowerArmorCoreInserted"]("t")
+        ns["OnPowerArmorEntered"]("t")
+        ns["s7OnRoof"] = True
+        mh.player.x, mh.player.y, mh.player.z = 0.0, 0.0, 0.0     # back inside by the roof door, never outdoors
+        mh.player.interior = True
+        limit = int(ns["S7WaveTrySafetySeconds"])
+        for _ in range(limit - 1):
+            ns["UpdateS7RoofSteps"](mh.player)
+        self.assertLess(ns["s6FullStage"], 80)
+        self.assertEqual(_has(mh, "s7 wave spawned="), [])
+        ns["UpdateS7RoofSteps"](mh.player)
+        self.assertEqual(ns["s6FullStage"], 80)
+        self.assertEqual(len(_has(mh, "s7 wave spawned=0 failed=true reason=not_outdoors_since_roof_left")), 1)
+        self.assertEqual(len(_has(mh, "s7 clear_check alive=0 wave_made=false")), 1)
+
+
+class MuseumRaiderAlreadyFighting(unittest.TestCase):
+    """Second reader: the forced walk is not laid over a raider who already fights the player."""
+
+    def test_no_forced_walk_for_a_raider_fighting_the_player(self):
+        mh, raiders = MuseumRaiders()._museum()
+        raiders[0].IsInCombat = lambda: True
+        raiders[0].GetCombatTarget = lambda: mh.player
+        mh.ns["UpdateS5MuseumEncounter"](mh.player)
+        self.assertEqual(raiders[0].async_calls, [])
+        self.assertEqual(sorted(fn for fn, _ in raiders[1].async_calls), ["PathToReference", "StartCombat"])
+
+
 class MuseumRaiders(unittest.TestCase):
     """Faults 5 and 6: calls by name carry every argument; a gun is looked at again once the body is loaded."""
 

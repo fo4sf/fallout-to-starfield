@@ -305,6 +305,14 @@ bool s7WaveSpawned = False
 bool s7WaveFailed = False
 bool s7WaveAttack = False
 float s7WaveElapsed = 0.0
+; Second reader (fix1): two more ends, so that no wait of this step is without a timer.
+;   The step waits for the wave to have been tried, and the wave is only tried outdoors: after
+;   S7WaveTrySafetySeconds of "roof left" without a try the wave counts as failed (one line) and the step goes on.
+;   A wave raider who is loaded and near but cannot be found or reached (in a wall, under the road) is not
+;   caught by the 300 s rule: after S7WaveHardCapSeconds every wave raider still alive is removed.
+float S7WaveTrySafetySeconds = 30.0
+float S7WaveHardCapSeconds = 600.0
+float s7WaveTryWait = 0.0
 ; The group's move to the museum front: only after the player has stood outdoors near the museum for this many
 ; checks in a row without a jump (the door's own "confirmed" cannot be read from here).
 int S9ExitSettleTicksNeeded = 2
@@ -3443,6 +3451,14 @@ Function UpdateS7Wave(Actor player)
     endif
     if !s7WaveSpawned
         SpawnS7Wave(player)
+        if !s7WaveSpawned && s7LeftRoof
+            s7WaveTryWait = s7WaveTryWait + 1.0
+            if s7WaveTryWait >= S7WaveTrySafetySeconds
+                s7WaveSpawned = True
+                s7WaveFailed = True
+                Trace("s7 wave spawned=0 failed=true reason=not_outdoors_since_roof_left waited_s=" + s7WaveTryWait + " safety_s=" + S7WaveTrySafetySeconds)
+            endif
+        endif
     endif
     if s7Wave == None || !s7LeftRoof
         return
@@ -3458,10 +3474,15 @@ Function UpdateS7Wave(Actor player)
         Actor w = s7Wave[i]
         if w != None && !w.IsDead()
             bool loaded = w.Is3DLoaded()
-            if late && (!loaded || player.GetDistance(w) > S7WaveStrayDist)
-                Trace("s7 wave safety_remove raider=" + i + " loaded=" + loaded + " d=" + player.GetDistance(w) + " after_s=" + s7WaveElapsed)
+            bool hardCap = s7WaveElapsed >= S7WaveHardCapSeconds
+            if hardCap || (late && (!loaded || player.GetDistance(w) > S7WaveStrayDist))
+                Trace("s7 wave safety_remove raider=" + i + " loaded=" + loaded + " d=" + player.GetDistance(w) + " after_s=" + s7WaveElapsed + " hard_cap=" + hardCap)
                 w.Kill(None)
                 w.DisableNoWait(False)
+                if !w.IsDead()
+                    ; a body that is not loaded may not take the kill: stop counting it
+                    s7Wave[i] = None
+                endif
             elseif order && loaded && (first || !w.IsInCombat() || w.GetCombatTarget() != player)
                 w.SetRestrained(False)
                 w.StartCombat(player, False)
@@ -4231,14 +4252,17 @@ Function UpdateS5MuseumEncounter(Actor player)
                     combatArgs[0] = player
                     combatArgs[1] = False
                     mr.CallFunctionNoWait("StartCombat", combatArgs)
+                    ; Second reader (fix1): the forced walk is only for a raider who is not yet fighting the
+                    ; player. It never ran before 14 Dec (short argument list) and the 13 Dec museum fight was
+                    ; won without it; a raider already fighting the player is left to the game's own fight.
+                    var[] pathArgs = new var[5]
+                    pathArgs[0] = player
+                    pathArgs[1] = 1.0
+                    pathArgs[2] = 1.0
+                    pathArgs[3] = -1.0
+                    pathArgs[4] = False
+                    mr.CallFunctionNoWait("PathToReference", pathArgs)
                 endif
-                var[] pathArgs = new var[5]
-                pathArgs[0] = player
-                pathArgs[1] = 1.0
-                pathArgs[2] = 1.0
-                pathArgs[3] = -1.0
-                pathArgs[4] = False
-                mr.CallFunctionNoWait("PathToReference", pathArgs)
             endif
         endif
         i += 1
