@@ -75,6 +75,15 @@ def patch_codsworth_steel_mat(mat: dict, metalness: float = None) -> dict:
     texture exists, fall back to a non-mirror Roughness=0.45 so Metalness > 0.5 never pairs with Roughness < 0.4
     without a roughness texture."""
     tx, ty, tz, tw = CODSWORTH_STEEL_TINT
+    if metalness is None:
+        # fix3: idempotent for make_mission's copy path, which patches the staged .mat again without a value: a .mat this
+        # function already wrote (no tint, a metalness replacement above 0 read from FO4's _s map) keeps its value.
+        lay = (mat.get("Summary") or {}).get("Layer1") or {}
+        prev = ((lay.get("Textures") or {}).get("Metalness") or {})
+        prev_x = (prev.get("Replacement") or {}).get("x")
+        tint_w = (lay.get("Tint") or {}).get("w", 0)
+        if prev.get("UseReplacement") and isinstance(prev_x, (int, float)) and prev_x > 0 and float(tint_w) == 0.0:
+            metalness = float(prev_x)
     metal = CODSWORTH_METALNESS if metalness is None else float(metalness)
     m_str = f"{metal:g}"
     r_str = f"{CODSWORTH_FALLBACK_ROUGHNESS:g}"

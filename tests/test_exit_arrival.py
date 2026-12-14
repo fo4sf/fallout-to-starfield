@@ -121,6 +121,14 @@ FIX2_DEFAULTS = (
     ("ArrivalDirectBack", False), ("ArrivalDirectWait", 2.0), ("ArrivalDirectTolerance", 0.5),
 )
 
+# fix3 (14 Dec 2026, owner run A6): the console is spent after the door (block + hidden prompt) and the player is faced to
+# it with a level view before the raise. Helpers and the variable go with every translation (absent at 3f8e0c21 and
+# earlier). The older harnesses keep describing the console without them (both switches off, as fix1 kept the beat at 0 s);
+# tests/test_fix3_scripts.py checks the fix3 source.
+FIX3_HELPERS = ("BlockConsoleAfterDoor", "FaceConsoleLevel")
+FIX3_VARS = ("consoleBlocked",)
+FIX3_DEFAULTS = (("consoleBlocked", False), ("ConsoleBlockAfterDoor", False), ("ConsoleFaceLevel", False))
+
 
 def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     clean_text = re.sub(r"\{[^}]*\}", "", text)
@@ -138,11 +146,11 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     if "PutPlayerOnArrivalPad" in names and "Near" not in names:
         names = names + ("Near",)
     # Pip-exit lane (13 Dec 2026): the scripted holds go with any list (absent at 87bf95be and earlier: left out).
-    for helper in PIPEXIT_HELPERS + FIX1_HELPERS + FIX2_HELPERS:
+    for helper in PIPEXIT_HELPERS + FIX1_HELPERS + FIX2_HELPERS + FIX3_HELPERS:
         if helper not in names and re.search(r"(?m)^(?:bool )?Function " + helper + r"\(", clean_text):
             names = names + (helper,)
     out = [
-        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS + FIX1_DEFAULTS + FIX2_DEFAULTS,),
+        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS + FIX1_DEFAULTS + FIX2_DEFAULTS + FIX3_DEFAULTS,),
         "    if _k not in globals(): globals()[_k] = _v",
         "if 'InputEnableLayer' not in globals():",
         "    class _PipexitLayer:",
@@ -362,7 +370,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "returnVaultAsked", "returnSurfacePending", "returnHasExteriorSample", "returnLastExteriorX", "returnLastExteriorY",
                     "arrivalHopPhase", "arrivalHopAt", "arrivalHopInRoomAt", "arrivalHopWorld", "arrivalHopSameWorld",
                     "arrivalHopNote", "arrivalDiscoveryLayer",
-                ) + PIPEXIT_VARS + FIX1_VARS + FIX2_VARS
+                ) + PIPEXIT_VARS + FIX1_VARS + FIX2_VARS + FIX3_VARS
                 if v not in existing_vars
             ]
             out.append("    global " + ", ".join([variables] + extra_vars))

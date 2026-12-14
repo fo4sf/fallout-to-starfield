@@ -649,12 +649,19 @@ def _build_codsworth_harness(
         "IsWarfareMode": lambda: False,
         "ShouldUseMessageBox": lambda: bool(msg_buttons),
         "Trace": lambda msg: logs.append(str(msg)),
-        "Utility": SimpleNamespace(GetCurrentRealTime=lambda: clock["rt"]),
+        "Utility": SimpleNamespace(GetCurrentRealTime=lambda: clock["rt"], Wait=lambda *_: None),
         "Game": SimpleNamespace(GetFormFromFile=get_form, GetPlayer=lambda: player_actor),
+        # fix3 (14 Dec 2026, B4): the older harnesses keep showing "Kill the Insects" with an empty creature slot (switch
+        # off, as before fix3) and no settle; tests/test_fix3_scripts.py checks the fix3 source.
+        "S3HideInsectsWhenEmpty": False,
+        "S3TravelReleaseSettle": 0.0,
     }
+    # fix3: the insect-objective helpers go with every translation (absent at 3f8e0c21 and earlier: left out)
+    fix3_helpers = [n for n in ("InsectObjectiveHidden", "ShowInsectObjective", "CompleteInsectObjective")
+                    if re.search(r"(?m)^(?:bool )?Function " + n + r"\(", psc)]
     _compile_papyrus(
         psc,
-        [
+        fix3_helpers + [
             "EffectiveStage",
             "ResolveActiveCodsworthScene",
             "ResolveTalkMsg",

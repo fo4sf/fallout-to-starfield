@@ -2734,10 +2734,10 @@ bool Function PlaceCodsworth(Actor player)
             HoldCodsworth("keeper")
         endif
     endif
-    codsworthState = HeldState(s, codsworthHeld)
-    if codsworthWalkingHome
-        codsworthState = "walking home"
+    if codsworthWalkingHome && s != "move failed"
+        s = "walking home"
     endif
+    codsworthState = HeldState(s, codsworthHeld)
     return s == "move failed"
 EndFunction
 

@@ -225,7 +225,11 @@ class R16CodsworthI6Tests(unittest.TestCase):
         mh.ns["MergeOffsetY"] = -2700.0
         mh.ns["Codsworth"] = h.cods
         mh.ns["codsworthHeld"] = True
+        home_modes = []                                  # fix3: the yard packages are off during the S3 walk
+        mh.ns["SetCodsworthHomeMode"] = lambda m, *_a: home_modes.append(int(m))
         self.assertFalse(mh.ns["PlaceCodsworth"](mh.player))
+        if "Function SetCodsworthHomeMode(" in open(MIN00_PSC, encoding="utf-8").read():
+            self.assertEqual(home_modes, [0])
         self.assertFalse(mh.ns["codsworthHeld"])
         self.assertEqual(mh.ns["codsworthState"], "s3_house_walk")
         self.assertEqual(placed, [])  # Never teleports Codsworth back inside HoldRadius=25 m!

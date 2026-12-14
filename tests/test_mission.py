@@ -618,7 +618,10 @@ class RelocateContractTests(unittest.TestCase):
         self.assertEqual(at, sorted(at))
         self.assertIn("Debug.Notification(", place)
         self.assertNotIn("SetRestrained", place)                         # the callers hold (HoldDue)
-        self.assertEqual(len(re.findall(r"\.MoveTo\(", psc)), 5)          # PlaceAt, MoveOver, WFC-01 rescue, PlaceRefInMuseum, and PlaceMarkerInCommonwealth
+        # PlaceAt, MoveOver, WFC-01 rescue, PlaceRefInMuseum, PlaceMarkerInCommonwealth, and (fix3) the home MARKER in
+        # PlaceCodsworthHomeMarker; Codsworth himself is never MoveTo'd outside PlaceAt (fix3: and not while in view)
+        self.assertEqual(len(re.findall(r"\.MoveTo\(", psc)), 6)
+        self.assertEqual(re.findall(r"\b(\w+)\.MoveTo\(", function_body(psc, "PlaceCodsworthHomeMarker")), ["mk"])
         self.assertEqual(len(re.findall(r"\.MoveTo\(", function_body(psc, "PlaceRefInMuseum"))), 1)
         due = function_body(psc, "HoldDue")
         self.assertRegex(due, r"if fighting\s+return False\s+endif\s+"
@@ -630,7 +633,7 @@ class RelocateContractTests(unittest.TestCase):
                      f'string s = PlaceAt({who}, "{who}", tx, ty, tz, player, ',
                      f"{low}Off = SpotOff({who}, tx, ty, tz)",
                      'if s == "placed" || s == "move failed"', f"{low}Moves += 1",
-                     f"if HoldDue(s, fighting, {low}Held, {low}Off)", f"Hold{who}(",
+                     f"HoldDue(s, fighting, {low}Held, {low}Off)", f"Hold{who}(",   # fix3: Codsworth also "arrivedHome ||"
                      f"{low}State = HeldState(s, {low}Held)", 'return s == "move failed"']
             at = 0
             for s in steps:                                             # each one after the one before
@@ -1488,7 +1491,13 @@ class Phase2TrackBTests(unittest.TestCase):
             },
         }
         patched = make_mission.patch_codsworth_steel_mat(json.loads(json.dumps(dark_mat)))
-        self.assertAlmostEqual(patched["Summary"]["Layer1"]["Tint"]["w"], 0.72)
+        # fix3 (owner run 14 Dec, B2): the 72 % steel tint washed FO4's colour map out; it is gone (w = 0)
+        self.assertAlmostEqual(patched["Summary"]["Layer1"]["Tint"]["w"], 0.0)
+        # fix3: a value read from FO4's _s map wins, and a second patch without a value keeps it (make_mission's copy path)
+        p2 = make_mission.patch_codsworth_steel_mat(json.loads(json.dumps(dark_mat)), 0.304)
+        self.assertAlmostEqual(p2["Summary"]["Layer1"]["Textures"]["Metalness"]["Replacement"]["x"], 0.304)
+        p3 = make_mission.patch_codsworth_steel_mat(json.loads(json.dumps(p2)))
+        self.assertAlmostEqual(p3["Summary"]["Layer1"]["Textures"]["Metalness"]["Replacement"]["x"], 0.304)
         self.assertAlmostEqual(patched["Summary"]["Layer1"]["Textures"]["Metalness"]["Replacement"]["x"], 0.85)
         self.assertFalse(patched["Summary"]["Layer1"]["Textures"]["Roughness"]["UseReplacement"])
         mr_indices = [
@@ -1503,7 +1512,7 @@ class Phase2TrackBTests(unittest.TestCase):
         ]
         no_rough_mat["Summary"]["Layer1"]["Textures"]["Roughness"]["File"] = ""
         patched_fallback = make_mission.patch_codsworth_steel_mat(no_rough_mat)
-        self.assertAlmostEqual(patched_fallback["Summary"]["Layer1"]["Tint"]["w"], 0.72)
+        self.assertAlmostEqual(patched_fallback["Summary"]["Layer1"]["Tint"]["w"], 0.0)   # fix3: no steel tint
         self.assertAlmostEqual(patched_fallback["Summary"]["Layer1"]["Textures"]["Metalness"]["Replacement"]["x"], 0.85)
         self.assertTrue(patched_fallback["Summary"]["Layer1"]["Textures"]["Roughness"]["UseReplacement"])
         self.assertGreaterEqual(patched_fallback["Summary"]["Layer1"]["Textures"]["Roughness"]["Replacement"]["x"], 0.4)

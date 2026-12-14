@@ -308,7 +308,9 @@ NATIVES = {
                             "GetItemCount", "AddItem", "GetFormID", "GetPositionY", "GetPositionZ", "GetAngleZ",
                             "SetMarkerDiscovered", "AddToMap", "IsMapMarkerVisible", "CanFastTravelToMarker", "EnableFastTravel", "Reset", "GetBaseObject", "PlayAnimation", "Enable", "Disable", "DisableNoWait",
                             "IsDisabled", "BlockActivation", "OnActivate", "OnItemAdded", "OnItemRemoved", "RestoreValue",
-                            "GetDistance"],
+                            "GetDistance",
+                            # fix3 (A6): read in the compiler's own ObjectReference.psc (item-4 Source, 14 Dec 2026)
+                            "IsActivationBlocked", "GetAngleX", "GetHeadingAngle"],
         "Quest": ["SetStage", "GetStage", "IsRunning", "IsStarting", "StartNoWait", "Stop", "CompleteQuest",
                   "SetObjectiveDisplayed", "SetObjectiveCompleted", "SetActive", "OnQuestStarted", "OnQuestInit", "OnStageSet"],
         "ScriptObject": ["StartTimer", "RegisterForAnimationEvent", "UnregisterForAnimationEvent", "OnAnimationEvent",
