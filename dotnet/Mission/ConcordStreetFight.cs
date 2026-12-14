@@ -360,6 +360,151 @@ static class ConcordStreetFight
                           $"switch {((P(PropSwitch) as SF.IScriptBoolPropertyGetter)?.Data == true ? "on" : "off")}");
     }
 
+    /// <summary>Self-test of <see cref="Export"/> on a made-up Fallout 4 mod held in memory: which alias is made at
+    /// which marker, which trigger is which, full sizes halved, the ball's radius, the quest script's two numbers,
+    /// and the refusals. Synthetic only; no game file is read.</summary>
+    public static bool SelfTestExport()
+    {
+        const float units = 70f;
+        var rel = F4.Fallout4Release.Fallout4;
+        Dictionary<FormKey, F4.IPlacedGetter> placed = new();
+        F4.Fallout4Mod Build(Action<F4.Fallout4Mod, F4.Quest, Dictionary<FormKey, F4.IPlacedGetter>>? edit = null, bool ballIsBox = false, bool tilt = false)
+        {
+            var key = ModKey.FromFileName("SyntheticFallout4.esm");
+            var f = new F4.Fallout4Mod(key, rel);
+            var quest = new F4.Quest(new FormKey(key, DungeonQuestFo4), rel) { EditorID = "SynDungeon" };
+            quest.Aliases ??= new();
+            var raider = new F4.Npc(new FormKey(key, 0x900), rel) { EditorID = "SynRaider" };
+            var clawNpc = new F4.Npc(new FormKey(key, 0x901), rel) { EditorID = "SynClaw" };
+            f.Npcs.Add(raider);
+            f.Npcs.Add(clawNpc);
+            var placedNow = new Dictionary<FormKey, F4.IPlacedGetter>();
+            F4.PlacedObject Marker(uint id, float x, float y, float z)
+            {
+                var m = new F4.PlacedObject(new FormKey(key, id), rel) { Position = new P3Float(x, y, z), Rotation = new P3Float(0f, 0f, 1f) };
+                placedNow[m.FormKey] = m;
+                return m;
+            }
+            var m1 = Marker(0xA01, 700f, 1400f, 70f);
+            var m2 = Marker(0xA02, 1400f, 2100f, 140f);
+            var m3 = Marker(0xA03, 2100f, 2800f, 210f);
+            uint aid = 10;
+            F4.QuestReferenceAlias Spot(F4.PlacedObject m)
+            {
+                var a = new F4.QuestReferenceAlias { ID = aid++, Name = "Spot" + aid };
+                a.ForcedReference.SetTo(m.FormKey);
+                quest.Aliases.Add(a);
+                return a;
+            }
+            var s1 = Spot(m1);
+            var s2 = Spot(m2);
+            var s3 = Spot(m3);
+            var at = new[] { s1, s2, s3, s2, s3 };
+            for (int i = 0; i < ActorAliases.Length; i++)
+            {
+                var a = new F4.QuestReferenceAlias { ID = aid++, Name = ActorAliases[i] };
+                a.CreateReferenceToObject = new F4.CreateReferenceToObject { AliasID = (short)at[i].ID };
+                a.CreateReferenceToObject.Object.SetTo(raider.FormKey);
+                quest.Aliases.Add(a);
+            }
+            var ca = new F4.QuestReferenceAlias { ID = aid++, Name = DeathclawAlias };
+            ca.UniqueActor.SetTo(clawNpc.FormKey);
+            quest.Aliases.Add(ca);
+            var claw = new F4.PlacedNpc(new FormKey(key, 0xA10), rel) { Position = new P3Float(-700f, 700f, 35f), Rotation = new P3Float(0f, 0f, 2f) };
+            claw.Base.SetTo(clawNpc.FormKey);
+            claw.MajorRecordFlagsRaw |= 0x800;
+            placedNow[claw.FormKey] = claw;
+            var qs = new F4.ScriptEntry { Name = "SynQuestScript" };
+            qs.Properties.Add(new F4.ScriptIntProperty { Name = KillsProperty, Data = 6 });
+            qs.Properties.Add(new F4.ScriptIntProperty { Name = TimerProperty, Data = 200 });
+            quest.VirtualMachineAdapter = new F4.QuestAdapter();
+            quest.VirtualMachineAdapter.Scripts.Add(qs);
+            F4.PlacedObject Trigger(uint id, string scriptName, int sets, int asks, P3Float pos, float turn, P3Float full, bool ball, uint questId = DungeonQuestFo4)
+            {
+                var t = new F4.PlacedObject(new FormKey(key, id), rel)
+                {
+                    Position = pos, Rotation = new P3Float(tilt && id == 0xB01 ? 0.3f : 0f, 0f, turn),
+                    Primitive = new F4.PlacedPrimitive { Bounds = full, Type = ball ? F4.PlacedPrimitive.TypeEnum.Sphere : F4.PlacedPrimitive.TypeEnum.Box },
+                };
+                var se = new F4.ScriptEntry { Name = scriptName };
+                var qp = new F4.ScriptObjectProperty { Name = "myQuest" };
+                qp.Object.SetTo(new FormKey(key, questId));
+                se.Properties.Add(qp);
+                se.Properties.Add(new F4.ScriptIntProperty { Name = "StageToSet", Data = sets });
+                se.Properties.Add(new F4.ScriptIntProperty { Name = "preReqStage", Data = asks });
+                t.VirtualMachineAdapter = new F4.VirtualMachineAdapter();
+                t.VirtualMachineAdapter.Scripts.Add(se);
+                placedNow[t.FormKey] = t;
+                return t;
+            }
+            Trigger(0xB01, "DefaultRefOnTriggerEnter", StageOn, 60, new P3Float(140f, 280f, 420f), 0.5f, new P3Float(280f, 140f, 70f), false);
+            Trigger(0xB02, "DefaultRefOnTriggerLeave", StageAttack, 60, new P3Float(0f, 0f, 700f), 1.0f, new P3Float(1400f, 2800f, 700f), false);
+            Trigger(0xB03, "defaultrefontriggerenter", StageDeathclaw, 75, new P3Float(-700f, 700f, 35f), 0f, new P3Float(1680f, 1680f, 1680f), !ballIsBox);
+            Trigger(0xB04, "DefaultRefOnTriggerEnter", 12, 0, new P3Float(1f, 2f, 3f), 0f, new P3Float(10f, 10f, 10f), false);                 // another stage: not ours
+            Trigger(0xB05, "DefaultRefOnTriggerEnter", StageOn, 60, new P3Float(1f, 2f, 3f), 0f, new P3Float(10f, 10f, 10f), false, 0x777);    // another quest: not ours
+            f.Quests.Add(quest);
+            edit?.Invoke(f, quest, placedNow);
+            placed = placedNow;
+            return f;
+        }
+        Dictionary<string, object?>? Run(F4.Fallout4Mod f) => Export(f, f.ToImmutableLinkCache<F4.IFallout4Mod, F4.IFallout4ModGetter>(), placed, units);
+        bool Fail(string what) { Console.WriteLine("FAIL  street fight reader: " + what); return false; }
+        static bool Near(float a, float b) => MathF.Abs(a - b) < 1e-4f;
+
+        var doc = Run(Build());
+        if (doc is null) return Fail("no data for a mod that carries the quest");
+        var actors = ((List<object>)doc["actors"]!).Cast<Dictionary<string, object?>>().ToList();
+        var wantMarkers = new[] { "000A01", "000A02", "000A03", "000A02", "000A03" };
+        if (actors.Count != 5 || !actors.Select(a => (string)a["alias"]!).SequenceEqual(ActorAliases) ||
+            !actors.Select(a => (string)a["marker"]!).SequenceEqual(wantMarkers) || actors.Any(a => (string)a["base"]! != "SynRaider"))
+            return Fail("the five actors are not read from the aliases they are made at");
+        var p0 = (float[])actors[0]["pos"]!;
+        if (!Near(p0[0], 10f) || !Near(p0[1], 20f) || !Near(p0[2], 1f)) return Fail("an actor's spot is not the marker's place in metres");
+        var boxes = ((List<object>)doc["boxes"]!).Cast<Dictionary<string, object?>>().ToList();
+        if (boxes.Count != 2) return Fail($"{boxes.Count} boxes (want the quest's enter and leave box only)");
+        var enter = boxes.First(b => (string)b["event"]! == "enter");
+        var leave = boxes.First(b => (string)b["event"]! == "leave");
+        var eh = (float[])enter["half"]!;
+        var lh = (float[])leave["half"]!;
+        if (!Near(eh[0], 2f) || !Near(eh[1], 1f) || !Near(eh[2], 0.5f) || !Near(lh[0], 10f) || !Near(lh[1], 20f) || !Near(lh[2], 5f))
+            return Fail("a box's full size is not halved into metres");
+        if ((int)enter["sets"]! != StageOn || (int)leave["sets"]! != StageAttack || !Near((float)enter["turn"]!, 0.5f) || !Near((float)leave["turn"]!, 1.0f))
+            return Fail("a box's stage or turn is wrong");
+        var ball = (Dictionary<string, object?>)doc["deathclaw_ball"]!;
+        if (!Near((float)ball["radius"]!, 12f) || (int)ball["asks"]! != 75) return Fail("the ball's radius is not half its full size in metres");
+        var clawRow = (Dictionary<string, object?>)doc["deathclaw"]!;
+        var cpos = (float[])clawRow["pos"]!;
+        if ((string)clawRow["src"]! != "000A10" || !Near(cpos[0], -10f) || !Near(cpos[1], 10f) || !Near(cpos[2], 0.5f)) return Fail("the Deathclaw's placed spot");
+        if ((int)doc["kills_to_spawn_deathclaw"]! != 6 || (int)doc["deathclaw_failsafe_s"]! != 200) return Fail("the quest script's two numbers");
+
+        var noQuest = new F4.Fallout4Mod(ModKey.FromFileName("SyntheticFallout4.esm"), rel);
+        placed = new();
+        if (Export(noQuest, noQuest.ToImmutableLinkCache<F4.IFallout4Mod, F4.IFallout4ModGetter>(), placed, units) is not null)
+            return Fail("data for a mod without the quest");
+
+        var refusals = new (string Name, Func<F4.Fallout4Mod> Make)[]
+        {
+            ("a Deathclaw trigger that is a box", () => Build(ballIsBox: true)),
+            ("a tilted trigger", () => Build(tilt: true)),
+            ("no leave box", () => Build((f, q, pl) => pl.Remove(new FormKey(f.ModKey, 0xB02)))),
+            ("no Deathclaw trigger", () => Build((f, q, pl) => pl.Remove(new FormKey(f.ModKey, 0xB03)))),
+            ("no placed Deathclaw", () => Build((f, q, pl) => pl.Remove(new FormKey(f.ModKey, 0xA10)))),
+            ("an actor alias missing", () => Build((f, q, pl) => q.Aliases!.Remove(q.Aliases!.OfType<F4.QuestReferenceAlias>().First(a => a.Name == ActorAliases[3])))),
+            ("a marker that is not placed", () => Build((f, q, pl) => pl.Remove(new FormKey(f.ModKey, 0xA02)))),
+            ("no kill number", () => Build((f, q, pl) => q.VirtualMachineAdapter!.Scripts[0].Properties.RemoveAt(0))),
+        };
+        foreach (var (name, make) in refusals)
+        {
+            bool refused = false;
+            try { Run(make()); }
+            catch (Mission.Refusal) { refused = true; }
+            if (!refused) return Fail("accepted " + name);
+            Console.WriteLine($"refused: street fight reader, {name}");
+        }
+        Console.WriteLine("verified: street fight reader (aliases to markers, enter / leave boxes halved, ball radius, quest numbers)");
+        return true;
+    }
+
     /// <summary>Synthetic points rows for the self-test: made-up shapes near the synthetic museum door.</summary>
     public const string SyntheticPointsJson = """
         "street_fight": {"source": "synthetic", "kills_to_spawn_deathclaw": 4, "deathclaw_failsafe_s": 120,

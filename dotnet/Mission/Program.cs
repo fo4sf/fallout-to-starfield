@@ -3685,6 +3685,7 @@ static class Mission
             static T FightProp<T>(SF.StarfieldMod m, string name) where T : SF.ScriptProperty => (T)FightProps(m).First(x => x.Name == name);
             SF.StarfieldMod LoadFight(string folder) => SF.StarfieldMod.CreateFromBinary(Path.Combine(folder, Plugin), rel, Styles(SfEsm, coreKey, raiderKey));
 
+            if (!ConcordStreetFight.SelfTestExport()) return 1;
             var o = Path.Combine(outDir, "street_fight");
             int rc = Write(sfPath, corePath, raiderPath, fightPoints, o, Plugin, World, true, CodsworthBody, r11FullMission: true);
             if (rc == 0) rc = Check(Path.Combine(o, Plugin), sfPath, corePath, raiderPath, true, true, r11FullMission: true);
@@ -3702,6 +3703,12 @@ static class Mission
                           FightProps(fm).All(x => x.Name != ConcordStreetFight.PropClaw) &&
                           MathF.Abs(ids[4].Position.X - ids[2].Position.X - ConcordStreetFight.SameMarkerStepM) < 1e-3f &&      // two at one marker stand apart
                           MathF.Abs(ids[0].Position.X - (-850.0f + MergeOffsetX)) < 1e-3f && MathF.Abs(ids[0].Position.Y - (1020.0f + MergeOffsetY)) < 1e-3f &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropBoxes).Data.Take(10).Zip(new[]
+                              { 0f, 0f, -804.0f + MergeOffsetX, 985.0f + MergeOffsetY, 101.5f, 4.0f, 1.5f, 1.4f, MathF.Cos(0.5f), MathF.Sin(0.5f) },
+                              (x, y) => MathF.Abs(x - y) < 1e-3f).All(x => x) &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropBoxes).Data[20] == 1f &&
+                          FightProp<SF.ScriptFloatListProperty>(fm, ConcordStreetFight.PropPit).Data.Zip(new[]
+                              { -868.0f + MergeOffsetX, 1060.0f + MergeOffsetY, 88.0f, 15.0f }, (x, y) => MathF.Abs(x - y) < 1e-3f).All(x => x) &&
                           ((IMajorRecordGetterEnumerable)fm).EnumerateMajorRecords().Count() == ((IMajorRecordGetterEnumerable)plain).EnumerateMajorRecords().Count() + 5 &&
                           fm.ModHeader.Stats.NextFormID == plain.ModHeader.Stats.NextFormID;
                 if (!ok) { Console.WriteLine("FAIL  street fight build: actors, flags, base, properties, spots or record count differ from the contract"); return 1; }
