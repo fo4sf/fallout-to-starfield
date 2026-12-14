@@ -345,6 +345,26 @@ class DoorFadeTests(unittest.TestCase):
         self.assertEqual(len(h.lines("FO4SF_LOADDOOR fade release tag=s5_roof_out why=safety_timer")), 1)
         self.assertFalse(h.ns["loadingMenuOpen"])              # not believed any more: the next door does not wait
 
+    def test_a_close_that_comes_in_while_the_fade_in_is_asked_does_not_ask_the_black_back(self):
+        """Second reader, fix2: a script is open to its events while it calls another script. After the 6 s safety the
+        real close can come in during the fade in's own call; with the flag still set it asked the black back, for good."""
+        h = self.to_the_confirm(DoorHarness("out", one_move=False))
+        seen = []
+
+        def end(seconds=0.5):
+            h.fades.ended.append(seconds)
+            seen.append(h.fades.held)
+            h.menu(False)                                      # the late close, inside the call
+            seen.append(h.fades.held)
+
+        h.fades.EndHeldTransferFade = end
+        h.tick(0.4)
+        for _ in range(62):
+            h.tick(0.1)
+        self.assertEqual(h.fades.ended, [0.35])
+        self.assertEqual(seen[0], seen[1])                     # no black asked after the fade in
+        self.assertFalse(h.ns["fadeHeld"] or h.ns["busy"])
+
     def test_an_entry_never_waits_for_the_fade(self):
         h = DoorHarness("in", one_move=False, use_dest=False)
         h.begin()

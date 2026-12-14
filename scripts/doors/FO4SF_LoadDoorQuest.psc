@@ -527,8 +527,8 @@ Event OnTimer(int aiTimerID)
         bool coreCell = IsCoreCellMatch(player.GetParentCell(), activeAnchor)
         float endedAt = Utility.GetCurrentRealTime()
         if activeIsOut
+            fadeHeld = false                                 ; first: a LoadingMenu close that comes in during the call below must not ask the black back
             FO4SF_Placement.EndHeldTransferFade(0.35)
-            fadeHeld = false
         endif
         Log("FO4SF_LOADDOOR confirmed tag=" + activeDoorTag + " dir=" + activeDirection + " attempts=" + activeAttempt + " core_cell=" + coreCell + " cell=" + player.GetParentCell() + " world=" + player.GetWorldSpace() + " pos=" + FormatPos(player) + " heading=" + activeHeading)
         Log("FO4SF_LOADDOOR loads tag=" + activeDoorTag + " dir=" + activeDirection + " player_moves=" + activeMoves + " loading_menus=" + activeLoadingCycles + " one_move=" + activeOneMove + " black_s=" + (endedAt - fadeBeganAt) + " fade_waited=" + fadeHoldLogged)
