@@ -187,6 +187,26 @@ class SecondTalkNeedsThePlayerTests(unittest.TestCase):
         self.assertEqual(log.count("QUEST COMPLETE"), 1)
         self.assertNotIn("POINTED", log)                       # no "Investigate Concord" from him: it was given there
 
+    def test_concord_first_then_the_first_talk_closes_before_the_search_starts(self):
+        """Second reader: Concord reached before any talk, then the first talk (stage 30, no search yet). The search must
+        not start for one pass (two objectives shown, Codsworth sent to house 1) only to be closed by the next."""
+        ns, cods, player, scene, log, stages = search_harness(
+            concordCleared=True, s3House1Started=False, applied=30, s3Stage=30,
+            StartS3House1Search=lambda: log.append("SEARCH STARTED"))
+        for _ in range(3):
+            ns["UpdateS3HouseSearchProgress"]()
+        self.assertNotIn("SEARCH STARTED", log)
+        self.assertTrue(ns["completed"])
+        self.assertEqual(stages, [100])
+        self.assertEqual(sum("search closed by=concord_first" in line for line in log), 1)
+        self.assertEqual(log.count("QUEST COMPLETE"), 1)
+        # and before stage 30 (no talk yet) nothing is closed: the first talk stays open to the player
+        ns, cods, player, scene, log, stages = search_harness(
+            concordCleared=True, s3House1Started=False, applied=10, s3Stage=10)
+        ns["UpdateS3HouseSearchProgress"]()
+        self.assertFalse(ns["completed"])
+        self.assertEqual(stages, [])
+
     def test_the_first_talks_restart_also_needs_the_player(self):
         text = psc_mini.function_text(script(), "RestartOrFailCodsworthScene")[1]
         guard = text.index("!IsPlayerWithCodsworth(TalkLeaveRadius)")

@@ -1825,8 +1825,10 @@ Function UpdateS3HouseSearchProgress()
     if !EnableS3HouseSearch || completed
         return
     endif
-    if concordCleared && s3House1Started && !s3ConcordPointed
-        CloseSearchForConcordFirst()                       ; fix1: Concord came first
+    if concordCleared && !s3ConcordPointed && (s3House1Started || EffectiveStage() >= 30)
+        ; fix1: Concord came first. Also when the first talk is only held after Concord (stage 30 with no search yet):
+        ; closed before the search starts, so its objectives never show for one second and Codsworth is not sent off.
+        CloseSearchForConcordFirst()
         return
     endif
     if !s3House1Started
