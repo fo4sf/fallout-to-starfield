@@ -8,6 +8,7 @@
 //         [--codsworth-model <mesh under Meshes>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
 //         [--load-doors <load_doors.json>] [--game <id>] [--codsworth-handy <Mr. Handy template plugin>]
+//         [--min00-street-fight <0|1>] [--min00-deathclaw-npc <NPC_ EditorID in Starfield.esm>]
 //   check <plugin> <Starfield.esm> <FO4TerrainCore.esm> <FO4ActorRaider.esm> [--no-alias] [--no-codsworth]
 //         [--codsworth-model <mesh>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
@@ -62,7 +63,9 @@ try
                                                        Mission.ArgOrNull(args, "--fo4-human-anims-esm"),
                                                        Mission.ArgOrNull(args, "--load-doors"),
                                                        Mission.ArgOrNull(args, "--game"),
-                                                       Mission.ArgOrNull(args, "--codsworth-handy")),
+                                                       Mission.ArgOrNull(args, "--codsworth-handy"),
+                                                       Mission.BoolFlag(args, "--min00-street-fight", true),
+                                                       Mission.ArgOrNull(args, "--min00-deathclaw-npc")),
         "check" when args.Length >= 5 => Mission.Check(args[1], args[2], args[3], args[4], !args.Contains("--no-alias"),
                                                        !args.Contains("--no-codsworth"),
                                                        Mission.ArgOrNull(args, "--codsworth-model"),
@@ -818,6 +821,9 @@ static class Mission
             },
         };
         if (helloResolved is not null) doc["codsworth_hellos"] = helloResolved;
+        // fix2: the street fight after the roof (actors' spots, trigger shapes, the quest script's two numbers).
+        var streetFight = ConcordStreetFight.Export(fo4, cache, placed, Units);
+        if (streetFight is not null) doc[ConcordStreetFight.PointsKey] = streetFight;
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
         File.WriteAllText(outPath, JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true }));
@@ -1264,7 +1270,8 @@ static class Mission
                             string? actorLooksDir = null, bool codsworthRaceFraming = false, bool r11FullMission = false,
                             string? creatureSlotsPath = null, bool fo4HumanAnims = false, bool task1bVaultRecovery = false,
                             string? creaturesEsmPath = null, string? fo4HumanAnimsEsmPath = null,
-                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null)
+                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null,
+                            bool min00StreetFight = true, string? min00DeathclawNpc = null)
     {
         if (codsworthRaceFraming && codsworthHandy is not null)
             throw new Refusal("--codsworth-race-framing cannot be used together with --codsworth-handy");
@@ -2225,6 +2232,31 @@ static class Mission
                 creatureSlots, fo4HumanAnims, task1bVaultRecovery, creaturesMod, humanAnimsMod, loadDoors);
         }
 
+        // fix2: the street fight after the roof (ConcordStreetFight.cs). Only with the full mission and only when the
+        // points file carries it; the Deathclaw's actor only when a creature record is named.
+        ConcordStreetFight.Result? streetFight = null;
+        if (r11FullMission)
+        {
+            FormKey? deathclawBase = null;
+            if (!string.IsNullOrWhiteSpace(min00DeathclawNpc))
+            {
+                if (!m.Cache.TryResolve<SF.INpcGetter>(min00DeathclawNpc, out var clawNpc))
+                    throw new Refusal($"--min00-deathclaw-npc: no NPC_ with EditorID {min00DeathclawNpc} in the masters");
+                deathclawBase = clawNpc.FormKey;
+            }
+            streetFight = ConcordStreetFight.Populate(
+                mod, cell, pts, script, new FormKey(modKey, FalloutActorLooks.ConcordRaiderNpcId),
+                (edid, lx, ly, lz) =>
+                {
+                    if (!NavmeshSnap.TryFindFloorZ(coreNavs, lx, ly, lz, out var fz)) return lz;
+                    Console.WriteLine($"  navmesh snap {edid}: z {lz:F3} -> {fz:F3} (dz={fz - lz:+0.000;-0.000;+0.000} m)");
+                    return fz;
+                },
+                MergeOffsetX, MergeOffsetY, min00StreetFight, deathclawBase);
+        }
+        else if (!string.IsNullOrWhiteSpace(min00DeathclawNpc))
+            throw new Refusal("--min00-deathclaw-npc needs --r11-full-mission 1");
+
         uint maxId = Math.Max(MissionHoldingCellId + 1, Math.Max(FalloutActorLooks.MaxAllocatedId, Math.Max(NextStoryMissionsA7cd.MaxAllocatedId, Math.Max(NextStoryMissionsA7.MaxAllocatedId, Math.Max(NextStoryMissionsA4.MaxAllocatedId, Math.Max(SanctuaryQuestId + 1, Math.Max(MinutemenFactionId + 1, CodsworthGreetedGlobId + 1)))))));
         if (alias) maxId = Math.Max(maxId, Math.Max(FirstPrestonReplyInfoId + 3, PrestonReply2MsgId + 1));
         if (codsworthQuest is not null) maxId = Math.Max(maxId, Math.Max(FirstCodsworthReplyInfoId + 4, CodsworthReply2MsgId + 1));
@@ -2249,7 +2281,9 @@ static class Mission
                                             (codsworthModel is null ? "; " : $", skin {CodsworthSkinEdid} model {codsworthModel}; ")) +
                           $"QUST {SanctuaryQuestEdid} {sanctuaryQuest.FormKey}; " +
                           $"QUST {ComQuestEdid} {com.FormKey} alias {ComAliasName} package {FollowPackageEdid} {FollowPackageId:X6}; " +
-                          $"holding CELL {cell.EditorID} {cell.FormKey} (0 WRLD overrides; core {world.FormKey} verified)");
+                          $"holding CELL {cell.EditorID} {cell.FormKey} (0 WRLD overrides; core {world.FormKey} verified)" +
+                          (streetFight is null ? "" : $"; street fight: {streetFight.Actors} actor ACHR(s) from 0x{ConcordStreetFight.FirstFightRefId:X}, " +
+                                                      $"{streetFight.Boxes} box(es), Deathclaw actor {(streetFight.Deathclaw ? "yes" : "none")}, switch {(streetFight.SwitchOn ? "on" : "off")}"));
         return 0;
         }
         finally
@@ -2635,8 +2669,12 @@ static class Mission
         else Need(arma is null && skin is null && (cods is null || cods.Skin.FormKey != new FormKey(key, CodsworthSkinId)),
                   "a build without --codsworth-model carries Codsworth's ARMA or ARMO");
 
-        Need(refs.All(r => r.FormKey.ID < CodsworthNpcId || r.FormKey.ID == CodsworthRefId || NextStoryMissionsA4.IsA4ActorRefId(r.FormKey.ID) || NextStoryMissionsA7.IsA7ActorRefId(r.FormKey.ID) || NextStoryMissionsA7cd.IsA7cdActorRefId(r.FormKey.ID) || (r11FullMission && NextStoryMissionsS2S6.IsS2S6ActorRefId(r.FormKey.ID))),
+        Need(refs.All(r => r.FormKey.ID < CodsworthNpcId || r.FormKey.ID == CodsworthRefId || NextStoryMissionsA4.IsA4ActorRefId(r.FormKey.ID) || NextStoryMissionsA7.IsA7ActorRefId(r.FormKey.ID) || NextStoryMissionsA7cd.IsA7cdActorRefId(r.FormKey.ID) || (r11FullMission && NextStoryMissionsS2S6.IsS2S6ActorRefId(r.FormKey.ID)) || (r11FullMission && ConcordStreetFight.IsFightRefId(r.FormKey.ID))),
              "an ACHR outside Preston, the raiders, Codsworth, A4, A7, and A7cd actors");
+        ConcordStreetFight.Check(
+            plug, cell,
+            plug.Quests.FirstOrDefault(x => x.FormKey == new FormKey(key, QuestId))?.VirtualMachineAdapter?.Scripts.FirstOrDefault(sc => sc.Name == ScriptName),
+            new FormKey(key, FalloutActorLooks.ConcordRaiderNpcId), r11FullMission, Need);
         Need(raiders.Count > 0 && raiders.All(r => r.Base.FormKey == new FormKey(key, FalloutActorLooks.ConcordRaiderNpcId)), "no raider ACHR on FO4_ConcordRaider (0x986)");
         Need(raiders.All(r => r.Position.X < -1500f && r.Position.Y < -1000f),
              "C3: a raider ACHR is still at unmerged coordinates instead of merged Concord coordinates");
