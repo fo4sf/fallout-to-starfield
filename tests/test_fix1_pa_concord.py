@@ -173,7 +173,7 @@ class SuitExitWays(unittest.TestCase):
         self.assertTrue(h.ns["InSuit"])
         self.assertEqual(len(_lines(h, "frame_item_off ignored reason=still_equipped")), 1)
 
-    def test_a_lost_frame_is_made_again_a_step_behind(self):
+    def test_a_lost_frame_is_made_again_a_step_away(self):
         h = _in_suit()
         h.ns["ActiveFrameRef"] = None
         h.ns["RoofFrameRef"] = None
@@ -184,15 +184,16 @@ class SuitExitWays(unittest.TestCase):
         self.assertIs(h.ns["RoofFrameRef"], f)                    # it takes presses like the first one
         self.assertFalse(f.disabled)
         self.assertAlmostEqual(math.hypot(f.x - h.player.x, f.y - h.player.y),
-                               float(t._state_value(h.text, "EXIT_STEP_BACK")), places=3)
+                               float(t._state_value(h.text, "EXIT_FRAME_AHEAD")), places=3)
         self.assertIn("src=placed_new", _lines(h, "frame_left ")[0])
         h.clock += float(t._state_value(h.text, "REENTRY_HOLD_S")) + 0.1
         h.press(f)
         self.assertEqual(h.ns["PressPhase"], 2)
 
-    def test_re_entry_hold_and_step_back_are_the_asked_numbers(self):
+    def test_re_entry_hold_is_the_asked_number_and_the_frame_is_left_at_least_a_metre_off(self):
+        # fix2 replaced the 1.2 m "behind" of fix1 by Fallout 4's own distance, in front (tests/test_fix2_pa.py).
         text = PORT_PSC.read_text(encoding="utf-8")
-        self.assertEqual(float(t._state_value(text, "EXIT_STEP_BACK")), 1.2)
+        self.assertGreaterEqual(float(t._state_value(text, "EXIT_FRAME_AHEAD")), 1.0)
         self.assertEqual(float(t._state_value(text, "REENTRY_HOLD_S")), 2.0)
 
 

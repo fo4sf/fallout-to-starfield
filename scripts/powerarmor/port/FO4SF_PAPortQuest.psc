@@ -11,7 +11,7 @@ Scriptname FO4SF_PAPortQuest extends Quest
    5. Power Armor Station diagnostic (stage 50 -> 0x0814 PArig02.nif WorkbenchArmor callback)
  Console commands (ZERO M/N/V): coc FO4SF_PAPortCell | setstage <XX>000803 10|20|30|40|50 | tfc | qqq}
 
-int Version = 3
+int Version = 4
 string LogName = "FO4SFPAPort"
 string PortPlugin = "FO4SFPowerArmorPort.esm"
 string DfobPlugin = "FO4SFPowerArmorDFOBPatch.esm"
@@ -143,9 +143,8 @@ int ROOF_STATIC_TRIES = 5
 float PRESS1_LOCK_S = 3.4
 float PRESS1_SAFETY_S = 16.0
 float PRESS2_LOCK_S = 7.1
-; Not from Fallout 4 (leaving the suit is not in the run): our own numbers.
+; Not from Fallout 4 (leaving the suit is not in the run): our own number. Where the frame is left: EXIT_FRAME_AHEAD.
 float REENTRY_HOLD_S = 2.0
-float EXIT_STEP_BACK = 1.2
 ; Not from Fallout 4: a second, separate release for both presses. The 1 s check frees the controls when a press
 ; is older than this (its own timer was lost), when the clock ran backwards, or when the player is dead.
 float PRESS_BACKSTOP_S = 20.0
@@ -190,6 +189,29 @@ string ExitRequestHow = ""
 bool ExitWaitLogged = false
 float EnteredAt = 0.0
 bool LeftSuitByChoice = false
+
+; ---------------------------------------------------------------- fix2 (14 Dec): the frame's own core, where the frame is left, hints, fall (PARITY.md PA-08 to PA-11)
+; DON'T REPEAT
+;   1. The charge lived on the player alone, so "a core is in the frame" was true for every frame in the world
+;      once one core had gone into one of them. Each frame now keeps its own number (FrameRefs / FrameCharges).
+;      The player's number stays: it is the frame used last, and other scripts read it (the Concord mission's
+;      once-a-second look, the HUD values). Do not set it to 0 on leaving the suit.
+;   2. fix1 stood the frame BEHIND the player, so after climbing out the player faced away from it. In Fallout 4
+;      the frame stays where the wearer stood, facing the wearer's way, and the wearer ends at its back (the
+;      frame's use spot is its own origin; its core spot is 75.8 units, 1.083 m, straight behind it). Ours does
+;      not move the player (no safe short move), so the frame is stood that distance AHEAD: the same picture.
+;   3. Do not show the second hint from a timer alone: a save between the two lines would lose it. It is counted
+;      by the 1 s check, only while in the suit, and the count is kept in the save.
+;   4. A line that says the fall perk is on reads it back (FL-04); the 1 s check puts a lost perk back.
+float EXIT_FRAME_AHEAD = 1.083
+int HINT_EXIT_AFTER_S = 8
+ObjectReference[] FrameRefs = None
+float[] FrameCharges = None
+ObjectReference LastFrameRef = None
+bool HintFallShown = false
+bool HintExitShown = false
+bool HintExitDue = false
+int HintExitWaited = 0
 
 ; ---------------------------------------------------------------- init & logging
 
@@ -428,6 +450,143 @@ Function ApplyNoFallPerk(Actor p, bool enable)
             p.RemovePerk(nf)
         endif
     endif
+    ; Read back, never assumed (FL-04): this perk is the whole "no fall damage in the suit" rule.
+    Trace("no_fall want=" + enable + " has=" + p.HasPerk(nf))
+EndFunction
+
+Function KeepNoFallPerk(Actor p)
+    {Run by the 1 s check. In the suit the perk must be on; if something took it away (a race change, a load),
+     it is put back and one line says so. Out of the suit nothing is done here.
+     Every call on the player lets other work of this script run in between, an exit included. So the suit state
+     is looked at again right before the perk is added, and once more after: a perk added while the player was
+     leaving is taken off again (second reader, fix2). Without this the player could keep the fall rule out of
+     the suit until the next entry.}
+    if p == None || !InSuit
+        return
+    endif
+    Perk nf = Own(NoFallPerkId) as Perk
+    if nf == None
+        return
+    endif
+    if !p.HasPerk(nf)
+        if !InSuit
+            return
+        endif
+        p.AddPerk(nf, false)
+        if !InSuit
+            p.RemovePerk(nf)
+            Trace("no_fall readd_undone reason=left_suit_meanwhile has=" + p.HasPerk(nf))
+            return
+        endif
+        Trace("no_fall lost_and_readded has=" + p.HasPerk(nf))
+    endif
+EndFunction
+
+; ---------------------------------------------------------------- the frame's own core (fix2; Fallout 4 counts the core in the armor, not on the player)
+
+int Function FrameSlot(ObjectReference frame, bool create)
+    {This frame's place in the two lists, or -1. A frame not seen before takes the first empty place (a frame
+     that no longer exists leaves its place empty). With every place taken the frame gets none and says so: its
+     charge then lives in the player's number only, as before fix2.}
+    if frame == None
+        return -1
+    endif
+    if FrameRefs == None || FrameCharges == None
+        if !create
+            return -1
+        endif
+        FrameRefs = new ObjectReference[8]
+        FrameCharges = new float[8]
+    endif
+    int i = 0
+    int spare = -1
+    while i < FrameRefs.Length
+        if FrameRefs[i] == frame
+            return i
+        endif
+        if spare < 0 && FrameRefs[i] == None
+            spare = i
+        endif
+        i += 1
+    endwhile
+    if !create
+        return -1
+    endif
+    if spare < 0
+        Trace("frame_core no_place frame=" + Id(frame) + " places=" + FrameRefs.Length)
+        return -1
+    endif
+    FrameRefs[spare] = frame
+    FrameCharges[spare] = 0.0
+    return spare
+EndFunction
+
+float Function FrameChargeOf(ObjectReference frame)
+    {The charge of the core standing in this frame; 0 when it holds none or was never used.}
+    int i = FrameSlot(frame, false)
+    if i < 0
+        return 0.0
+    endif
+    return FrameCharges[i]
+EndFunction
+
+Function SetFrameCharge(ObjectReference frame, float charge, string why)
+    int i = FrameSlot(frame, true)
+    if i < 0
+        return
+    endif
+    FrameCharges[i] = charge
+    Trace("frame_core frame=" + Id(frame) + " charge=" + charge + " why=" + why + " place=" + i)
+EndFunction
+
+Function UseFrame(Actor p, ObjectReference frame, string why)
+    {The player turns to this frame: the player's charge number becomes this frame's, and the frame used before
+     keeps what the number said. Nothing happens for the frame already in use.}
+    if p == None || frame == None || frame == LastFrameRef
+        return
+    endif
+    float carried = GetOwnAv(p, FusionChargeAvId)
+    if LastFrameRef != None
+        SetFrameCharge(LastFrameRef, carried, "left_for_another_frame")
+    elseif FrameSlot(frame, false) < 0 && carried > 0.0
+        ; A save from before frames kept their own core: the number on the player is the core of the one frame
+        ; that existed. The first frame pressed takes it.
+        SetFrameCharge(frame, carried, "taken_over_from_old_save")
+    endif
+    LastFrameRef = frame
+    SetOwnAv(p, FusionChargeAvId, FrameChargeOf(frame))
+    Trace("frame_use frame=" + Id(frame) + " charge=" + FrameChargeOf(frame) + " why=" + why)
+EndFunction
+
+; ---------------------------------------------------------------- the two entry hints (fix2; Fallout 4 shows each once per game, about 8 s apart)
+
+Function StartEntryHints()
+    {On climbing in: the fall line at once (first time only); the way-out line is put on the count.}
+    if !HintFallShown
+        HintFallShown = true
+        Debug.Notification("Power Armor soaks up damage. Falls cannot hurt you while you wear it.")
+        Trace("hint shown=fall_damage")
+    endif
+    if !HintExitShown && !HintExitDue
+        HintExitDue = true
+        HintExitWaited = 0
+        Trace("hint due=exit_key after_s=" + HINT_EXIT_AFTER_S)
+    endif
+EndFunction
+
+Function TickEntryHints()
+    {Run by the 1 s check. Counts only while in the suit; a save, a load or a short step out loses nothing.}
+    if !HintExitDue || HintExitShown || !InSuit
+        return
+    endif
+    HintExitWaited += 1
+    if HintExitWaited < HINT_EXIT_AFTER_S
+        return
+    endif
+    HintExitDue = false
+    HintExitShown = true
+    Debug.Notification("Hold [E] to climb out of the Power Armor.")
+    Trace("hint shown=exit_key waited_s=" + HintExitWaited)
 EndFunction
 
 Function RestorePriorOutfit(Actor p)
@@ -619,9 +778,12 @@ EndFunction
 
 bool Function ExitSuit(Actor p, string reason)
     {The one way out of the suit (stage 30, RequestExit). Guarded: does nothing unless the player is in the suit
-     and no entry or press is under way. Leaves the frame one step behind the player and holds presses for
-     REENTRY_HOLD_S. Never clears Done10/Done40 (DON'T REPEAT 3). Fallout 4's own exit order is UNPROVEN:
-     the 13 Dec run never left the suit (last STATE n=2559 power_armor=1).}
+     and no entry or press is under way. Never clears Done10/Done40 (DON'T REPEAT 3).
+     Order (fix2), the entry seen in the 13 Dec Fallout 4 run turned round (n=2286-2305: worn things off, pieces
+     on, frame item on, dials on): frame item and pieces off, own race back, the frame stood with the player at
+     its back, the things worn before put back on, the core's charge written to the frame, fall rule and dials
+     off, presses held for REENTRY_HOLD_S. Fallout 4's exit itself was never recorded (last STATE n=2559
+     power_armor=1): its clip length and the controls it locks are UNPROVEN, so nothing is held here.}
     if p == None || !InSuit || TransitionBusy || PressPhase != 0
         Trace("exit_ignored reason=" + reason + " inpa=" + InSuit + " busy=" + TransitionBusy + " press=" + PressPhase)
         return false
@@ -636,9 +798,15 @@ bool Function ExitSuit(Actor p, string reason)
         if OrigRace != None && p.GetRace() != OrigRace
             p.SetRace(OrigRace)
         endif
-        LeaveFrameBehind(p)
+        StandFrameAtExit(p)
         RestorePriorOutfit(p)
         FallbackMode = false
+    endif
+    ; The core stays in the frame the player leaves (Fallout 4 counts it in the armor). The player's number is
+    ; kept as the last-used frame's, for the scripts that read it.
+    if ActiveFrameRef != None
+        LastFrameRef = ActiveFrameRef
+        SetFrameCharge(ActiveFrameRef, GetOwnAv(p, FusionChargeAvId), "exit")
     endif
     InSuit = false
     LeftSuitByChoice = true
@@ -650,12 +818,13 @@ bool Function ExitSuit(Actor p, string reason)
     HudHandOffExit(p, reason)
     ReentryHoldUntil = Utility.GetCurrentRealTime() + REENTRY_HOLD_S
     TransitionBusy = false
-    Trace("exit_complete reason=" + reason + " frame=" + Id(ActiveFrameRef) + " race=" + Id(p.GetRace()) + " charge_kept=" + GetOwnAv(p, FusionChargeAvId) + " reentry_hold_s=" + REENTRY_HOLD_S)
+    Trace("exit_complete reason=" + reason + " frame=" + Id(ActiveFrameRef) + " race=" + Id(p.GetRace()) + " charge_kept=" + GetOwnAv(p, FusionChargeAvId) + " core_in_frame=" + FrameChargeOf(ActiveFrameRef) + " reentry_hold_s=" + REENTRY_HOLD_S)
     return true
 EndFunction
 
-Function LeaveFrameBehind(Actor p)
-    {Stand the frame EXIT_STEP_BACK m behind the player, facing the way the player faces, and switch it back on.
+Function StandFrameAtExit(Actor p)
+    {Stand the frame EXIT_FRAME_AHEAD m in front of the player, facing the way the player faces, and switch it
+     back on: the player stands at the frame's back, as after Fallout 4's climb-out (DON'T REPEAT 2 of fix2).
      A frame that was lost (None after an old save, or deleted) is made again: the player never loses the armor.}
     if p == None
         return
@@ -679,14 +848,17 @@ Function LeaveFrameBehind(Actor p)
         RoofFramePlaced = true
     endif
     float h = p.GetAngleZ()
-    float bx = -Math.sin(h) * EXIT_STEP_BACK
-    float by = -Math.cos(h) * EXIT_STEP_BACK
-    ActiveFrameRef.MoveTo(p, bx, by, 0.0, true, false)
+    float ax = Math.sin(h) * EXIT_FRAME_AHEAD
+    float ay = Math.cos(h) * EXIT_FRAME_AHEAD
+    ActiveFrameRef.MoveTo(p, ax, ay, 0.0, true, false)
+    ; MoveTo copies all of the player's turn, the look up or down too. The frame stands upright and takes only
+    ; the player's heading (second reader, fix2; the roof frame is set the same way in PlaceRoofFrame).
+    ActiveFrameRef.SetAngle(0.0, 0.0, h)
     if IsWorldFrame(ActiveFrameRef)
         AdoptWorldFrame(ActiveFrameRef)
     endif
     ActiveFrameRef.EnableNoWait()
-    Trace("frame_left ref=" + Id(ActiveFrameRef) + " src=" + src + " behind_m=" + EXIT_STEP_BACK + " heading=" + h + " offset=" + bx + "," + by)
+    Trace("frame_left ref=" + Id(ActiveFrameRef) + " src=" + src + " ahead_m=" + EXIT_FRAME_AHEAD + " heading=" + h + " offset=" + ax + "," + ay + " player_at_frame_back=true")
 EndFunction
 
 bool Function RequestExit(string how)
@@ -845,11 +1017,17 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     if ActiveFrameRef != None && !ActiveFrameRef.IsDisabled()
         ActiveFrameRef.DisableNoWait()
     endif
+    ; The frame worn is the frame in use: its core is the charge on the player from here to the exit.
+    if ActiveFrameRef != None
+        LastFrameRef = ActiveFrameRef
+        SetFrameCharge(ActiveFrameRef, GetOwnAv(p, FusionChargeAvId), "entered")
+    endif
     HudHandOffEnter(p, "addonly_enter")
     SyncTracking(p)
     Game.FadeOutGame(false, true, 0.0, 0.35, false)
     TransitionBusy = false
     StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)
+    StartEntryHints()
     Reading("now", 40)
     LogWeaponState(p, "entered")
     StartTimer(SETTLE_S, TIMER_SETTLE + 40)
@@ -1071,6 +1249,8 @@ Function HandleFramePress(ObjectReference frame)
         Trace("press_ignored reason=in_suit_or_busy inpa=" + InSuit)
         return
     endif
+    ; From here the player's charge number is THIS frame's core (fix2): another frame's core does not count.
+    UseFrame(p, frame, "press")
     if GetOwnAv(p, FusionChargeAvId) <= 0.0
         Form coreItem = HeldFusionCore(p)
         if coreItem == None
@@ -1083,6 +1263,7 @@ Function HandleFramePress(ObjectReference frame)
         PressStartedAt = Utility.GetCurrentRealTime()
         p.RemoveItem(coreItem, 1, true)
         SetOwnAv(p, FusionChargeAvId, 100.0)
+        SetFrameCharge(frame, 100.0, "core_in")
         LastChargeBucket = 20
         ClearDepletedPenalty(p)
         if p.IsWeaponDrawn()
@@ -1329,7 +1510,7 @@ EndEvent
 
 Function FinishExitAfterLoad(Actor p)
     {The body half of an exit that the save caught unfinished: pieces off, own race back. The frame is not moved
-     (it was stood behind the player when the exit ran).}
+     (it was stood in front of the player when the exit ran).}
     if p == None
         return
     endif
@@ -1396,6 +1577,8 @@ Function Poll()
         WatchExitGlobal(p)
         StartTimer(EXIT_WATCH_S, TIMER_EXIT_WATCH)
     endif
+    KeepNoFallPerk(p)
+    TickEntryHints()
     EnsureWorldFrames(p)
     KeepRoofRouteOpenWithoutStory(p)
 

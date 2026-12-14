@@ -91,7 +91,8 @@ class _Ref:
     def GetAngleZ(self):
         return self.heading
 
-    def SetAngle(self, _x, _y, z):
+    def SetAngle(self, x, _y, z):
+        self.pitch = float(x)
         self.heading = float(z)
 
     def MoveTo(self, target, ox=0.0, oy=0.0, oz=0.0, match_rotation=True, _rotate_offset=False):
@@ -99,6 +100,7 @@ class _Ref:
         self.world, self.interior, self.cell = target.world, target.interior, target.cell
         if match_rotation:
             self.heading = target.heading
+            self.pitch = getattr(target, "pitch", 0.0)             # the look up or down comes along too
 
     def PlaceAtMe(self, base, _count=1, _persist=False, disabled=False, *_rest):
         r = _Ref(f"placed_{getattr(base, 'name', base)}", self.x, self.y, self.z, self.world, self.interior, self.cell, base)
@@ -236,6 +238,9 @@ _PORT_FUNCTIONS = [
     "ObjectReference.OnActivate", "EnsureRoofMinigun", "InAnySuit", "HandleMinigunPress",
     "KeepRoofRouteOpenWithoutStory", "UnlockPlaceDoor",
     "ExitSuit", "LeaveFrameBehind", "RequestExit",
+    # fix2 (14 Dec): where the frame is left, the frame's own core, the two entry hints
+    "StandFrameAtExit", "FrameSlot", "FrameChargeOf", "SetFrameCharge", "UseFrame", "StartEntryHints",
+    "TickEntryHints",
     # fix1 (14 Dec): the ways out of the suit, the load decision, the weapon line
     "ServiceExitRequest", "WatchExitGlobal", "HandleFrameItemOff", "LogWeaponState", "NoteEntered",
     "FinishExitAfterLoad", "Actor.OnItemUnequipped", "Actor.OnItemEquipped", "Actor.OnPlayerLoadGame",
@@ -251,6 +256,7 @@ _PORT_STATE = {
     "RoofFrameRef", "RoofFramePlaced", "RoofStaticMisses", "RoofStaticLogged", "PressFrameRef", "PendingEnterFrame",
     "PressPhase", "PressLayer", "PressStartedAt", "ReentryHoldUntil", "MinigunTaken", "MinigunPropRef",
     "ExitRequested", "ExitRequestedAt", "ExitRequestHow", "ExitWaitLogged", "EnteredAt", "LeftSuitByChoice",
+    "FrameRefs", "FrameCharges", "LastFrameRef", "HintFallShown", "HintExitShown", "HintExitDue", "HintExitWaited",
 }
 
 
@@ -395,6 +401,9 @@ class _Port:
             "RoofFrameRef": None, "RoofStaticMisses": 0, "PressFrameRef": None, "PendingEnterFrame": None,
             "PressPhase": 0, "PressLayer": None, "PressStartedAt": 0.0, "ReentryHoldUntil": 0.0,
             "MinigunPropRef": None, "ExitRequestedAt": 0.0, "ExitRequestHow": "", "EnteredAt": 0.0,
+            "FrameRefs": None, "FrameCharges": None, "LastFrameRef": None, "HintExitWaited": 0,
+            # The fall perk has its own tests (tests/test_fix2_pa.py); here it is not the subject.
+            "KeepNoFallPerk": lambda _p: None,
         })
         # Every plain value the script declares (ids, plugin names, seconds, the roof spot) comes from the script.
         for m in re.finditer(r"^(int|float|string)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*$", text, re.M):
@@ -697,7 +706,9 @@ class FrameExit(unittest.TestCase):
         self.assertTrue(h.ns["InSuit"])
         return h
 
-    def test_frame_is_left_a_step_behind_the_player(self):
+    def test_frame_is_left_a_step_from_the_player_never_on_the_player(self):
+        # fix2 (14 Dec): the frame is stood in FRONT of the player (the player at its back, Fallout 4's picture);
+        # the 13 Dec build stood it behind. Which side, and the distance, are checked in tests/test_fix2_pa.py.
         for heading in (0.0, 90.0, 200.0, 351.0):
             h = self._in_suit()
             h.player.x, h.player.y, h.player.heading = -2050.0, -1650.0, heading
@@ -707,9 +718,7 @@ class FrameExit(unittest.TestCase):
             self.assertFalse(f.disabled)
             off = (f.x - h.player.x, f.y - h.player.y)
             self.assertGreaterEqual(math.hypot(*off), 1.0)
-            self.assertAlmostEqual(math.hypot(*off), float(_state_value(h.text, "EXIT_STEP_BACK")), places=3)
-            fwd = (math.sin(math.radians(heading)), math.cos(math.radians(heading)))
-            self.assertLess(off[0] * fwd[0] + off[1] * fwd[1], -0.99, f"not behind at heading {heading}")
+            self.assertAlmostEqual(math.hypot(*off), float(_state_value(h.text, "EXIT_FRAME_AHEAD")), places=3)
             self.assertAlmostEqual(f.heading, heading)
 
     def test_presses_are_ignored_for_2_s_after_leaving_then_one_press_enters(self):

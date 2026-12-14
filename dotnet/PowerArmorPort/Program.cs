@@ -12,8 +12,17 @@
 //   2. FO4SFPowerArmorDFOBPatch.esm (masters: Starfield.esm, FO4SFPowerArmorPort.esm; BLOCKED ON OWNER YES)
 //      Overrides EXACTLY the 4 Power Armor DFOB records (0005C254, 0022BC97, 00140C44, 0015503E) and ZERO other records.
 //
+// Two build switches (fix2, 14 Dec 2026):
+//   --race-subgraphs own       the armor race keeps its own copy of HumanRace's sub-graph blocks (as built so far).
+//                              The weapon animation table "fo4sf_parace.txt" must then be in the main archive.
+//   --race-subgraphs template  the armor race names HumanRace as its sub-graph template race and holds no sub-graph
+//                              block of its own, the shape of Starfield's own ChildRace and HumanCrowdRace. No table.
+//   --first-person-arms spacesuit|none   first-person arms for the frame armor (stand-in: Starfield's Mark 1 sleeves
+//                              and base gloves; Fallout 4's own first-person frame mesh is not converted yet).
+//
 // Usage:
-//   PowerArmorPort build <Starfield.esm> <out dir> [--control <FURN edid>]
+//   PowerArmorPort build <Starfield.esm> <out dir> [--control <FURN edid>] [--race-subgraphs own|template]
+//                        [--first-person-arms spacesuit|none]
 //   PowerArmorPort check <port.esm> <dfob_patch.esm> <Starfield.esm> [--control <FURN edid>]
 //   PowerArmorPort fixture <out dir>
 //   PowerArmorPort selftest <scratch dir>
@@ -43,9 +52,15 @@ try
         return v;
     }
     control = Take("--control") ?? control;
+    string raceSubgraphs = Take("--race-subgraphs") ?? PowerArmorPort.RaceSubgraphsOwn;
+    string firstPersonArms = Take("--first-person-arms") ?? PowerArmorPort.FirstPersonArmsSpacesuit;
+    if (raceSubgraphs != PowerArmorPort.RaceSubgraphsOwn && raceSubgraphs != PowerArmorPort.RaceSubgraphsTemplate)
+        throw new PowerArmorPort.Refusal("--race-subgraphs must be own or template");
+    if (firstPersonArms != PowerArmorPort.FirstPersonArmsSpacesuit && firstPersonArms != PowerArmorPort.FirstPersonArmsNone)
+        throw new PowerArmorPort.Refusal("--first-person-arms must be spacesuit or none");
 
     if (rest.Count == 3 && rest[0] == "build")
-        return PowerArmorPort.Build(rest[1], rest[2], control);
+        return PowerArmorPort.Build(rest[1], rest[2], control, raceSubgraphs, firstPersonArms);
     if (rest.Count == 4 && rest[0] == "check")
         return PowerArmorPort.Check(rest[1], rest[2], rest[3], control);
     if (rest.Count == 2 && rest[0] == "fixture")
@@ -60,7 +75,8 @@ catch (PowerArmorPort.Refusal r)
 }
 
 Console.Error.WriteLine(
-    "usage: PowerArmorPort build <Starfield.esm> <out dir> [--control <edid>] | " +
+    "usage: PowerArmorPort build <Starfield.esm> <out dir> [--control <edid>] [--race-subgraphs own|template] " +
+    "[--first-person-arms spacesuit|none] | " +
     "check <port.esm> <dfob_patch.esm> <Starfield.esm> [--control <edid>] | " +
     "fixture <out dir> | selftest <scratch dir>");
 return 2;
@@ -75,6 +91,8 @@ static class PowerArmorPort
     public static readonly ModKey DfobPlugin = ModKey.FromFileName("FO4SFPowerArmorDFOBPatch.esm");
 
     public const string DefaultControlEdid = "NPCChairTech03_Free_270";
+    public const string RaceSubgraphsOwn = "own", RaceSubgraphsTemplate = "template";
+    public const string FirstPersonArmsSpacesuit = "spacesuit", FirstPersonArmsNone = "none";
 
     // Local FormID layout of FO4SFPowerArmorPort.esm (kept synchronized with Papyrus & Python verifier)
     const uint CellId = 0x800;
@@ -126,6 +144,7 @@ static class PowerArmorPort
     const uint PaRightArmArmaId = 0x835;
     const uint PaLeftLegArmaId = 0x836;
     const uint PaRightLegArmaId = 0x837;
+    const uint PaFrameGlovesArmaId = 0x838;   // first-person hands of the frame (stand-in, fix2)
     const uint FirstSkinCloneArmaId = 0x840;
     const uint FirstTileId = 0x860;
 
@@ -187,7 +206,12 @@ static class PowerArmorPort
         BatteryMiscEdid = "Mfg_Tier02_PositronBattery",
         WorkbenchArmorEdid = "WorkbenchArmor",
         MetalActorLargeMatEdid = "MaterialActorMetalLarge",
-        StarbornNoFallPerkEdid = "NPC_Starborn_Perk";
+        StarbornNoFallPerkEdid = "NPC_Starborn_Perk",
+        // First-person arms stand-in (fix2): Starfield's own shape is one addon per part, each with its own
+        // first-person model (Spacesuit_Mark1_Body: body, gloves, sleeves).
+        Mark1BodyArmaEdid = "AA_Spacesuit_Mark1_Body_01",
+        SpacesuitGlovesArmaEdid = "AA_SpaceSuit_Gloves_01",
+        PaFrameGlovesArmaEdid = "FO4SF_AA_PAFrameGloves1st";
 
     // Starfield AS-IS Fallout 4 Power Armor keywords (verified same FormID in Fallout4.esm & Starfield.esm)
     const string KwFurnPaEdid = "FurnitureTypePowerArmor",
@@ -351,7 +375,8 @@ static class PowerArmorPort
         FirstPersonFlag slotFlags,
         FormKey humanRaceKey,
         FormKey paRaceKey,
-        string nifRel)
+        string nifRel,
+        IArmorAddonGetter? firstPersonDonor = null)
     {
         var aa = (ArmorAddon)templateArma.Duplicate(Own(ownId));
         aa.EditorID = edid;
@@ -360,7 +385,15 @@ static class PowerArmorPort
         aa.Race.SetTo(humanRaceKey);
         aa.AdditionalRaces.Clear();
         aa.AdditionalRaces.Add(new FormLink<IRaceGetter>(paRaceKey));
+        // Fallout 4: only the frame's addon names a first-person model (its own first-person frame mesh); the
+        // piece addons name none (its archive also holds a first-person mesh per arm that no record names in
+        // plain text; how the game picks those is not read). The frame mesh is not converted, so the frame may
+        // borrow a Starfield sleeve (firstPersonDonor); every other piece has none, as in Fallout 4's records.
         aa.FirstPersonModel = null;
+        if (firstPersonDonor?.FirstPersonModel is { } fp)
+            aa.FirstPersonModel = new GenderedItem<Model?>(
+                fp.Male?.File is { } fm ? new Model { File = new AssetLink<StarfieldModelAssetType>(fm.GivenPath) } : null,
+                fp.Female?.File is { } ff ? new Model { File = new AssetLink<StarfieldModelAssetType>(ff.GivenPath) } : null);
         aa.Morphs = new GenderedItem<ArmorAddonMorph?>(null, null);
         aa.BoneDataModifiers = new GenderedItem<ExtendedList<IFormLinkGetter<IBoneModifierGetter>>>(new(), new());
         aa.WorldModel = new GenderedItem<Model?>(
@@ -403,7 +436,8 @@ static class PowerArmorPort
 
     // ---------------------------------------------------------------- build
 
-    public static int Build(string templatePath, string outDir, string controlEdid)
+    public static int Build(string templatePath, string outDir, string controlEdid,
+        string raceSubgraphs = RaceSubgraphsOwn, string firstPersonArms = FirstPersonArmsSpacesuit)
     {
         using var sf = OpenMod(templatePath, SfEsm);
 
@@ -423,6 +457,13 @@ static class PowerArmorPort
         var batteryTmpl = One(sf.MiscItems, BatteryMiscEdid, "MISC");
         var metalLargeMat = One(sf.MaterialTypes, MetalActorLargeMatEdid, "MATT");
         var starbornPerk = One(sf.Perks, StarbornNoFallPerkEdid, "PERK");
+        bool arms = firstPersonArms == FirstPersonArmsSpacesuit;
+        var mark1BodyArma = arms ? One(sf.ArmorAddons, Mark1BodyArmaEdid, "ARMA") : null;
+        var glovesArma = arms ? One(sf.ArmorAddons, SpacesuitGlovesArmaEdid, "ARMA") : null;
+        if (arms && mark1BodyArma!.FirstPersonModel?.Male?.File == null)
+            throw new Refusal($"{Mark1BodyArmaEdid} has no first-person model to borrow");
+        if (arms && glovesArma!.FirstPersonModel?.Male?.File == null)
+            throw new Refusal($"{SpacesuitGlovesArmaEdid} has no first-person model to borrow");
 
         // Verified AS-IS keywords in Starfield.esm
         var kwFurnPa = One(sf.Keywords, KwFurnPaEdid, "KYWD");
@@ -536,6 +577,13 @@ static class PowerArmorPort
         paRace.Skin.SetTo(Own(SkinId));
         paRace.ArmorRace.SetTo(humanRace.FormKey);
         paRace.ImpactMaterialType.SetTo(metalLargeMat.FormKey);
+        if (raceSubgraphs == RaceSubgraphsTemplate)
+        {
+            // Variant B: Starfield's own ChildRace and HumanCrowdRace carry "sub-graph template race = HumanRace"
+            // and not one sub-graph block of their own; no animation table exists under their names.
+            paRace.SubgraphTemplateRace.SetTo(humanRace.FormKey);
+            paRace.Subgraphs.Clear();
+        }
         mod.Races.Add(paRace);
 
         // 4. Fusion Core MISC (port of FO4 00075FE4 AmmoFusionCore: value 200, weight 4.0, isPowerArmorBattery)
@@ -606,7 +654,20 @@ static class PowerArmorPort
         mod.Furniture.Add(station);
 
         // 7. Frame Armor (FO4 001909D6) + 7 modular T-45 pieces (disjoint slots, clean stripped ARMOs, dual-race FO4 ARMAs)
-        var paFrameArma = BuildFo4PaArma(mod, aaNakedBody, PaFrameArmaId, "FO4SF_AA_PAFrame", (FirstPersonFlag)0x68, humanRace.FormKey, Own(RaceId), PaFrameNifRel);
+        var paFrameArma = BuildFo4PaArma(mod, aaNakedBody, PaFrameArmaId, "FO4SF_AA_PAFrame", (FirstPersonFlag)0x68, humanRace.FormKey, Own(RaceId), PaFrameNifRel, mark1BodyArma);
+        ArmorAddon? paFrameGlovesArma = null;
+        if (arms)
+        {
+            // The frame covers the hand slot, so the skin's hands are hidden; the hands come back as a second
+            // addon of the frame armor, the way Starfield's spacesuit carries its gloves.
+            paFrameGlovesArma = (ArmorAddon)glovesArma!.Duplicate(Own(PaFrameGlovesArmaId));
+            paFrameGlovesArma.EditorID = PaFrameGlovesArmaEdid;
+            paFrameGlovesArma.MajorRecordFlagsRaw = 0;
+            paFrameGlovesArma.Race.SetTo(humanRace.FormKey);
+            paFrameGlovesArma.AdditionalRaces.Clear();
+            paFrameGlovesArma.AdditionalRaces.Add(new FormLink<IRaceGetter>(Own(RaceId)));
+            mod.ArmorAddons.Add(paFrameGlovesArma);
+        }
         var paTorsoArma = BuildFo4PaArma(mod, aaNakedBody, PaTorsoArmaId, "FO4SF_AA_PAT45Torso", (FirstPersonFlag)(1UL << 35), humanRace.FormKey, Own(RaceId), PaTorsoNifRel);
         var paHelmetArma = BuildFo4PaArma(mod, aaNakedBody, PaHelmetArmaId, "FO4SF_AA_PAT45Helmet", (FirstPersonFlag)(1UL << 36), humanRace.FormKey, Own(RaceId), PaHelmetNifRel);
         var paPackArma = BuildFo4PaArma(mod, aaNakedBody, PaPackArmaId, "FO4SF_AA_PAExoskeletonPack", (FirstPersonFlag)(1UL << 37), humanRace.FormKey, Own(RaceId), PaPackNifRel);
@@ -626,6 +687,12 @@ static class PowerArmorPort
         SyncKeywordsAndAdd(ref faKws, paFrameArmor.Components, kwFrame.FormKey, Own(ArmorKeywordId));
         paFrameArmor.Keywords = faKws;
         AssignSingleArma(paFrameArmor, paFrameArma.FormKey);
+        if (paFrameGlovesArma != null)
+            paFrameArmor.Armatures.Add(new ArmorAddonModel
+            {
+                AddonIndex = 0,
+                ArmorAddon = new FormLinkNullable<IArmorAddonGetter>(paFrameGlovesArma.FormKey),
+            });
         mod.Armors.Add(paFrameArmor);
 
         void AddPaPiece(IArmorGetter tmpl, uint id, string edid, string plainName, FirstPersonFlag slotMask, FormKey armaKey,
@@ -670,6 +737,8 @@ static class PowerArmorPort
             Priority = 10,
             Rank = 0,
             PerkConditionTabCount = 1,
+            // Every entry-point entry in Starfield.esm carries its entry id field; ours was written without one.
+            PerkEntryID = 0,
         });
         noFallPerk.Ranks.Add(nfRank);
         mod.Perks.Add(noFallPerk);
@@ -792,6 +861,7 @@ static class PowerArmorPort
 
         var problems = new List<string>();
         void Need(bool ok, string msg) { if (!ok) problems.Add(msg); }
+        string raceShape = "none", armsShape = FirstPersonArmsNone;
 
         // --- A. Main Add-Only Plugin checks (D-RULE-12 change 3 / check.md A1) ---
         var portMasters = port.ModHeader.MasterReferences.Select(m => m.Master).ToList();
@@ -872,6 +942,23 @@ static class PowerArmorPort
             Need(race.Skin.FormKey == Own(SkinId), "RACE.Skin != FO4SF_PASkin");
             Need(race.ArmorRace.FormKey == humanRace.FormKey, "RACE.ArmorRace != HumanRace");
             Need(race.ImpactMaterialType.FormKey == Sf(MetalActorLargeMatId), "RACE.ImpactMaterialType != MaterialActorMetalLarge");
+            // Sub-graphs: one of two whole shapes, never a mix (fix2). "own": the copy of HumanRace's blocks, no
+            // template race. "template": HumanRace named as template and not one block of its own.
+            var tmplRace = race.SubgraphTemplateRace.FormKeyNullable;
+            bool hasTemplate = tmplRace is { } tk && !tk.IsNull;
+            int ownBlocks = race.Subgraphs.Count;
+            int humanBlocks = humanRace.Subgraphs.Count;
+            if (hasTemplate)
+            {
+                raceShape = RaceSubgraphsTemplate;
+                Need(tmplRace == humanRace.FormKey, $"RACE sub-graph template race is {Hex(tmplRace)}, not HumanRace");
+                Need(ownBlocks == 0, $"RACE names a template race and still holds {ownBlocks} sub-graph block(s) of its own");
+            }
+            else
+            {
+                raceShape = RaceSubgraphsOwn;
+                Need(ownBlocks == humanBlocks, $"RACE holds {ownBlocks} sub-graph block(s), HumanRace {humanBlocks}, and names no template race");
+            }
         }
 
         var ownArmas = port.ArmorAddons.ToDictionary(a => a.FormKey);
@@ -917,10 +1004,46 @@ static class PowerArmorPort
             ulong bits = (ulong)(p.FirstPersonFlags ?? 0);
             Need(bits != 0 && (combinedSlots & bits) == 0, $"{p.EditorID} slot mask overlaps");
             combinedSlots |= bits;
-            Need(p.Armatures?.Count == 1 && p.Armatures[0].ArmorAddon.FormKey == Own(armaId), $"{p.EditorID} wrong ARMA binding");
+            // The frame may carry a second addon, its first-person hands (fix2); every other piece has one addon.
+            bool frameGloves = isFrame && p.Armatures?.Count == 2 && p.Armatures[1].ArmorAddon.FormKey == Own(PaFrameGlovesArmaId);
+            Need((p.Armatures?.Count == 1 || frameGloves) && p.Armatures![0].ArmorAddon.FormKey == Own(armaId), $"{p.EditorID} wrong ARMA binding");
             if (ownArmas.TryGetValue(Own(armaId), out var aa))
+            {
                 Need(string.Equals(aa.WorldModel?.Male?.File?.GivenPath, nifRel, StringComparison.OrdinalIgnoreCase),
                     $"{aa.EditorID} WorldModel != {nifRel}");
+                bool hasFirst = aa.FirstPersonModel?.Male?.File?.GivenPath is { Length: > 0 };
+                if (!isFrame)
+                    Need(!hasFirst, $"{aa.EditorID} has a first-person model (only the frame has one, as in Fallout 4)");
+                else if (hasFirst || frameGloves)
+                {
+                    // Arms are whole or absent: a sleeve without hands (or hands without a sleeve) is a fault.
+                    armsShape = FirstPersonArmsSpacesuit;
+                    Need(hasFirst, "frame addon has no first-person model but the frame carries first-person hands");
+                    Need(frameGloves, "frame addon has a first-person model but the frame carries no first-person hands addon");
+                    Need(aa.FirstPersonModel?.Female?.File?.GivenPath is { Length: > 0 }, "frame addon lacks the female first-person model");
+                    if (frameGloves && ownArmas.TryGetValue(Own(PaFrameGlovesArmaId), out var ga))
+                    {
+                        Need(ga.FirstPersonModel?.Male?.File?.GivenPath is { Length: > 0 } && ga.FirstPersonModel?.Female?.File?.GivenPath is { Length: > 0 },
+                            $"{ga.EditorID} lacks a first-person model");
+                        Need(ga.Race.FormKey == humanRace.FormKey && ga.AdditionalRaces.Any(r => r.FormKey == Own(RaceId)),
+                            $"{ga.EditorID} does not serve both HumanRace and FO4SF_PARace");
+                    }
+                    else if (frameGloves)
+                        Need(false, "frame names a first-person hands addon that is not in the plugin");
+                }
+            }
+        }
+
+        // --- Fall damage perk: one entry, falling damage set to 0, shaped like Starfield's own entries (fix2) ---
+        var nfPerk = port.Perks.FirstOrDefault(pk => pk.FormKey == Own(NoFallPerkId));
+        Need(nfPerk?.EditorID == NoFallPerkEdid, $"missing PERK {NoFallPerkEdid}");
+        if (nfPerk != null)
+        {
+            var fx = nfPerk.Ranks.SelectMany(r => r.Effects).OfType<IPerkEntryPointModifyValueGetter>().ToList();
+            Need(fx.Count == 1 && fx[0].EntryPoint == APerkEntryPointEffect.EntryType.ModFallingDamage &&
+                 fx[0].Modification == PerkEntryPointModifyValue.ModificationType.Set && fx[0].Value == 0f,
+                "fall perk is not exactly one 'falling damage = 0' entry");
+            Need(fx.Count == 1 && fx[0].PerkEntryID != null, "fall perk entry has no entry id field (every Starfield entry has one)");
         }
 
         // --- System 3: HUD Hand-Off AVIFs + Global ---
@@ -997,6 +1120,7 @@ static class PowerArmorPort
 
         Console.WriteLine($"checked {Path.GetFileName(portPath)} (0 overrides, {port.EnumerateMajorRecords().Count()} NEW records) + " +
                           $"{Path.GetFileName(dfobPath)} ({allDfobRecs.Count} DFOB overrides)");
+        Console.WriteLine($"shape race_subgraphs={raceShape} first_person_arms={armsShape}");
         foreach (var p in problems) Console.WriteLine("FAIL  " + p);
         Console.WriteLine(problems.Count == 0 ? "all checks pass" : $"{problems.Count} problem(s)");
         return problems.Count == 0 ? 0 : 1;
@@ -1041,6 +1165,13 @@ static class PowerArmorPort
 
         var hrace = new Race(Sf(0x00347D), Release) { EditorID = HumanRaceEdid };
         hrace.BodyPartData.SetTo(hbptd.FormKey);
+        // Two synthetic sub-graph blocks, so the "own" and "template" race shapes differ in the fixture too.
+        for (int i = 0; i < 2; i++)
+        {
+            var sg = new Subgraph { BehaviorGraph = $"Synthetic\\Graph{i}.agx" };
+            sg.AnimationPaths.Add($"Synthetic\\Animations\\Set{i}");
+            hrace.Subgraphs.Add(sg);
+        }
         mod.Races.Add(hrace);
 
         var aaNaked = new ArmorAddon(Sf(0x000D65), Release) { EditorID = NakedBodyArmaEdid };
@@ -1049,6 +1180,25 @@ static class PowerArmorPort
         var aaBody = new ArmorAddon(Sf(0x0030A5), Release) { EditorID = "AA_Mark1_Body" };
         aaBody.Race.SetTo(hrace.FormKey);
         mod.ArmorAddons.Add(aaBody);
+        GenderedItem<Model?> Models(string stem) => new(
+            new Model { File = new AssetLink<StarfieldModelAssetType>($"Synthetic\\{stem}_M.nif") },
+            new Model { File = new AssetLink<StarfieldModelAssetType>($"Synthetic\\{stem}_F.nif") });
+        var aaSleeves = new ArmorAddon(Sf(0x0030B1), Release)
+        {
+            EditorID = Mark1BodyArmaEdid,
+            WorldModel = Models("Body"),
+            FirstPersonModel = Models("Body_1st"),
+        };
+        aaSleeves.Race.SetTo(hrace.FormKey);
+        mod.ArmorAddons.Add(aaSleeves);
+        var aaGloves = new ArmorAddon(Sf(0x0030B2), Release)
+        {
+            EditorID = SpacesuitGlovesArmaEdid,
+            WorldModel = Models("Gloves_Low"),
+            FirstPersonModel = Models("Gloves"),
+        };
+        aaGloves.Race.SetTo(hrace.FormKey);
+        mod.ArmorAddons.Add(aaGloves);
 
         ExtendedList<ArmorAddonModel> OneAddon(FormKey k) => new() { new ArmorAddonModel { ArmorAddon = new FormLinkNullable<IArmorAddonGetter>(k) } };
         mod.Armors.Add(new Armor(Sf(0x000D64), Release) { EditorID = SkinNakedEdid, Race = new FormLinkNullable<IRaceGetter>(hrace.FormKey), Armatures = OneAddon(aaNaked.FormKey) });
@@ -1141,7 +1291,46 @@ static class PowerArmorPort
                 throw new Refusal("selftest failed: companion patch with 3/4 DFOBs was not rejected");
         }
 
-        Console.WriteLine("selftest pass: add-only main ESM, exact 4-DFOB companion ESM, raw BPTD 0x2EF..0x388 incl. feet, and 3 broken-copy rejections verified");
+        // fix2: the "template" race shape builds and checks clean too.
+        var outB = Path.Combine(scratchDir, "out-template");
+        if (Build(sfPath, outB, DefaultControlEdid, RaceSubgraphsTemplate, FirstPersonArmsSpacesuit) != 0)
+            throw new Refusal("selftest template-race build failed");
+        var portB = Path.Combine(outB, PortPlugin.FileName);
+        if (Check(portB, Path.Combine(outB, DfobPlugin.FileName), sfPath, DefaultControlEdid) != 0)
+            throw new Refusal("selftest template-race check failed");
+
+        // Broken-copy 4: template race named AND own sub-graph blocks kept (a mix of the two shapes) -> MUST FAIL
+        var bad4 = Path.Combine(scratchDir, "bad-race-mix");
+        {
+            var mut = StarfieldMod.CreateFromBinary(portPath, Release, new BinaryReadParameters { MasterFlagsLookup = styles });
+            mut.Races.First().SubgraphTemplateRace.SetTo(Sf(0x00347D));
+            WritePlugin(mut, bad4, SfEsm);
+            if (Check(Path.Combine(bad4, PortPlugin.FileName), dfobPath, sfPath, DefaultControlEdid) == 0)
+                throw new Refusal("selftest failed: a race with a template race and its own sub-graph blocks was not rejected");
+        }
+
+        // Broken-copy 5: own shape with the sub-graph blocks dropped and no template race -> MUST FAIL
+        var bad5 = Path.Combine(scratchDir, "bad-race-empty");
+        {
+            var mut = StarfieldMod.CreateFromBinary(portPath, Release, new BinaryReadParameters { MasterFlagsLookup = styles });
+            mut.Races.First().Subgraphs.Clear();
+            WritePlugin(mut, bad5, SfEsm);
+            if (Check(Path.Combine(bad5, PortPlugin.FileName), dfobPath, sfPath, DefaultControlEdid) == 0)
+                throw new Refusal("selftest failed: a race with no sub-graph block and no template race was not rejected");
+        }
+
+        // Broken-copy 6: the frame's first-person sleeve without its hands addon -> MUST FAIL
+        var bad6 = Path.Combine(scratchDir, "bad-arms-half");
+        {
+            var mut = StarfieldMod.CreateFromBinary(portPath, Release, new BinaryReadParameters { MasterFlagsLookup = styles });
+            var frame = mut.Armors.First(a => a.FormKey == Own(FrameArmorId));
+            frame.Armatures.RemoveAt(1);
+            WritePlugin(mut, bad6, SfEsm);
+            if (Check(Path.Combine(bad6, PortPlugin.FileName), dfobPath, sfPath, DefaultControlEdid) == 0)
+                throw new Refusal("selftest failed: a first-person sleeve without hands was not rejected");
+        }
+
+        Console.WriteLine("selftest pass: add-only main ESM, exact 4-DFOB companion ESM, raw BPTD 0x2EF..0x388 incl. feet, both race sub-graph shapes, first-person arms, and 6 broken-copy rejections verified");
         return 0;
     }
 }
