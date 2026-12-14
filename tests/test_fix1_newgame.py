@@ -231,6 +231,72 @@ class Fault2FadeInAndLoadingMenuTests(ArrivalHarness):
         self.ns["CompleteLandingFadeIn"](self.player, "guard")   # timer 5: the close was never reported for 2 s
         self.assertIn("fade_in", self.kinds())
 
+    def test_a_second_call_that_fades_in_during_the_rise_start_is_not_followed_by_a_second_fade_in(self):
+        """Second reader: the rise start makes game calls; timer 1's landing check can come in at each of them, find
+        the fade in due and ask for it. The first call must then stop: one fade in, one beat start, one gap line."""
+        self.at_the_top()
+        self.ns["surfaceCogRisePending"] = True
+        play_rise = self.ns["PlaySurfaceCogRise"]
+        inner = []
+
+        def slow_rise(player):
+            play_rise(player)
+            self.now += 0.4                                   # the rise start took long (busy script engine) ...
+            self.ns["CheckLanding"](player)                   # ... and timer 1's pass came in meanwhile
+            inner.append(self.kinds().count("fade_in"))
+            self.now += 0.05
+
+        self.ns["PlaySurfaceCogRise"] = slow_rise
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        self.assertEqual(inner, [1], "the pass that came in asked for the fade in (nothing held it)")
+        self.assertEqual(self.kinds().count("fade_in"), 1, "and the first call did not ask again")
+        self.assertEqual(len([t for t in self.traces if t.startswith("arrival beat begin")]), 1, self.traces)
+        self.assertEqual(len([t for t in self.traces if t.startswith("ascent gap_ms=")]), 1, self.traces)
+        self.assertEqual(self.ns["arrivalBeatStartedAt"], self.now - 0.05, "the beat keeps its first start")
+        self.assertTrue(any(t.startswith("story_fade first call ends: answered meanwhile") for t in self.traces))
+
+    def test_on_a_later_ride_timer_1_also_carries_the_held_fade_in_and_its_safety(self):
+        """Second reader: at stage 200 CheckLanding never runs. Without timer 14 (lost, late) the black of a later
+        ride up must still lift: timer 1's release check asks for the held fade in as well."""
+        self.at_the_top()
+        self.ns.update(firstExitSurfaceRiseDone=True, laterSurfaceAscent=True, surfaceCogRisePending=False)
+        self.ns["AdvanceTo"](200)
+        self.menu(True)
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        self.ns.update(liftPairActive=False, liftPairTransferPending=False, surfaceMovedAt=0.0, surfaceCogRising=False,
+                       interiorLiftDescending=False)
+        self.now += 3.0
+        self.ns["ReleaseLiftHoldAfterLaterRide"]()            # no timer 14 fires in this test
+        self.assertNotIn("fade_in", self.kinds())
+        self.assertTrue(self.held())
+        self.now += 3.1                                       # past LandingFadeLoadingWait
+        self.ns["ReleaseLiftHoldAfterLaterRide"]()
+        self.assertIn("fade_in", self.kinds())
+        self.assertTrue(any(t.startswith("story_fade release why=safety_timer") for t in self.traces), self.traces)
+        self.now += 1.0
+        self.ns["ReleaseLiftHoldAfterLaterRide"]()
+        self.assertFalse(self.held(), "and the next pass frees the player")
+
+    def test_a_pass_that_decided_to_hold_asks_for_no_black_after_another_pass_has_faded_in(self):
+        """Second reader: a pass decides "hold" just before the close has settled and writes its log line; the
+        settle timer's pass comes in during that call and fades in. A black frame asked after that would stay."""
+        self.at_the_top()
+        self.menu(False)
+        self.now += 0.29
+        plain = self.ns["Trace"]
+
+        def trace(msg):
+            plain(msg)
+            if str(msg).startswith("story_fade held why=loading_menu_just_closed"):
+                self.now += 0.05
+                self.ns["HandleLandingFadeTimer"]()           # timer 14: the close has settled now
+        self.ns["Trace"] = trace
+        self.ns["CompleteLandingFadeIn"](self.player, "loading_close")
+        kinds = self.kinds()
+        self.assertEqual(kinds.count("fade_in"), 1)
+        self.assertNotIn("black_hold", kinds[kinds.index("fade_in"):], "no black is asked after the fade in")
+        self.assertNotIn(("timer_start", 14, 0.1), self.log[[e[0] for e in self.log].index("fade_in"):])
+
     def test_a_failed_ride_a_new_move_and_a_load_drop_a_held_fade_in(self):
         psc = read(PSC)
         self.assertIn("ResetLandingFadeHold(why)", body_of(psc, "ResetArrivalBeat"))

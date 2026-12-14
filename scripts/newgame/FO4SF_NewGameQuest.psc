@@ -2848,7 +2848,10 @@ Function ReleaseLiftHoldAfterLaterRide()
         return
     endif
     if landingFadePrepared && !surfaceFadeInDone
-        return                                               ; fix1: the black has not lifted yet (a loading menu is still up)
+        ; fix1: the black has not lifted yet (a loading menu is still up). Second reader: CheckLanding never runs at
+        ; stage 200, so on a later ride timer 14 alone would carry the held fade in and its 6 s safety; timer 1 asks too.
+        CompleteLandingFadeIn(Game.GetPlayer(), landingFadePath)
+        return
     endif
     if ArrivalBeatHolding()
         return
@@ -4412,6 +4415,14 @@ Function CompleteLandingFadeIn(Actor player, string path)
             surfaceCogRisePending = false
             PlaySurfaceCogRise(player)
         endif
+        ; fix1 second reader. DON'T REPEAT: the build before fix1 set surfaceFadeInDone as its first line, so a second
+        ; call could never get past the top. The rise start above makes game calls, and at every one of them timer 1's
+        ; landing check or timer 14 may come into this function, find the fade in due and ask for it. This call must
+        ; then not ask a second time (a second beat start, a second "ascent gap_ms" line that reads 0).
+        if surfaceFadeInDone || !landingFadePrepared
+            Trace("story_fade first call ends: answered meanwhile done=" + surfaceFadeInDone + " prepared=" + landingFadePrepared)
+            return
+        endif
         fadeNow = Utility.GetCurrentRealTime()
     endif
     float fadeHeldFor = fadeNow - landingFadeHeldAt
@@ -4440,6 +4451,9 @@ Function CompleteLandingFadeIn(Actor player, string path)
             if landingFadeHoldWhy != holdWhy
                 landingFadeHoldWhy = holdWhy                 ; one line each time the reason changes, not one per pass
                 Trace("story_fade held why=" + holdWhy + " path=" + landingFadePath + " loading_menu_open=" + loadingMenuOpen + " held_s=" + fadeHeldFor + " safety_s=" + LandingFadeLoadingWait)
+                if surfaceFadeInDone || !landingFadePrepared
+                    return                                   ; fix1 second reader: another pass faded in during the log call: no black after it
+                endif
             endif
             FO4SF_Placement.HoldPlainBlackFrame()
             StartTimer(fadeAgainIn, 14)
