@@ -3395,9 +3395,6 @@ Function SpawnS7Wave(Actor player)
         Trace("s7 wave spawned=0 failed=true reason=no_street_raider_to_copy")
         return
     endif
-    float px = player.GetPositionX()
-    float py = player.GetPositionY()
-    float pz = player.GetPositionZ()
     int i = 0
     while i < S7WaveSize && i < 3
         Actor src = Raiders[i % Raiders.Length]
@@ -3409,10 +3406,13 @@ Function SpawnS7Wave(Actor player)
         if wbase != None
             w = player.PlaceAtMe(wbase, 1, False, True, True, None, None, False) as Actor
         endif
+        string put = "not_made"
         if w != None
-            float tx = S7WaveX + 3.0 * i
-            float ty = S7WaveY + 2.0 * i
-            w.MoveTo(player, tx - px, ty - py, S7WaveZ + 0.3 - pz, False, False)
+            ; Through the shared placement rule (the only moves this script makes), so it is refused and logged
+            ; the same way as every other placement.
+            put = PlaceAt(w, "WaveRaider", S7WaveX + 3.0 * i, S7WaveY + 2.0 * i, S7WaveZ + 0.3, player, "s7_wave", "in the street", False, True)
+        endif
+        if w != None && (put == "placed" || put == "at spot")
             w.EnableNoWait(False)
             ArmRaiderForCombat(w, 200 + i)
             EquipBalancedRaiderSidearm(w, i)
@@ -3421,7 +3421,12 @@ Function SpawnS7Wave(Actor player)
             Trace("s7 wave raider " + i + " placed at " + w.GetPositionX() + " " + w.GetPositionY() + " " + w.GetPositionZ() + " cell=" + w.GetParentCell())
         else
             bool baseFound = wbase != None
-            Trace("s7 wave raider " + i + " not_made base_found=" + baseFound)
+            if w != None
+                ; never leave a copy standing where it was made (on the player's own spot)
+                w.DisableNoWait(False)
+                w.Delete()
+            endif
+            Trace("s7 wave raider " + i + " not_made base_found=" + baseFound + " place=" + put)
         endif
         i += 1
     endwhile

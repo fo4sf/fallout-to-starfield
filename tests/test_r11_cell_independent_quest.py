@@ -321,6 +321,9 @@ class _FakeActor:
     def DisableNoWait(self, _fade: bool = False) -> None:
         self.disabled = True
 
+    def Delete(self) -> None:
+        self.deleted = True
+
     def GetEquippedWeapon(self, _index: int = 0):
         return getattr(self, "weapon", None)
 
