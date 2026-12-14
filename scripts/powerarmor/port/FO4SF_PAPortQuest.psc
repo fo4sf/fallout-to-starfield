@@ -165,6 +165,32 @@ InputEnableLayer PressLayer = None
 float PressStartedAt = 0.0
 float ReentryHoldUntil = 0.0
 
+; ---------------------------------------------------------------- leaving the suit (fix1, 14 Dec; PARITY.md PA-05, PA-07)
+; DON'T REPEAT
+;   1. The 13 Dec owner run ended in the suit: RequestExitGlobal existed and nothing called it. An exit nobody can
+;      reach is no exit. Three ways in now, all ending in the one guarded ExitSuit:
+;        a. a native caller runs the global function FO4SF_PAPortQuest.RequestExitGlobal (no arguments; the same
+;           static call FO4SFCombat.dll makes for its keys);
+;        b. a native caller that cannot run a script sets this plugin's global 0x815 to EXIT_REQUEST_GLOB (2.0);
+;           the script reads it four times a second while in the suit and puts it back to 1.0;
+;        c. no plugin at all: the player takes the "Power Armor Frame" item off in the inventory.
+;   2. A request that arrives while a press or an entry is under way is kept for EXIT_REQ_TTL_S and tried again;
+;      after that it is dropped with a line, never run late.
+;   3. After a load the suit is put back on only when the script itself says the player was in it. The race alone
+;      no longer counts when the player had left by choice (the load finishes the exit instead).
+float EXIT_REQUEST_GLOB = 2.0
+float EXIT_REQ_TTL_S = 3.0
+float EXIT_WATCH_S = 0.25
+float ITEM_EXIT_GRACE_S = 5.0
+int TIMER_EXIT_REQ = 6
+int TIMER_EXIT_WATCH = 7
+bool ExitRequested = false
+float ExitRequestedAt = 0.0
+string ExitRequestHow = ""
+bool ExitWaitLogged = false
+float EnteredAt = 0.0
+bool LeftSuitByChoice = false
+
 ; ---------------------------------------------------------------- init & logging
 
 Event OnQuestInit()
@@ -290,7 +316,9 @@ Function HudHandOffEnter(Actor p, string reason)
     if gSup != None
         gSup.SetValue(1.0)
     endif
-    Trace("hud_handoff state=active reason=" + reason + " swf=Interface/PowerArmorHUDMenu.swf sf_hud_suppressed=true charge=" + GetOwnAv(p, FusionChargeAvId) + " cores=" + cnt)
+    ; The global is only a request: nothing reads it yet (13 Dec pictures show Starfield's own bars), so the line
+    ; no longer says "suppressed".
+    Trace("hud_handoff state=active reason=" + reason + " swf=Interface/PowerArmorHUDMenu.swf sf_hud_suppress_requested=true sf_hud_reader=none charge=" + GetOwnAv(p, FusionChargeAvId) + " cores=" + cnt)
 EndFunction
 
 Function HudHandOffSync(Actor p, string reason)
@@ -559,6 +587,7 @@ Function Step10NativeEnter(Actor p)
     if paRace != None && p.GetRace() == paRace
         InSuit = true
         FallbackMode = false
+        NoteEntered()
         ApplyNoFallPerk(p, true)
         if GetOwnAv(p, FusionChargeAvId) <= 0.0
             SwapOrDepleteCore(p, "native_enter")
@@ -612,39 +641,156 @@ bool Function ExitSuit(Actor p, string reason)
         FallbackMode = false
     endif
     InSuit = false
+    LeftSuitByChoice = true
+    ExitRequested = false
+    CancelTimer(TIMER_EXIT_REQ)
+    CancelTimer(TIMER_EXIT_WATCH)
     ApplyNoFallPerk(p, false)
     ClearDepletedPenalty(p)
     HudHandOffExit(p, reason)
     ReentryHoldUntil = Utility.GetCurrentRealTime() + REENTRY_HOLD_S
     TransitionBusy = false
-    Trace("exit_complete reason=" + reason + " frame=" + Id(ActiveFrameRef) + " charge_kept=" + GetOwnAv(p, FusionChargeAvId) + " reentry_hold_s=" + REENTRY_HOLD_S)
+    Trace("exit_complete reason=" + reason + " frame=" + Id(ActiveFrameRef) + " race=" + Id(p.GetRace()) + " charge_kept=" + GetOwnAv(p, FusionChargeAvId) + " reentry_hold_s=" + REENTRY_HOLD_S)
     return true
 EndFunction
 
 Function LeaveFrameBehind(Actor p)
-    {Stand the frame EXIT_STEP_BACK m behind the player, facing the way the player faces, and switch it back on.}
-    if p == None || ActiveFrameRef == None
+    {Stand the frame EXIT_STEP_BACK m behind the player, facing the way the player faces, and switch it back on.
+     A frame that was lost (None after an old save, or deleted) is made again: the player never loses the armor.}
+    if p == None
         return
+    endif
+    string src = "entered"
+    if ActiveFrameRef == None
+        ActiveFrameRef = RoofFrameRef
+        src = "roof_frame"
+    endif
+    if ActiveFrameRef == None
+        Form frameBase = Own(FrameFurnNoCoreId)
+        if frameBase != None
+            ActiveFrameRef = p.PlaceAtMe(frameBase, 1, true, true, false, None, None, false)
+        endif
+        src = "placed_new"
+        if ActiveFrameRef == None
+            Trace("frame_left failed reason=no_frame_and_placeatme_none")
+            return
+        endif
+        RoofFrameRef = ActiveFrameRef
+        RoofFramePlaced = true
     endif
     float h = p.GetAngleZ()
     float bx = -Math.sin(h) * EXIT_STEP_BACK
     float by = -Math.cos(h) * EXIT_STEP_BACK
     ActiveFrameRef.MoveTo(p, bx, by, 0.0, true, false)
+    if IsWorldFrame(ActiveFrameRef)
+        AdoptWorldFrame(ActiveFrameRef)
+    endif
     ActiveFrameRef.EnableNoWait()
-    Trace("frame_left ref=" + Id(ActiveFrameRef) + " behind_m=" + EXIT_STEP_BACK + " heading=" + h + " offset=" + bx + "," + by)
+    Trace("frame_left ref=" + Id(ActiveFrameRef) + " src=" + src + " behind_m=" + EXIT_STEP_BACK + " heading=" + h + " offset=" + bx + "," + by)
 EndFunction
 
 bool Function RequestExit(string how)
-    {Entry point for whatever reads the held use key (not readable from a script; see PARITY.md PA-05).}
-    return ExitSuit(Game.GetPlayer(), "request_" + how)
+    {Every way out comes through here (the held use key read by a plugin, the global 0x815, the frame item taken
+     off, a test). True when the player left the suit in this call. A request made while a press or an entry is
+     under way is kept and tried again for EXIT_REQ_TTL_S by its own timer and by the 1 s check.}
+    if !InSuit
+        Trace("exit_request how=" + how + " accepted=false reason=not_in_suit press=" + PressPhase)
+        return false
+    endif
+    ExitRequested = true
+    ExitRequestHow = how
+    ExitRequestedAt = Utility.GetCurrentRealTime()
+    ExitWaitLogged = false
+    Trace("exit_request how=" + how + " accepted=true busy=" + TransitionBusy + " press=" + PressPhase)
+    return ServiceExitRequest("direct")
+EndFunction
+
+bool Function ServiceExitRequest(string via)
+    {Run a kept exit request if it can run now. Dropped (with a line) when it is older than EXIT_REQ_TTL_S, when
+     the clock ran backwards (a load), or when the player is no longer in the suit.}
+    if !ExitRequested
+        return false
+    endif
+    float age = Utility.GetCurrentRealTime() - ExitRequestedAt
+    if !InSuit || age > EXIT_REQ_TTL_S || age < 0.0
+        ExitRequested = false
+        CancelTimer(TIMER_EXIT_REQ)
+        Trace("exit_request dropped how=" + ExitRequestHow + " via=" + via + " age_s=" + age + " inpa=" + InSuit + " ttl_s=" + EXIT_REQ_TTL_S)
+        return false
+    endif
+    if TransitionBusy || PressPhase != 0
+        if !ExitWaitLogged
+            ExitWaitLogged = true
+            Trace("exit_request waiting how=" + ExitRequestHow + " busy=" + TransitionBusy + " press=" + PressPhase)
+        endif
+        StartTimer(EXIT_WATCH_S, TIMER_EXIT_REQ)
+        return false
+    endif
+    ExitRequested = false
+    CancelTimer(TIMER_EXIT_REQ)
+    return ExitSuit(Game.GetPlayer(), "request_" + ExitRequestHow)
 EndFunction
 
 Function RequestExitGlobal() Global
-    {No-argument global form of RequestExit, for a native caller that can only run global functions.}
+    {No-argument global form of RequestExit, for a native caller that can only run global functions (a static
+     call by script name "FO4SF_PAPortQuest", function "RequestExitGlobal", no arguments). It reads nothing
+     itself: it finds the quest (FO4SFPowerArmorPort.esm 0x803) and hands over; every test is in RequestExit.}
     FO4SF_PAPortQuest q = Game.GetFormFromFile(0x000803, "FO4SFPowerArmorPort.esm") as FO4SF_PAPortQuest
     if q != None
         q.RequestExit("held_use_key")
+    else
+        Debug.Trace("FO4SFPAPORT exit_request how=held_use_key accepted=false reason=quest_not_found")
     endif
+EndFunction
+
+Function WatchExitGlobal(Actor p)
+    {Way b: a native caller that cannot run a script writes EXIT_REQUEST_GLOB into this plugin's global 0x815
+     (the "HUD suppress" global: 1.0 in the suit, 0.0 out of it, read by nothing else). Read here four times a
+     second while in the suit; put back to 1.0 at once so one hold is one request.}
+    if !InSuit
+        return
+    endif
+    GlobalVariable g = Own(HudSuppressSfGlobId) as GlobalVariable
+    if g == None
+        return
+    endif
+    if g.GetValue() >= EXIT_REQUEST_GLOB
+        g.SetValue(1.0)
+        RequestExit("held_use_key_global")
+    endif
+EndFunction
+
+Function HandleFrameItemOff(Actor p, Form akBaseObject)
+    {Way c, no plugin needed: the player takes the Power Armor Frame item off in the inventory (or puts on
+     something that takes its place). Only the frame counts, never a single piece (Fallout 4 pieces come off and
+     break without ending the suit). Not in the first ITEM_EXIT_GRACE_S after an entry or a load (the game takes
+     things off and on by itself then), and only when the frame really is off when this runs.}
+    if p == None || akBaseObject == None || !InSuit || !FallbackMode || TransitionBusy || PressPhase != 0
+        return
+    endif
+    Form frameItem = Own(FrameArmorId)
+    if frameItem == None || akBaseObject != frameItem
+        return
+    endif
+    float age = Utility.GetCurrentRealTime() - EnteredAt
+    if age >= 0.0 && age < ITEM_EXIT_GRACE_S
+        Trace("frame_item_off ignored reason=grace age_s=" + age)
+        return
+    endif
+    if p.IsEquipped(frameItem)
+        Trace("frame_item_off ignored reason=still_equipped")
+        return
+    endif
+    RequestExit("frame_item_unequipped")
+EndFunction
+
+Function LogWeaponState(Actor p, string when)
+    {One line for the next run's score of "weapons in the suit": what the game says is in the hands.}
+    if p == None
+        return
+    endif
+    Weapon w = p.GetEquippedWeapon()
+    Trace("weapon_state when=" + when + " inpa=" + InSuit + " weapon=" + Id(w) + " drawn=" + p.IsWeaponDrawn() + " race=" + Id(p.GetRace()))
 EndFunction
 
 Function Step40AddOnlyFallbackEnter(Actor p)
@@ -689,6 +835,7 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     endif
     InSuit = true
     FallbackMode = true
+    NoteEntered()
     ; The frame being entered: the pressed world frame when there is one, else the test cell's.
     ActiveFrameRef = PendingEnterFrame
     PendingEnterFrame = None
@@ -704,7 +851,17 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     TransitionBusy = false
     StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)
     Reading("now", 40)
+    LogWeaponState(p, "entered")
     StartTimer(SETTLE_S, TIMER_SETTLE + 40)
+EndFunction
+
+Function NoteEntered()
+    {Bookkeeping common to every entry: the player is in by choice, item events are ignored for a moment, no old
+     exit request survives, and the global 0x815 watch (way b) starts.}
+    LeftSuitByChoice = false
+    ExitRequested = false
+    EnteredAt = Utility.GetCurrentRealTime()
+    StartTimer(EXIT_WATCH_S, TIMER_EXIT_WATCH)
 EndFunction
 
 Function Step50StationCheck(Actor p)
@@ -1039,6 +1196,7 @@ Function HandleMinigunPress(ObjectReference prop)
     p.AddItem(gun, 1, true)
     p.EquipItem(gun, false, true)
     Trace("minigun_taken rounds=" + MINIGUN_AMMO + " ammo_ok=" + (roundsForm != None) + " equipped=" + p.IsEquipped(gun))
+    LogWeaponState(p, "minigun_taken")
     NotifyMission("OnMinigunTaken")
 EndFunction
 
@@ -1078,9 +1236,15 @@ Event Actor.OnItemUnequipped(Actor akSender, Form akBaseObject, ObjectReference 
         SavedWornGear[SavedWornCount] = akBaseObject
         SavedWornCount += 1
     endif
+    HandleFrameItemOff(Game.GetPlayer(), akBaseObject)
 EndEvent
 
 Event Actor.OnItemEquipped(Actor akSender, Form akBaseObject, ObjectReference akReference)
+    ; One line per weapon put in the hands while in the suit (13 Dec: the picture kept the minigun after the
+    ; musket was equipped; this shows whether the game told the script about the change).
+    if InSuit && !TransitionBusy && (akBaseObject as Weapon) != None
+        LogWeaponState(Game.GetPlayer(), "weapon_equipped")
+    endif
 EndEvent
 
 Event Actor.OnSit(Actor akSender, ObjectReference akFurniture)
@@ -1116,15 +1280,38 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
     ; A press cut short by a save or a load must never leave the controls off: free them; the player presses again.
     ReleasePress("reload")
     PendingEnterFrame = None
+    ; A request kept from before the load must not run now; item events right after a load are the game's own.
+    ExitRequested = false
+    CancelTimer(TIMER_EXIT_REQ)
+    EnteredAt = Utility.GetCurrentRealTime()
     ; The real-time clock starts again with the game: a hold kept from the last session would block presses.
     ReentryHoldUntil = 0.0
     if RoofFrameRef != None
         AdoptWorldFrame(RoofFrameRef)
     endif
     Race paRace = Own(RaceId) as Race
-    if InSuit || (paRace != None && p.GetRace() == paRace)
+    bool raceIsPa = paRace != None && p.GetRace() == paRace
+    string loadWhy = "script_says_in"
+    if !InSuit && raceIsPa
+        if LeftSuitByChoice
+            ; The player had left the suit and the body did not follow (the race change had not landed when the
+            ; save was made). Finish the exit; never put the suit back on.
+            FinishExitAfterLoad(p)
+            raceIsPa = false
+            loadWhy = "left_by_choice_exit_finished"
+        else
+            ; The script never saw an exit and the body is in the armor race: a save from before this state
+            ; existed. Take the body's word.
+            loadWhy = "race_only_no_exit_seen"
+        endif
+    elseif !InSuit
+        loadWhy = "script_says_out"
+    endif
+    Trace("reload_decision inpa_saved=" + InSuit + " race_is_pa=" + raceIsPa + " left_by_choice=" + LeftSuitByChoice + " why=" + loadWhy)
+    if InSuit || raceIsPa
         InSuit = true
         RecordingWorn = false
+        StartTimer(EXIT_WATCH_S, TIMER_EXIT_WATCH)
         if FallbackMode
             EquipAllPaPieces(p, false)
         endif
@@ -1140,9 +1327,33 @@ Event Actor.OnPlayerLoadGame(Actor akSender)
     Trace("reload_sync inpa=" + InSuit + " hud=" + HudActive + " fallback=" + FallbackMode + " charge=" + GetOwnAv(p, FusionChargeAvId) + " race=" + Id(p.GetRace()) + " slow_walk=" + DepletedPenaltyApplied)
 EndEvent
 
+Function FinishExitAfterLoad(Actor p)
+    {The body half of an exit that the save caught unfinished: pieces off, own race back. The frame is not moved
+     (it was stood behind the player when the exit ran).}
+    if p == None
+        return
+    endif
+    RemoveAllPaPieces(p)
+    if OrigRace != None && p.GetRace() != OrigRace
+        p.SetRace(OrigRace)
+    endif
+    RestorePriorOutfit(p)
+    FallbackMode = false
+    Trace("reload_exit_finished race=" + Id(p.GetRace()) + " orig_race=" + Id(OrigRace))
+EndFunction
+
 Event OnTimer(int aiTimerID)
     if aiTimerID == TIMER_STOP_RECORD
         RecordingWorn = false
+    elseif aiTimerID == TIMER_EXIT_REQ
+        ServiceExitRequest("timer")
+    elseif aiTimerID == TIMER_EXIT_WATCH
+        if InSuit
+            WatchExitGlobal(Game.GetPlayer())
+            if InSuit
+                StartTimer(EXIT_WATCH_S, TIMER_EXIT_WATCH)
+            endif
+        endif
     elseif aiTimerID == TIMER_POLL
         Poll()
         StartTimer(POLL_S, TIMER_POLL)
@@ -1179,6 +1390,12 @@ Function Poll()
         Trace("sit sitstate=" + sit + " distc=" + dc)
     endif
     CheckPressBackstop(p)
+    ; Second look at both exit channels, in case their own timers were lost (a load, a stopped timer).
+    ServiceExitRequest("poll")
+    if InSuit
+        WatchExitGlobal(p)
+        StartTimer(EXIT_WATCH_S, TIMER_EXIT_WATCH)
+    endif
     EnsureWorldFrames(p)
     KeepRoofRouteOpenWithoutStory(p)
 
