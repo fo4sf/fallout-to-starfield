@@ -13,6 +13,12 @@ Stages into --stage-dir (never touches the Starfield game folder or Plugins.txt)
   - SHA256.txt
 
 Hard-links converted PA assets from --reuse-assets-dir and --parig-assets-dir (0 extra bytes).
+
+fix2 (14 Dec 2026): the main archive also carries the armor race's weapon animation table
+(meshes\\animtextdata\\generatedsubgraphdata\\fo4sf_parace.txt), made at pack time from the game's own
+"Starfield - Animations.ba2" (--animations-ba2) or from a file (--race-table). --race-subgraphs table (default)
+refuses to pack without it; --race-subgraphs template (plugin built with the template race) refuses to pack with it.
+"main-archive" rebuilds only the main archive from an extracted pack root and freshly compiled scripts.
 """
 from __future__ import annotations
 
@@ -32,6 +38,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 from fo4sf.powerarmor import port_spec  # noqa: E402
+from fo4sf.powerarmor import race_subgraphs  # noqa: E402
 
 def _code_header(text_hdr: str) -> str:
     return (f"# {text_hdr}\n") if text_hdr else ""
@@ -113,6 +120,64 @@ def collect_nif_closure(root: pathlib.Path, nif_rel: str) -> Set[str]:
             if "fo4sf/" in norm:
                 found.add(norm)
     return found
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The armor race's weapon animation table (fix2, 14 Dec 2026).
+# fix1 put "fo4sf_parace.txt" into the archive by hand; a rebuild through this packer lost it, and with it every
+# gun's animation set in the suit. The packer now owns it: in mode "table" the archive is refused without it, in
+# mode "template" (the race reads HumanRace's sets through its template race) the archive is refused with it.
+# The table is Starfield's own data: it is read from the owner's game files at pack time and never kept in Git.
+# ---------------------------------------------------------------------------------------------------------------
+
+def read_race_table(mode: str, animations_ba2: str = "", race_table: str = "") -> "bytes | None":
+    """The table to pack for this mode, checked, or None. Raises ValueError with the reason when it must refuse."""
+    if animations_ba2 and race_table:
+        raise ValueError("give one of --animations-ba2 / --race-table, not both")
+    source = None
+    if race_table:
+        source = pathlib.Path(race_table).read_bytes()
+    elif animations_ba2:
+        from fo4sf.ba2 import Ba2
+        source = Ba2(str(animations_ba2)).read(race_subgraphs.archive_path(race_subgraphs.SOURCE_RACE_EDID))
+    return race_subgraphs.table_for_pack(mode, source)
+
+
+def place_race_table(pack_root: pathlib.Path, table: "bytes | None") -> "pathlib.Path | None":
+    """Write the table into the pack root under the name the game looks for. Refuses to replace a different one.
+    With table None it checks that no table lies in the pack root (a 'template' build must not ship one)."""
+    rel = race_subgraphs.archive_entry()
+    present = [p for p in pack_root.rglob("*") if p.is_file()
+               and p.relative_to(pack_root).as_posix().lower() == rel]
+    if table is None:
+        if present:
+            raise FileExistsError(f"mode=template but the pack root holds {present[0]}")
+        return None
+    if present:
+        if present[0].read_bytes() != table:
+            raise FileExistsError(f"Refusing to overwrite differing table {present[0]}")
+        return present[0]
+    # Reuse the pack root's own spelling of each folder (Archive2 packs what is on disk).
+    cur = pack_root
+    parts = rel.split("/")
+    for part in parts[:-1]:
+        have = [d.name for d in cur.iterdir() if d.is_dir() and d.name.lower() == part] if cur.is_dir() else []
+        cur = cur / (have[0] if have else part)
+        cur.mkdir(parents=True, exist_ok=True)
+    dst = cur / parts[-1]
+    dst.write_bytes(table)
+    return dst
+
+
+def archive_names(ba2_path: pathlib.Path) -> List[str]:
+    """Entry names of a packed archive, read back from the file (lower case, forward slashes)."""
+    from fo4sf.ba2 import Ba2
+    return sorted(n.replace("\\", "/").lower() for n in Ba2(str(ba2_path)).names)
+
+
+def pack_root_entries(pack_root: pathlib.Path) -> List[str]:
+    """Archive entry names (lower case, forward slashes) of every file under the pack root."""
+    return sorted(p.relative_to(pack_root).as_posix().lower() for p in pack_root.rglob("*") if p.is_file())
 
 
 def build_ba2(archive2_exe: pathlib.Path, root_dir: pathlib.Path, folders: List[str], out_ba2: pathlib.Path, fmt: str) -> None:
@@ -412,6 +477,21 @@ def stage_all(args: argparse.Namespace) -> int:
             raise FileNotFoundError(f"Missing converted PArig02 asset: {src}")
         link_counts[link_or_copy(src, pack_root / rel)] += 1
 
+    # 4b. The armor race's weapon animation table (mode "table"), or the check that none is packed ("template").
+    mode = getattr(args, "race_subgraphs", race_subgraphs.MODE_TABLE)
+    try:
+        table = read_race_table(mode, getattr(args, "animations_ba2", "") or "", getattr(args, "race_table", "") or "")
+    except ValueError as exc:
+        print("REFUSED: " + str(exc))
+        return 2
+    placed = place_race_table(pack_root, table)
+    problems = race_subgraphs.check_archive_names(pack_root_entries(pack_root), mode)
+    if problems:
+        print("REFUSED: " + "; ".join(problems))
+        return 2
+    print(f"race_subgraphs mode={mode} table={'none' if placed is None else placed} "
+          f"bytes={0 if table is None else len(table)}")
+
     # 5. Stage both ESMs (hard-link from build/plugins)
     for esm_name in (port_spec.PORT_PLUGIN, port_spec.DFOB_PLUGIN):
         link_counts[link_or_copy(plugins_dir / esm_name, stage_dir / esm_name)] += 1
@@ -501,10 +581,119 @@ def stage_all(args: argparse.Namespace) -> int:
     return 0
 
 
+def _copy_tree_no_junctions(src_root: pathlib.Path, dst_root: pathlib.Path, skip: Set[str]) -> int:
+    """Copy every file under src_root to dst_root (plain copies, never links), except entries named in skip
+    (lower case, forward slashes). A folder that is a junction or link is not entered."""
+    def is_link(path: str) -> bool:
+        if os.path.islink(path):
+            return True
+        attrs = getattr(os.stat(path, follow_symlinks=False), "st_file_attributes", 0)
+        return bool(attrs & 0x400)                       # Windows reparse point (junction)
+
+    copied = 0
+    for cur, dirs, files in os.walk(src_root):
+        dirs[:] = [d for d in dirs if not is_link(os.path.join(cur, d))]
+        for name in files:
+            src = pathlib.Path(cur) / name
+            rel = src.relative_to(src_root)
+            if rel.as_posix().lower() in skip:
+                continue
+            dst = dst_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            copied += 1
+    return copied
+
+
+def assemble_main_pack(assets_root: pathlib.Path, pex_dir: pathlib.Path, pack_root: pathlib.Path,
+                       mode: str, table: "bytes | None") -> Dict[str, object]:
+    """Lay out the pack root of "FO4SFPowerArmorPort - Main.ba2" for a fix batch: the meshes, materials and the
+    HUD file of an existing pack root, the three scripts as compiled now, and the race table as the mode says.
+    The scripts and any old table of the assets root are never carried over."""
+    if pack_root.exists() and any(pack_root.iterdir()):
+        raise FileExistsError(f"pack root {pack_root} is not empty (never overwrite a pack)")
+    pack_root.mkdir(parents=True, exist_ok=True)
+    skip = set(port_spec.REQUIRED_PEX_FILES) | {race_subgraphs.archive_entry()}
+    copied = _copy_tree_no_junctions(assets_root, pack_root, skip)
+    # Reuse the assets root's spelling of the scripts folder when it had one.
+    scripts_dirs = [d.name for d in assets_root.iterdir() if d.is_dir() and d.name.lower() == "scripts"]
+    scripts_dir = pack_root / (scripts_dirs[0] if scripts_dirs else "scripts")
+    for rel_pex in port_spec.REQUIRED_PEX_FILES:
+        want = pathlib.Path(rel_pex).name
+        hits = [p for p in pex_dir.iterdir() if p.is_file() and p.name.lower() == want]
+        if len(hits) != 1:
+            raise FileNotFoundError(f"Missing compiled PEX {want} in {pex_dir}")
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(hits[0], scripts_dir / want)
+    placed = place_race_table(pack_root, table)
+    names = pack_root_entries(pack_root)
+    problems = race_subgraphs.check_archive_names(names, mode)
+    for rel in tuple(port_spec.REQUIRED_PEX_FILES) + (port_spec.REQUIRED_HUD_SWF,) + tuple(port_spec.EXPECTED_PA_NIFS):
+        if rel.replace("\\", "/").lower() not in names:
+            problems.append(f"pack root lacks {rel}")
+    if any(n.startswith("textures/") for n in names):
+        problems.append("pack root holds textures: they belong in the textures archive")
+    return {"entries": names, "copied_assets": copied, "table": placed, "problems": problems}
+
+
+def main_archive(args: argparse.Namespace) -> int:
+    """Build only "FO4SFPowerArmorPort - Main.ba2" (a fix batch changes scripts and the table, never textures)."""
+    mode = args.race_subgraphs
+    try:
+        table = read_race_table(mode, args.animations_ba2 or "", args.race_table or "")
+    except ValueError as exc:
+        print("REFUSED: " + str(exc))
+        return 2
+    pack_root = pathlib.Path(args.work_dir).resolve()
+    out_dir = pathlib.Path(args.out_dir).resolve()
+    out = out_dir / port_spec.PORT_MAIN_BA2
+    if out.exists():
+        print(f"REFUSED: {out} exists (never overwrite a staged archive)")
+        return 2
+    info = assemble_main_pack(pathlib.Path(args.assets_root).resolve(), pathlib.Path(args.pex_dir).resolve(),
+                              pack_root, mode, table)
+    if info["problems"]:
+        print("REFUSED: " + "; ".join(info["problems"]))
+        return 2
+    actual_dirs = {p.name.lower(): p.name for p in pack_root.iterdir() if p.is_dir()}
+    folders = [actual_dirs[k] for k in ("scripts", "interface", "meshes", "geometries", "materials") if k in actual_dirs]
+    extra = sorted(set(actual_dirs) - {"scripts", "interface", "meshes", "geometries", "materials"})
+    if extra:
+        print("REFUSED: pack root holds folders this archive does not take: " + ", ".join(extra))
+        return 2
+    build_ba2(pathlib.Path(args.archive2).resolve(), pack_root, folders, out, "General")
+    packed = archive_names(out)
+    problems = race_subgraphs.check_archive_names(packed, mode)
+    if packed != info["entries"]:
+        problems.append(f"archive entries differ from the pack root ({len(packed)} against {len(info['entries'])})")
+    if problems:
+        print("FAILED after packing: " + "; ".join(problems))
+        return 1
+    print(f"packed {out} mode={mode} entries={len(packed)} table={'yes' if table is not None else 'no'} "
+          f"bytes={out.stat().st_size} sha256={sha256_file(out).upper()}")
+    return 0
+
+
+def _add_race_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--race-subgraphs", choices=race_subgraphs.MODES, default=race_subgraphs.MODE_TABLE,
+                   help="table: pack the armor race's weapon animation table (plugin built with --race-subgraphs own). "
+                        "template: pack none (plugin built with --race-subgraphs template).")
+    p.add_argument("--animations-ba2", default="", help="the game's 'Starfield - Animations.ba2' (source of the table)")
+    p.add_argument("--race-table", default="", help="a table file made by make_pa_race_subgraphs.py")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    ma = sub.add_parser("main-archive", help=main_archive.__doc__)
+    ma.add_argument("--assets-root", required=True, help="an extracted pack root of the present main archive")
+    ma.add_argument("--pex-dir", required=True, help="folder with the three compiled scripts")
+    ma.add_argument("--work-dir", required=True, help="new, empty pack root to assemble")
+    ma.add_argument("--out-dir", required=True)
+    ma.add_argument("--archive2", default=r"D:\SteamLibrary\steamapps\common\Starfield\Tools\Archive2\Archive2.exe")
+    _add_race_args(ma)
     st = sub.add_parser("stage")
+    _add_race_args(st)
     st.add_argument("--build-dir", required=True)
     st.add_argument("--stage-dir", required=True)
     st.add_argument("--reuse-assets-dir", required=True)
@@ -516,6 +705,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "stage":
         return stage_all(a)
+    if a.cmd == "main-archive":
+        return main_archive(a)
     return 2
 
 

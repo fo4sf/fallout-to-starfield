@@ -46,8 +46,39 @@ class Row:
     folders: Tuple[str, ...]
 
 
+# fix2 (14 Dec 2026): the two ways the armor race can get its weapon sets, and what each means for the archive.
+#   MODE_TABLE     the race keeps its own sub-graph blocks; "FO4SFPowerArmorPort - Main.ba2" must hold the table.
+#   MODE_TEMPLATE  the race names HumanRace as its sub-graph template race and holds no block of its own (the shape
+#                  of Starfield's ChildRace and HumanCrowdRace, which have no table); the archive must NOT hold one.
+# The plugin builder's names for the same two shapes are "own" and "template" (dotnet/PowerArmorPort/Program.cs).
+MODE_TABLE = "table"
+MODE_TEMPLATE = "template"
+MODES = (MODE_TABLE, MODE_TEMPLATE)
+BUILDER_SHAPE = {MODE_TABLE: "own", MODE_TEMPLATE: "template"}
+
+
 def table_name(race_edid: str) -> str:
     return race_edid.lower() + ".txt"
+
+
+def archive_entry(race_edid: str = "") -> str:
+    """The table's name as an archive entry: lower case, forward slashes."""
+    return (TABLE_DIR + "\\" + table_name(race_edid or PORT_RACE_EDID)).replace("\\", "/").lower()
+
+
+def check_archive_names(names: Iterable[str], mode: str, race_edid: str = "") -> List[str]:
+    """Problems with a packed main archive for the given mode (an empty list is a pass).
+    A table in a 'template' build is a fault too: the plugin and the archive would then say two different things."""
+    if mode not in MODES:
+        return ["unknown race sub-graph mode %r (want one of %s)" % (mode, ", ".join(MODES))]
+    want = archive_entry(race_edid)
+    have = sum(1 for n in names if n.replace("\\", "/").lower() == want)
+    if mode == MODE_TABLE and have != 1:
+        return ["mode=table: the archive holds %d entries named %s (want 1); guns in the suit would have no "
+                "animation set" % (have, want)]
+    if mode == MODE_TEMPLATE and have != 0:
+        return ["mode=template: the archive holds %s, but a race with a template race has no table" % want]
+    return []
 
 
 def archive_path(race_edid: str) -> str:
@@ -98,3 +129,18 @@ def clone_table(source: bytes, weapons: Optional[Dict[str, Tuple[str, ...]]] = N
     if miss:
         raise ValueError("source table lacks weapon rows: " + ", ".join("%s/%s" % m for m in miss))
     return source
+
+
+def table_for_pack(mode: str, table: Optional[bytes]) -> Optional[bytes]:
+    """What the packer puts into the main archive for the given mode: the checked table, or nothing.
+    Refuses (ValueError) a 'table' build without a table and a 'template' build that was handed one."""
+    if mode not in MODES:
+        raise ValueError("unknown race sub-graph mode %r (want one of %s)" % (mode, ", ".join(MODES)))
+    if mode == MODE_TEMPLATE:
+        if table is not None:
+            raise ValueError("mode=template takes no table: the race reads its template race's sets")
+        return None
+    if table is None:
+        raise ValueError("mode=table needs the table (give --animations-ba2 or --race-table): without it no gun "
+                         "has an animation set in the suit")
+    return clone_table(table)
