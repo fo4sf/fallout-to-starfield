@@ -1036,6 +1036,9 @@ class ContractTests(unittest.TestCase):
         with open(os.path.join(os.path.dirname(PSC), "FO4SF_Placement.psc"), encoding="utf-8") as pf:
             placement_psc = pf.read()
         placement_fns = set(re.findall(r"\bFunction\s+(\w+)\s*\(", placement_psc))
+        # fix2 (loads lane): the second placement helper's functions are ours too (FO4SF_Placement.psc is byte-frozen)
+        with open(os.path.join(os.path.dirname(PSC), "FO4SF_PlacementLive.psc"), encoding="utf-8") as pf:
+            placement_fns |= set(re.findall(r"\bFunction\s+(\w+)\s*\(", pf.read()))
         fo4sf_methods = {"GetPositionY", "GetPositionZ", "UnequipItem", "RemoveItem"} | placement_fns
         missing = calls - listed - own - fo4sf_methods
         self.assertEqual(missing, set())

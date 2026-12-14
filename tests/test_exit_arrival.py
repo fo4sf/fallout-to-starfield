@@ -106,6 +106,22 @@ FIX1_DEFAULTS = (
 )
 
 
+# fix2 (14 Dec 2026, loads lane): the hidden trip carries the arrival heading, the optional direct way back, and the
+# second placement helper (FO4SF_PlacementLive). As above: the helper, script variables and switch values go with every
+# translation (absent at 1e197d2b and earlier). The older harnesses run the script's own defaults.
+FIX2_HELPERS = ("SurfaceDirectBack",)
+FIX2_VARS = (
+    "arrivalHopHeadingCarried", "arrivalHopTurned", "arrivalHopHeadingRead", "arrivalHopLoadingLogged",
+    "surfaceDirectAt", "surfaceDirectMissed", "surfaceKeptHeading",
+)
+FIX2_DEFAULTS = (
+    ("arrivalHopHeadingCarried", False), ("arrivalHopTurned", False), ("arrivalHopHeadingRead", False),
+    ("arrivalHopLoadingLogged", False), ("surfaceDirectAt", 0.0), ("surfaceDirectMissed", False),
+    ("surfaceKeptHeading", False), ("ArrivalHopCarriesHeading", True), ("ArrivalHeadingTolerance", 2.0),
+    ("ArrivalDirectBack", False), ("ArrivalDirectWait", 2.0), ("ArrivalDirectTolerance", 0.5),
+)
+
+
 def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     clean_text = re.sub(r"\{[^}]*\}", "", text)
     # Candidate 2i fix 1: every move to the surface resolves its target through ExitTargetRef; translate the production
@@ -122,11 +138,11 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
     if "PutPlayerOnArrivalPad" in names and "Near" not in names:
         names = names + ("Near",)
     # Pip-exit lane (13 Dec 2026): the scripted holds go with any list (absent at 87bf95be and earlier: left out).
-    for helper in PIPEXIT_HELPERS + FIX1_HELPERS:
+    for helper in PIPEXIT_HELPERS + FIX1_HELPERS + FIX2_HELPERS:
         if helper not in names and re.search(r"(?m)^(?:bool )?Function " + helper + r"\(", clean_text):
             names = names + (helper,)
     out = [
-        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS + FIX1_DEFAULTS,),
+        "for _k, _v in %r:" % (PIPEXIT_DEFAULTS + FIX1_DEFAULTS + FIX2_DEFAULTS,),
         "    if _k not in globals(): globals()[_k] = _v",
         "if 'InputEnableLayer' not in globals():",
         "    class _PipexitLayer:",
@@ -199,6 +215,51 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
         "            globals()['Trace'](f'place move={what} target={mx} {my} {mz} frame=merged inside_footprint={_FO4SFPlacement.IsInsideMergedFootprint(mx, my)} cell={mk.GetParentCell()}')",
         "            return True",
         "    globals()['FO4SF_Placement'] = _FO4SFPlacement",
+        # fix2: the second placement helper, as a stand-in with the same rules as scripts/newgame/FO4SF_PlacementLive.psc
+        # (tests/test_fix2_loads.py runs the production text of that script itself).
+        "if 'FO4SF_PlacementLive' not in globals():",
+        "    class _FO4SFPlacementLive:",
+        "        @staticmethod",
+        "        def HeadingOff(have, want):",
+        "            d = abs(have - want)",
+        "            if d >= 360.0: d -= 360.0",
+        "            return 360.0 - d if d > 180.0 else d",
+        "        @staticmethod",
+        "        def TurnIfNeeded(pl, hdg, tol, what, log_name='fo4sf_newgame'):",
+        # an older test's stand-in player without a heading is always turned, as the script did before fix2
+        "            turn = (not hasattr(pl, 'GetAngleZ')) or _FO4SFPlacementLive.HeadingOff(pl.GetAngleZ(), hdg) > tol",
+        "            if turn: pl.SetAngle(0.0, 0.0, hdg)",
+        "            globals()['Trace'](f'place turn={what} set_angle={turn}')",
+        "            return turn",
+        "        @staticmethod",
+        "        def SetPlayerMergedPositionKeepHeading(pl, rx, ry, rz, hdg, mx, my, tol, what, log_name='fo4sf_newgame'):",
+        "            tx, ty = rx + mx, ry + my",
+        "            pl.SetPosition(tx, ty, rz)",
+        "            globals()['Trace'](f'place move={what} target={tx} {ty} {rz} frame=merged inside_footprint={globals()[\"FO4SF_Placement\"].IsInsideMergedFootprint(tx, ty)} cell={pl.GetParentCell()}')",
+        "            return _FO4SFPlacementLive.TurnIfNeeded(pl, hdg, tol, what, log_name)",
+        "        @staticmethod",
+        "        def MovePlayerToExteriorAnchorKeepHeading(pl, anc, what, log_name='fo4sf_newgame', hold_fade=True):",
+        "            if pl is None or anc is None: return False",
+        "            ax, ay, az = anc.GetPositionX(), anc.GetPositionY(), anc.GetPositionZ()",
+        "            inside = globals()['FO4SF_Placement'].IsInsideMergedFootprint(ax, ay)",
+        "            globals()['Trace'](f'place move={what} target={ax} {ay} {az} frame=raw inside_footprint={inside} cell={anc.GetParentCell()} match_rotation=false')",
+        "            if inside: return False",
+        "            if hold_fade: globals()['FO4SF_Placement'].BeginHeldTransferFade()",
+        "            anc.Enable(False)",
+        "            pl.MoveTo(anc, 0.0, 0.0, 0.0, False, False)",
+        "            return True",
+        "        @staticmethod",
+        "        def MovePlayerToMergedSpot(pl, anc, mx, my, mz, what, log_name='fo4sf_newgame', hold_fade=True, match=True, ox=-1200.0, oy=-2700.0):",
+        "            if pl is None or anc is None: return False",
+        "            ax, ay, az = anc.GetPositionX(), anc.GetPositionY(), anc.GetPositionZ()",
+        "            inside = globals()['FO4SF_Placement'].IsInsideMergedFootprint",
+        "            globals()['Trace'](f'place one_move={what} anchor={ax} {ay} {az} spot={mx} {my} {mz}')",
+        "            if inside(ax, ay) or not inside(mx, my): return False",
+        "            if hold_fade: globals()['FO4SF_Placement'].BeginHeldTransferFade()",
+        "            anc.Enable(False)",
+        "            pl.MoveTo(anc, mx - (ax + ox), my - (ay + oy), mz - az, match, False)",
+        "            return True",
+        "    globals()['FO4SF_PlacementLive'] = _FO4SFPlacementLive",
         "for _fn in ('ReadH00SuspectsOnce', 'ApplyH00PreSurfaceOverrides', 'RegisterStartLoadingHook', 'UnregisterStartLoadingHook', 'RegisterForMenuOpenCloseEvent', 'UnregisterForMenuOpenCloseEvent', 'SetLoadingBlackCover', 'IsLoadingBlackCoverEnabled', 'QueueSharedMapSetup', 'BeginSurfaceCogWait3D', 'PollSurfaceCogWait3D', 'ArriveOnInteriorLift', 'SetInteriorLiftState', 'RequestArrivalDiscovery', 'ApplyArrivalDiscoveryFix', 'ResolveArrivalDiscoveryMarker', 'BeginArrivalDiscoveryHop', 'ContinueArrivalDiscoveryHop', 'NoteArrivalDiscoveryHopBack', 'FinishArrivalDiscoveryByGame', 'SkipArrivalDiscoveryHop', 'ResetArrivalDiscoveryHop', 'HoldArrivalDiscoveryInput', 'ReleaseArrivalDiscoveryInput', 'ForceFadeIn', 'CompleteLandingFadeIn', 'PlaySurfaceCogRise', 'FinishSurfaceCogRise', 'SuppressMapMarkersDarkHold', 'CancelTimer', 'RunPodExitHook', 'HoldInPod', 'ReleasePodHold', 'PodFallback', 'CompleteLooksStage20AfterPodExit', 'EnsureFadedInForChoice', 'PrepareBeforeCreator', 'NoteLooksDone', 'HandlePodAnimTimer', 'TriggerVaultPodRecoveryAutosave', 'RequestPreDefrostInPodAutosave', 'RecoverInPodDefrostOnLoad', 'RecoverVaultInteractivesOnLoad', 'EnsurePipboyWristEquipped', 'EnsureSurfaceLiftCog', 'RecoverPairedLiftOnLoad', 'CheckPairedLiftRide', 'StartPairedLiftRide', 'ResetSurfaceLiftCog', 'SendSurfaceCogToTop', 'EnsurePairCogStorage', 'EmitLiftPairArrived', 'SendCustomEvent', 'ApplyArrivalWeather', 'SetDeathReloadPlainBlackCover', 'StripStarterItemsSilently', 'ResolveHilltopFloorBox', 'EnsureHilltopFloorBoxAtPad', 'EnableHilltopFloorBoxIfPlaced', 'DisableHilltopFloorBox', 'RegisterVaultBatonFilter', 'ResolveVaultBatonBase', 'HandleMQ102BatonTake', 'DrawEquippedBatonAfterPickup', 'EnsureSurfaceCallButton', 'HandleSurfaceCallButtonActivate'):",
         "    if _fn not in globals(): globals()[_fn] = lambda *_a: None",
         "if 'IsFix1OnlyPortTest' not in globals(): globals()['IsFix1OnlyPortTest'] = lambda: False",
@@ -301,7 +362,7 @@ def translated_functions(text, names=FUNCTIONS, variables=VARIABLES):
                     "returnVaultAsked", "returnSurfacePending", "returnHasExteriorSample", "returnLastExteriorX", "returnLastExteriorY",
                     "arrivalHopPhase", "arrivalHopAt", "arrivalHopInRoomAt", "arrivalHopWorld", "arrivalHopSameWorld",
                     "arrivalHopNote", "arrivalDiscoveryLayer",
-                ) + PIPEXIT_VARS + FIX1_VARS
+                ) + PIPEXIT_VARS + FIX1_VARS + FIX2_VARS
                 if v not in existing_vars
             ]
             out.append("    global " + ", ".join([variables] + extra_vars))
@@ -399,7 +460,16 @@ class Reference:
     def IsDead(self): return getattr(self, "dead", False)          # candidate 2i Repair 2: the dead-player guards
     def IsWeaponDrawn(self): return getattr(self, "weapon_drawn", False)   # pip-exit lane: weapon away on the lift
     def SheatheWeapon(self): self.weapon_drawn = False
-    def SetAngle(self, *args): pass
+
+    # fix2 (loads lane): a reference has a heading. SetAngle keeps it and is counted; MoveTo takes the target's when the
+    # rotation is matched. Before fix2 SetAngle did nothing here and no test read a heading.
+    def GetAngleZ(self): return getattr(self, "heading", 0.0)
+
+    def SetAngle(self, *args):
+        self.set_angle_calls = getattr(self, "set_angle_calls", []) + [args]
+        if len(args) >= 3:
+            self.heading = args[2]
+
     def IsEquipped(self, item): return item in self.equipped
 
     def EquipItem(self, item, prevent_removal=False, silent=False):
@@ -420,6 +490,8 @@ class Reference:
     def MoveTo(self, target, dx=0.0, dy=0.0, dz=0.0, match_rot=False, match_dead=False):
         self.moveto_calls.append((target, dx, dy, dz))
         if self.take_move:
+            if match_rot and hasattr(target, "GetAngleZ"):
+                self.heading = target.GetAngleZ()             # fix2: the rotation comes along only when it is matched
             self.world = target.GetWorldSpace()
             self.cell = target.GetParentCell()
             self.interior = target.IsInInterior()

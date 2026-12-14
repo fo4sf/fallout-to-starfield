@@ -63,7 +63,8 @@ bool Function TurnIfNeeded(Actor player, float headingDeg, float tolDeg, string 
 EndFunction
 
 bool Function SetPlayerMergedPositionKeepHeading(Actor player, float rawX, float rawY, float z, float headingDeg, float mergeOffX, float mergeOffY, float tolDeg, string what, string logName = "fo4sf_newgame") Global
-{FO4SF_Placement.SetPlayerMergedPosition with the turn made only when needed (TurnIfNeeded). Same first log line.}
+{FO4SF_Placement.SetPlayerMergedPosition with the turn made only when needed (TurnIfNeeded). Same first log line.
+ The position is always set; the answer is whether the TURN was made (true = a second call on the player).}
     if player == None
         return false
     endif
@@ -71,8 +72,7 @@ bool Function SetPlayerMergedPositionKeepHeading(Actor player, float rawX, float
     float my = FO4SF_Placement.ToMergedY(rawY, mergeOffY)
     player.SetPosition(mx, my, z)
     LogLive(logName, "place move=" + what + " target=" + mx + " " + my + " " + z + " frame=merged inside_footprint=" + FO4SF_Placement.IsInsideMergedFootprint(mx, my) + " cell=" + player.GetParentCell())
-    TurnIfNeeded(player, headingDeg, tolDeg, what, logName)
-    return true
+    return TurnIfNeeded(player, headingDeg, tolDeg, what, logName)
 EndFunction
 
 bool Function MovePlayerToExteriorAnchorKeepHeading(Actor player, ObjectReference anchor, string what, string logName = "fo4sf_newgame", bool holdFade = true) Global

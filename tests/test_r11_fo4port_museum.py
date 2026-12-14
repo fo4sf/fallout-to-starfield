@@ -872,6 +872,8 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             "activeFallbackPlugin", "activeFallbackFormId", "activeDirection", "activeDoorTag",
             "lastReason", "registeredPlayer",
             "activeStep", "lastDoorEndAt", "lastDoorTag", "stepOneLogged",      # fix1
+            "loadingMenuOpen", "loadingMenuClosedAt", "activeLoadingCycles", "activeMoves", "activeOneMove",
+            "fadeHeld", "fadeHoldAt", "fadeHoldLogged", "fadeBeganAt",          # fix2 (loads lane)
         }
         def _is_inside_fp(x, y):
             return (-4400.0 <= x <= 2000.0) and (-5900.0 <= y <= 500.0)
@@ -948,6 +950,10 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             "registeredPlayer": player,
             "activeStep": "", "lastDoorEndAt": 0.0, "lastDoorTag": "", "stepOneLogged": False,
             "HeadingTolerance": 2.0, "DoorExplainsSeconds": 10.0, "BusyMaxSeconds": 20.0,
+            # fix2 (loads lane): the new switches and variables at their defaults (one move off)
+            "OneMove": False, "OneMoveTolerance": 0.5, "FadeInClosedSettle": 0.3, "FadeInLoadingWait": 6.0,
+            "loadingMenuOpen": False, "loadingMenuClosedAt": 0.0, "activeLoadingCycles": 0, "activeMoves": 0,
+            "activeOneMove": False, "fadeHeld": False, "fadeHoldAt": 0.0, "fadeHoldLogged": False, "fadeBeganAt": 0.0,
             "RegisterForMenuOpenCloseEvent": lambda *_a: None,
             "IsRunning": lambda: True,
             "StartNoWait": lambda: True,

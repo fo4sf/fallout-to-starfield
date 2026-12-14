@@ -2406,7 +2406,7 @@ Function Surface(Actor player)
     if moveHow == "direct_to_pad"
         surfaceDirectAt = surfaceMovedAt
     endif
-    Trace("surface move how=" + moveHow + " hop_phase=" + arrivalHopPhase + " kept_heading=" + surfaceKeptHeading + " heading=" + player.GetAngleZ() + " want=" + ArrivalHeading)
+    Trace("surface move how=" + moveHow + " hop_phase=" + arrivalHopPhase + " kept_heading=" + surfaceKeptHeading + " want_heading=" + ArrivalHeading)
     Trace("surface moveto pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " world=" + player.GetWorldSpace() + " moves=" + surfaceMoves)
 EndFunction
 
@@ -2538,9 +2538,7 @@ Function FinishSurface(Actor player)
         else
             if ArrivalHopCarriesHeading
                 ; fix2: the SetPosition as before; the turn only when the heading is off (each is a loading menu)
-                float headBefore = player.GetAngleZ()
-                FO4SF_PlacementLive.SetPlayerMergedPositionKeepHeading(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, ArrivalHeadingTolerance, "finish_surface", LogName)
-                didTurn = FO4SF_PlacementLive.HeadingOff(headBefore, ArrivalHeading) > ArrivalHeadingTolerance
+                didTurn = FO4SF_PlacementLive.SetPlayerMergedPositionKeepHeading(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, ArrivalHeadingTolerance, "finish_surface", LogName)
             else
                 FO4SF_Placement.SetPlayerMergedPosition(player, ArrivalX, ArrivalY, ArrivalZ, ArrivalHeading, MergeOffsetX, MergeOffsetY, "finish_surface", LogName)
                 didTurn = true
