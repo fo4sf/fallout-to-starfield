@@ -773,6 +773,9 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             def GetPositionZ(self) -> float:
                 return self.z
 
+            def GetAngleZ(self) -> float:
+                return 0.0
+
             def ResetOnReload(self) -> None:
                 self.reset_calls += 1
 
@@ -833,6 +836,12 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             def SetAngle(self, *_a) -> None:
                 pass
 
+            def GetAngleZ(self) -> float:
+                return 0.0
+
+            def IsInScene(self) -> bool:
+                return False
+
         player = _Player()
 
         class _PStr(str):
@@ -862,6 +871,7 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             "activeBeforeCell", "activeAnchorCell", "activeTargetPlugin", "activeTargetFormId",
             "activeFallbackPlugin", "activeFallbackFormId", "activeDirection", "activeDoorTag",
             "lastReason", "registeredPlayer",
+            "activeStep", "lastDoorEndAt", "lastDoorTag", "stepOneLogged",      # fix1
         }
         def _is_inside_fp(x, y):
             return (-4400.0 <= x <= 2000.0) and (-5900.0 <= y <= 500.0)
@@ -936,6 +946,9 @@ class TestConfirmedLoadDoorAndDocs(unittest.TestCase):
             "activeDoorTag": "s5_front_out",
             "lastReason": "",
             "registeredPlayer": player,
+            "activeStep": "", "lastDoorEndAt": 0.0, "lastDoorTag": "", "stepOneLogged": False,
+            "HeadingTolerance": 2.0, "DoorExplainsSeconds": 10.0, "BusyMaxSeconds": 20.0,
+            "RegisterForMenuOpenCloseEvent": lambda *_a: None,
             "IsRunning": lambda: True,
             "StartNoWait": lambda: True,
             "RegisterForRemoteEvent": lambda *_a: None,

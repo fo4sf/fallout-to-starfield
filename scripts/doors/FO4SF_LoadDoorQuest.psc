@@ -27,6 +27,19 @@ float Property OutRetryAfterSeconds = 1.5 Auto
 bool Property EnableLog = true Auto
 string Property LogName = "fo4sf_loaddoor" Auto
 
+; DON'T REPEAT (fix1, after the owner's run of 13 Dec 2026, 18:03). Every exit showed three loading-menu cycles: the move
+; to the anchor, the SetPosition to the door's spot, and a third one second later, most likely the SetAngle that followed
+; (a SetPosition plus SetAngle on the player for a 45 cm step made a loading screen at Codsworth too). The anchor's own
+; rotation is what the first move gives the player, so the turn is skipped when the player already faces the wanted way.
+; And: the player was once moved into the museum with no door line at all, so every move, every loading menu and every
+; location change of the player now gets one line here, with the step it belongs to.
+float Property HeadingTolerance = 2.0 Auto
+{Degrees: the player is turned after the move only when their heading is farther than this from the door's.}
+float Property DoorExplainsSeconds = 10.0 Auto
+{A loading menu or location change this soon after a transition ended still counts as the door's (by_door=true).}
+float Property BusyMaxSeconds = 20.0 Auto
+{Safety: IsBusy answers false once a transition is older than this, whatever its flags say.}
+
 int TIMER_ARRIVAL = 1
 bool initialized = false
 bool busy = false
@@ -60,6 +73,11 @@ string activeDirection = "in"
 string activeDoorTag = "museum_door"
 string lastReason = ""
 Actor registeredPlayer = None
+; fix1: "" / 0 are the safe states (a save from before these brings them in unset)
+string activeStep = ""
+float lastDoorEndAt = 0.0
+string lastDoorTag = ""
+bool stepOneLogged = false
 
 Event OnInit()
     EnsureInitialized()
@@ -97,7 +115,98 @@ Function RegisterLoadGameEvent()
     if registeredPlayer != player
         registeredPlayer = player
         RegisterForRemoteEvent(player, "OnPlayerLoadGame")
+        RegisterForRemoteEvent(player, "OnLocationChange")
+        RegisterForMenuOpenCloseEvent("LoadingMenu")
     endif
+EndFunction
+
+Event Actor.OnLocationChange(Actor akSender, Location akOldLoc, Location akNewLoc)
+    LogPlayerState("player_location_change old=" + akOldLoc + " new=" + akNewLoc)
+EndEvent
+
+Event OnMenuOpenCloseEvent(string asMenuName, bool abOpening)
+    if asMenuName == "LoadingMenu"
+        if abOpening
+            LogPlayerState("loading_menu opened")
+        else
+            LogPlayerState("loading_menu closed")
+        endif
+    endif
+EndEvent
+
+; fix1: one line per loading menu and per location change of the player, with the door step it falls in. by_door=false
+; names a move no door of ours made (13 Dec 18:13:53: into the museum, one loading screen, no door line).
+Function LogPlayerState(string head)
+    float now = Utility.GetCurrentRealTime()
+    string step = activeStep
+    bool wasBusy = busy
+    float since = -1.0
+    if lastDoorEndAt > 0.0 && now >= lastDoorEndAt
+        since = now - lastDoorEndAt
+    endif
+    bool byDoor = wasBusy || (since >= 0.0 && since < DoorExplainsSeconds)
+    Actor player = Game.GetPlayer()
+    string where = "player=None"
+    if player != None
+        where = "interior=" + player.IsInInterior() + " cell=" + player.GetParentCell() + " pos=" + FormatPos(player) + " in_scene=" + player.IsInScene()
+    endif
+    Log("FO4SF_LOADDOOR " + head + " rt=" + now + " by_door=" + byDoor + " busy=" + wasBusy + " tag=" + activeDoorTag + " step=" + step + " since_door_s=" + since + " last_tag=" + lastDoorTag + " " + where)
+EndFunction
+
+; For other scripts (FO4SF_MapMarkers.Border): a door is moving the player now. Never true past BusyMaxSeconds.
+bool Function IsBusy()
+    if !busy
+        return false
+    endif
+    float now = Utility.GetCurrentRealTime()
+    if attemptStartedAt > 0.0 && now >= attemptStartedAt && (now - attemptStartedAt) >= BusyMaxSeconds
+        return false
+    endif
+    return true
+EndFunction
+
+; The smaller angle between two headings, 0 to 180 degrees (for any two headings the game reads: each within one turn).
+; No loop, no comment block in braces: the older tests' own small translators read every function of this script.
+float Function HeadingOff(float have, float want)
+    float d = have - want
+    if d < 0.0
+        d = -d
+    endif
+    if d >= 360.0
+        d -= 360.0
+    endif
+    if d > 180.0
+        d = 360.0 - d
+    endif
+    return d
+EndFunction
+
+; fix1: the second step of a door with its own arrival spot. SetPosition there; the turn (SetAngle) only when the player
+; does not already face the door's heading within HeadingTolerance: the first move matched the anchor's rotation, and each
+; of these calls on the player is a loading-menu cycle. One line before each move and one after with what each took.
+Function ShiftToDestination(Actor player)
+    float t0 = Utility.GetCurrentRealTime()
+    if activeIsOut
+        FO4SF_Placement.HoldPlainBlackFrame()
+    endif
+    activeStep = "set_position"
+    Log("FO4SF_LOADDOOR player_move by=loaddoor kind=SetPosition tag=" + activeDoorTag + " dir=" + activeDirection + " step=set_position from=" + FormatPos(player) + " to=" + activeTx + " " + activeTy + " " + activeTz + " rt=" + t0)
+    player.SetPosition(activeTx, activeTy, activeTz)
+    float t1 = Utility.GetCurrentRealTime()
+    float have = player.GetAngleZ()
+    float off = HeadingOff(have, activeHeading)
+    bool turn = off > HeadingTolerance
+    if turn
+        activeStep = "set_angle"
+        Log("FO4SF_LOADDOOR player_move by=loaddoor kind=SetAngle tag=" + activeDoorTag + " dir=" + activeDirection + " step=set_angle have=" + have + " want=" + activeHeading + " rt=" + t1)
+        player.SetAngle(0.0, 0.0, activeHeading)
+    endif
+    float t2 = Utility.GetCurrentRealTime()
+    if activeIsOut
+        Log("place move=loaddoor_" + activeDoorTag + " target=" + activeTx + " " + activeTy + " " + activeTz + " frame=merged inside_footprint=" + FO4SF_Placement.IsInsideMergedFootprint(activeTx, activeTy) + " cell=" + player.GetParentCell())
+    endif
+    Log("FO4SF_LOADDOOR shift tag=" + activeDoorTag + " dir=" + activeDirection + " set_position_s=" + (t1 - t0) + " set_angle=" + turn + " heading_was=" + have + " heading_want=" + activeHeading + " off_deg=" + off + " set_angle_s=" + (t2 - t1))
+    activeStep = "settle"
 EndFunction
 
 Event Actor.OnPlayerLoadGame(Actor akSender)
@@ -206,6 +315,9 @@ bool Function BeginDoorTransition(ObjectReference doorRef, Actor player, ObjectR
     activeWaitStep = 0
     attemptStartedAt = Utility.GetCurrentRealTime()
     lastReason = ""
+    activeStep = "moveto_anchor"
+    stepOneLogged = false
+    Log("FO4SF_LOADDOOR player_move by=loaddoor kind=MoveTo tag=" + activeDoorTag + " dir=" + activeDirection + " step=moveto_anchor anchor=" + activeAnchor + " anchor_heading=" + activeAnchor.GetAngleZ() + " want_heading=" + activeHeading + " use_dest_pos=" + activeUseDestPos + " rt=" + attemptStartedAt)
 
     if isOut
         bool moveOk = FO4SF_Placement.MovePlayerToExteriorAnchor(player, activeAnchor, "loaddoor_" + activeDoorTag, LogName, true)
@@ -252,20 +364,19 @@ Event OnTimer(int aiTimerID)
                 return
             endif
         else
+            if !stepOneLogged
+                stepOneLogged = true
+                Log("FO4SF_LOADDOOR step1_arrived tag=" + activeDoorTag + " dir=" + activeDirection + " waited_s=" + elapsed + " cell=" + player.GetParentCell() + " pos=" + FormatPos(player) + " heading=" + player.GetAngleZ())
+            endif
             if activeUseDestPos
-                if activeIsOut
-                    FO4SF_Placement.HoldPlainBlackFrame()
-                    FO4SF_Placement.SetPlayerMergedPosition(player, activeTx, activeTy, activeTz, activeHeading, 0.0, 0.0, "loaddoor_" + activeDoorTag, LogName)
-                else
-                    player.SetPosition(activeTx, activeTy, activeTz)
-                    player.SetAngle(0.0, 0.0, activeHeading)
-                endif
+                ShiftToDestination(player)
                 settlePending = true
                 StartTimer(activeSettleSec, TIMER_ARRIVAL)
                 return
             endif
         endif
     endif
+    activeStep = "confirm"
 
     bool confirmed = ConfirmLanding(player, activeAnchor, activeAnchorCell, activeIsOut, activeTx, activeTy, activeTz)
     if confirmed
@@ -298,6 +409,9 @@ Function AdvanceAttemptAndRetryMove(Actor player)
             activeAnchor = retryAnchor
             activeAnchorCell = retryAnchor.GetParentCell()
         endif
+        activeStep = "retry_moveto_anchor"
+        stepOneLogged = false
+        Log("FO4SF_LOADDOOR player_move by=loaddoor kind=MoveTo tag=" + activeDoorTag + " dir=" + activeDirection + " step=retry_moveto_anchor anchor=" + activeAnchor + " attempt=" + activeAttempt + " rt=" + attemptStartedAt)
         if activeIsOut
             bool retryMoveOk = FO4SF_Placement.MovePlayerToExteriorAnchor(player, activeAnchor, "loaddoor_" + activeDoorTag, LogName, true)
             if !retryMoveOk
@@ -323,6 +437,11 @@ EndFunction
 Function ClearState(bool ok, string reason)
     CancelTimer(TIMER_ARRIVAL)
     ObjectReference doorRef = activeDoor
+    if busy
+        lastDoorEndAt = Utility.GetCurrentRealTime()
+        lastDoorTag = activeDoorTag
+    endif
+    activeStep = ""
     busy = false
     inFlight = false
     settlePending = false

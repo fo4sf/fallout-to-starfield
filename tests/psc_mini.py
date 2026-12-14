@@ -13,7 +13,7 @@ import re
 
 TYPES = ("bool", "int", "float", "string", "Actor", "ObjectReference", "WorldSpace", "Cell", "Form", "Quest",
          "Activator", "Message", "Scene", "GlobalVariable", "ScriptObject", "InputEnableLayer", "FO4SF_MapMarkers",
-         "FO4SF_Min00Quest", "FO4SF_Codsworth01Quest", "Var")
+         "FO4SF_Min00Quest", "FO4SF_Codsworth01Quest", "Var", "FO4SF_ConfirmedLoadDoor", "FO4SF_LoadDoorQuest", "Location")
 DEFAULTS = {"bool": "False", "int": "0", "float": "0.0", "string": "_S('')"}
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
