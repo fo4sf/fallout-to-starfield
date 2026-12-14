@@ -33,7 +33,7 @@ string Property LogName = "fo4sf_loaddoor" Auto
 ; rotation is what the first move gives the player, so the turn is skipped when the player already faces the wanted way.
 ; And: the player was once moved into the museum with no door line at all, so every move, every loading menu and every
 ; location change of the player now gets one line here, with the step it belongs to.
-float Property HeadingTolerance = 2.0 Auto
+float Property HeadingTolerance = 2.0 Auto Const
 {Degrees: the player is turned after the move only when their heading is farther than this from the door's.}
 float Property DoorExplainsSeconds = 10.0 Auto
 {A loading menu or location change this soon after a transition ended still counts as the door's (by_door=true).}
