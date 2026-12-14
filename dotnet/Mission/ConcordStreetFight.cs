@@ -58,7 +58,7 @@ static class ConcordStreetFight
     {
         var quest = fo4.Quests.FirstOrDefault(q => q.FormKey.ID == DungeonQuestFo4 && q.FormKey.ModKey == fo4.ModKey);
         if (quest is null) return null;
-        var aliases = quest.Aliases.OfType<F4.IQuestReferenceAliasGetter>().ToList();
+        var aliases = quest.Aliases?.OfType<F4.IQuestReferenceAliasGetter>().ToList() ?? new();
         F4.IQuestReferenceAliasGetter Alias(string name) =>
             aliases.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw new Mission.Refusal($"street fight: quest {DungeonQuestFo4:X6} has no alias {name}");
