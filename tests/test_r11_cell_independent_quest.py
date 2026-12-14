@@ -866,12 +866,12 @@ def _build_min00_harness(
         # fix2 (14 Dec 2026): the street fight by the plugin's own actors and trigger shapes
         "s7FightOn", "s7FightInLeaveBox", "s7FightTries", "s7FightWaitLogged", "s7FightGunLooked",
         "s7ClawTriggered", "s7ClawPresent", "s7ClawPlaced", "s7ClawTries", "s7ClawElapsed",
-        "s7ClawDeadLogged", "s7RaidersDeadLogged",
+        "s7ClawDeadLogged", "s7RaidersDeadLogged", "s7FightNoBoxWait",
     }
     ns = {
         "s7FightOn": False, "s7FightInLeaveBox": False, "s7FightTries": 0, "s7FightWaitLogged": False,
         "s7FightGunLooked": None, "s7ClawTriggered": False, "s7ClawPresent": False, "s7ClawPlaced": False,
-        "s7ClawTries": 0, "s7ClawElapsed": 0.0, "s7ClawDeadLogged": False, "s7RaidersDeadLogged": False,
+        "s7ClawTries": 0, "s7ClawElapsed": 0.0, "s7ClawDeadLogged": False, "s7RaidersDeadLogged": False, "s7FightNoBoxWait": 0,
         "EnableS7StreetFight": False, "S7FightActors": None, "S7FightSpots": None, "S7FightBoxes": None,
         "S7DeathclawPit": None, "S7DeathclawSpot": None, "S7Deathclaw": None, "S7DeathclawKills": 0,
         "S7DeathclawFailsafeSeconds": 0.0,

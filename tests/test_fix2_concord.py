@@ -604,6 +604,60 @@ class NoWaitCanStall(unittest.TestCase):
             self.assertRegex(text, rf"(?m)^(?:bool|int|float) {var} = ")
 
 
+class NoBoxCanStall(unittest.TestCase):
+    """Second reader: the wait for a box has a safety too (boxes that miss our world; a fix1 save past the roof)."""
+
+    def test_boxes_that_are_never_entered_do_not_hold_clear_concord_for_ever(self):
+        mh = _mission()
+        ns = mh.ns
+        ns["S7FightBoxes"] = [v + (500.0 if i % 10 in (2, 3) else 0.0) for i, v in enumerate(ns["S7FightBoxes"])]
+        need = int(ns["S7FightNoBoxChecks"])
+        _at(mh, AT_GUN)
+        _tick(mh, 5)
+        _at(mh, (600.0, -400.0, 600.0), interior=True)
+        _tick(mh, need * 2)                                                     # indoors does not count
+        self.assertFalse(ns["s7FightOn"])
+        _at(mh, STREET)
+        _tick(mh, need - 6)
+        self.assertFalse(ns["s7FightOn"])
+        _tick(mh)
+        self.assertTrue(ns["s7FightOn"] and ns["s7LeftRoof"] and ns["s7WaveSpawned"])
+        self.assertEqual(len(_has(mh, "s7 fight safety reason=no_box_entered")), 1)
+        self.assertEqual(len(_has(mh, "s7 fight on why=safety_no_box")), 1)
+        for a in mh.fight:
+            a.dead = True
+        _tick(mh, 2)
+        self.assertEqual(ns["s6FullStage"], 80)
+
+    def test_the_safety_does_not_fire_before_the_gun_is_taken_or_when_a_box_fired(self):
+        mh = _mission(suit=False)
+        ns = mh.ns
+        ns["S7FightBoxes"] = [v + (500.0 if i % 10 in (2, 3) else 0.0) for i, v in enumerate(ns["S7FightBoxes"])]
+        _at(mh, STREET)
+        _tick(mh, int(ns["S7FightNoBoxChecks"]) * 3)
+        self.assertFalse(ns["s7FightOn"])                                       # no suit, no gun: no line is waiting
+        mh = _mission()
+        _at(mh, AT_GUN)
+        _tick(mh, int(mh.ns["S7FightNoBoxChecks"]) * 2)
+        self.assertEqual(len(_has(mh, "s7 fight on why=entered_box")), 1)
+        self.assertEqual(_has(mh, "safety_no_box"), [])
+        self.assertFalse(mh.ns["s7LeftRoof"])                                   # still on the roof: no attack order
+
+    def test_a_fix1_save_past_the_roof_with_no_wave_yet_gets_the_fight(self):
+        mh = _mission()
+        ns = mh.ns
+        ns["s7LeftRoof"] = True                                                 # fix1 recorded the roof as left
+        _at(mh, (600.0, -400.0, 600.0), interior=True)
+        _tick(mh, 3)
+        self.assertTrue(ns["s7FightOn"])
+        self.assertEqual(len(_has(mh, "s7 fight on why=roof_left_before")), 1)
+        self.assertFalse(ns["s7WaveSpawned"])                                   # indoors: placed at the first check outdoors
+        _at(mh, STREET)
+        _tick(mh)
+        self.assertTrue(ns["s7WaveSpawned"] and ns["s7WaveAttack"])
+        self.assertEqual(len([a for a in mh.fight if a.enabled]), 5)
+
+
 class OldPluginsAndOldSavesKeepFix1(unittest.TestCase):
     """The new script on a plugin built before the data, with the switch off, or on a save from fix1."""
 

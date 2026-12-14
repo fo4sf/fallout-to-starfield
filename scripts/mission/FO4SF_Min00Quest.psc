@@ -365,6 +365,11 @@ int s7ClawTries = 0
 float s7ClawElapsed = 0.0
 bool s7ClawDeadLogged = False
 bool s7RaidersDeadLogged = False
+; Second reader (fix2): "Clear Concord" must not wait for ever on a box that is never entered (boxes that do not
+; fit our world, a gun that came another way). With the gun taken and the player outdoors this many checks without
+; any box having fired, the raiders are switched on with a line.
+int S7FightNoBoxChecks = 60
+int s7FightNoBoxWait = 0
 ; The group's move to the museum front: only after the player has stood outdoors near the museum for this many
 ; checks in a row without a jump (the door's own "confirmed" cannot be read from here).
 int S9ExitSettleTicksNeeded = 2
@@ -3519,6 +3524,17 @@ Function UpdateS7FightTriggers(Actor player)
     endwhile
     if inEnter && !s7FightOn
         S7FightSwitchOn(player, "entered_box")
+    endif
+    if !s7FightOn && s7LeftRoof
+        ; Second reader: a save from fix1 in which the roof was left and its wave not yet tried. Fallout 4's attack
+        ; stage switches the raiders on when that was missed; without this nothing would ever make them.
+        S7FightSwitchOn(player, "roof_left_before")
+    elseif !s7FightOn && s6FullStage >= 65 && outdoors
+        s7FightNoBoxWait += 1
+        if s7FightNoBoxWait >= S7FightNoBoxChecks
+            Trace("s7 fight safety reason=no_box_entered checks=" + s7FightNoBoxWait + " pos=" + px + " " + py + " " + pz)
+            S7FightSwitchOn(player, "safety_no_box")
+        endif
     endif
     bool left = s7FightInLeaveBox && !inLeave
     s7FightInLeaveBox = inLeave
