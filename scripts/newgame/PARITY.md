@@ -103,3 +103,19 @@ made the lock 15.7 s in the owner's run of 13 Dec).
 | image effects, music swell, bright exposure | two image effects and a music cue 8 s in (lift script) | not built | GAP | none yet |
 | later rides up | UNPROVEN (the run has one ride) | held for the ride as the first; no beat and no radio lines; the hold ends at the first timer-1 pass after the black lifts and no ride state is left (`ReleaseLiftHoldAfterLaterRide`), since the landing check only runs on the first exit | DEVIATION (ours has a two-way lift) | second reader, offline test |
 | a way out if something stalls | the lift script deletes its layer at the clip's end | a failed exit, a failed ride, every load, and timer 11 (120 s for the ride, re-armed to beat + 30 s at the top) | DEVIATION (safety) | offline tests |
+
+### Loading menus under the lift's black and at exterior doors (fix2, loads lane, 14 Dec 2026)
+
+Files: `Surface`, `SurfaceDirectBack`, `FinishSurface`, `EnterStartRoom`, `ContinueArrivalDiscoveryHop` in
+`FO4SF_NewGameQuest.psc`; `FO4SF_PlacementLive.psc`; `scripts/doors/FO4SF_LoadDoorQuest.psc`. `FO4SF_Placement.psc`
+is byte-frozen and unchanged. Dressing skipped: the loading screen's own art and the lift's image effects.
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| order at a load door | black first, the loading menu 0.35 s later (n=2258, n=2259) | the black is asked before the move (`BeginHeldTransferFade` inside the placement helper) | PORT of the order | offline tests |
+| place changes per exterior door | one, straight to the spot (roof door, n=2261, n=2264) | two (move to the anchor, then SetPosition); ONE with `OneMove`, which is off until its game probe | DEVIATION while the switch is off. Gap: one loading menu more than Fallout 4 | offline tests; game probe owed |
+| picture back at a door | after the load, never under it: about 1.8 s after the arrival (n=2264, n=2267) | when no LoadingMenu is open and the last close is 0.3 s old (`FadeMustWait`), then a 0.35 s fade in | PORT of the lock (never under the loading menu). DEVIATION: ours is driven by menu events, with a 6 s safety | offline tests |
+| a door that fails | not seen in the run | the black is lifted on a failed exit and on a load in mid exit | DEVIATION (safety) | offline tests |
+| place changes at the lift exit | one, inside one black of 11.65 s with one loading menu of 6.6 s (n=1446 to n=1461) | four calls on the player (13 Dec: six): exit target, start room, exit target, SetPosition. The start room trip is ours (D-WORLD-22, kept). THREE with `ArrivalDirectBack`, which is off until its game probe | DEVIATION, decided (the trip). Gap: three loading menus more than Fallout 4, two with the switch | offline tests; game rows owed |
+| heading at the top | comes with the door's own arrival (n=1457) | carried from the start room's marker (`ArrivalHopCarriesHeading`); a turn only when it is off by more than 2 degrees | DEVIATION (two-step arrival) | offline tests |
+| picture back at the top | 1.6 s after the loading menu closed (n=1459, n=1461) | fix1's hold, unchanged: no LoadingMenu open and the last close 0.3 s old | PORT of the lock | fix1's tests |
