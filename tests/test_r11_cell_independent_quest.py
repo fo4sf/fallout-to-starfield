@@ -289,7 +289,7 @@ class _FakeActor:
         return None
 
     def Is3DLoaded(self) -> bool:
-        return True
+        return getattr(self, "loaded", True)
 
     def SetValue(self, *_args) -> None:
         pass
@@ -299,6 +299,30 @@ class _FakeActor:
 
     def CallFunctionNoWait(self, fn_name: str, args=None) -> None:
         self.async_calls.append((str(fn_name), list(args or [])))
+
+    # fix1 (14 Dec 2026): the street wave copies a raider, the museum raiders' guns are read back.
+    def GetBaseObject(self):
+        return getattr(self, "base", None) or f"base_of_{self.name}"
+
+    def PlaceAtMe(self, base, *_args):
+        made = getattr(self, "placed", None)
+        if made is None:
+            made = self.placed = []
+        if getattr(self, "placeatme_fails", False):
+            return None
+        a = _FakeActor(f"copy_{len(made)}_of_{base}", self.x, self.y, self.z, interior=self.interior)
+        a.base = base
+        made.append(a)
+        return a
+
+    def Kill(self, *_args) -> None:
+        self.dead = True
+
+    def DisableNoWait(self, _fade: bool = False) -> None:
+        self.disabled = True
+
+    def GetEquippedWeapon(self, _index: int = 0):
+        return getattr(self, "weapon", None)
 
 
 class _FakeMarker:
@@ -818,8 +842,19 @@ def _build_min00_harness(
         # S7 roof steps (13 Dec trace build)
         "obj110DisplayedOnce", "obj115DisplayedOnce", "obj120DisplayedOnce", "obj140DisplayedOnce",
         "s7CoreIn", "s7Entered", "s7MinigunTaken", "s7OnRoof", "s7LeftRoof", "s7HostilesCleared",
+        # fix1 (14 Dec 2026): street wave, settled exit move, museum raider guns
+        "s7Wave", "s7WaveSpawned", "s7WaveFailed", "s7WaveAttack", "s7WaveElapsed",
+        "s9ExitSettleTicks", "s9ExitLastX", "s9ExitLastY", "s9ExitLastZ", "s9ExitWaitSec", "s9ExitWaitLogged",
+        "s9ExitTries", "s9AheadHeldLogged", "s5RaiderGunOk", "s5RaiderArmTries",
     }
     ns = {
+        "s7Wave": None, "s7WaveSpawned": False, "s7WaveFailed": False, "s7WaveAttack": False, "s7WaveElapsed": 0.0,
+        "s9ExitSettleTicks": 0, "s9ExitLastX": 0.0, "s9ExitLastY": 0.0, "s9ExitLastZ": 0.0, "s9ExitWaitSec": 0.0,
+        "s9ExitWaitLogged": False, "s9ExitTries": 0, "s9AheadHeldLogged": False,
+        "s5RaiderGunOk": None, "s5RaiderArmTries": None,
+        "RaiderWeapon": SimpleNamespace(name="FO4SF_ConcordRaiderPrimary"),
+        "RaiderSidearm": SimpleNamespace(name="FO4SF_ConcordRaiderSidearm"),
+        "PipePistolId": 0x0008A2, "PipeRifleId": 0x0008A3,
         "obj110DisplayedOnce": False,
         "obj115DisplayedOnce": False,
         "obj120DisplayedOnce": False,
@@ -1016,6 +1051,10 @@ def _build_min00_harness(
         "Debug": SimpleNamespace(Notification=lambda _m: None, MessageBox=lambda m: msgboxes.append(str(m))),
         "Game": SimpleNamespace(GetFormFromFile=get_form, GetPlayer=lambda: player),
     }
+    # fix1: the script's own plain numbers (S5.., S7.., S9.. limits written as "int Name = 3") come from the script.
+    for cm in re.finditer(r"^(int|float)\s+(S[579][A-Za-z]\w*)\s*=\s*(-?[0-9.]+)\s*$", psc, re.M):
+        if cm.group(2) not in ns:
+            ns[cm.group(2)] = int(cm.group(3)) if cm.group(1) == "int" else float(cm.group(3))
     _compile_papyrus(
         psc,
         [
@@ -1070,6 +1109,13 @@ def _build_min00_harness(
             "ReplayS7Events",
             "IsOnMuseumRoof",
             "S7HostilesAlive",
+            "S7WaveAlive",
+            "SpawnS7Wave",
+            "UpdateS7Wave",
+            "IsRaiderGun",
+            "EnsureMuseumRaiderGun",
+            "S9ExitDoorSettled",
+            "TryS9MuseumExit",
             "UpdateS7RoofSteps",
             "ReportS7ToPreston",
             "ResolveDiamondCityMapMarker",
@@ -1422,6 +1468,9 @@ class TestR11S6AndS9FullWiring(unittest.TestCase):
         self.assertTrue(mh2.ns["CompleteS9LobbyTalkAndReward"](mh2.player))
         self.assertTrue(mh2.ns["BeginS9MuseumExitAndPatrol"](mh2.player))
         mh2.player.SetPosition(-2350.0, -1465.0, 109.0)
+        # fix1 (14 Dec 2026): the player-ahead branch only moves a group that is out of sight (body not loaded).
+        self.assertFalse(mh2.ns["CheckS9SanctuaryArrival"](mh2.player, 10.0))
+        mh2.preston.loaded = False
         self.assertTrue(mh2.ns["CheckS9SanctuaryArrival"](mh2.player, 10.0))
         self.assertIn("min01 group_arrived sanctuary=true via=unloaded_failsafe", mh2.logs)
         self.assertAlmostEqual(mh2.preston.x, -2356.32, places=2)

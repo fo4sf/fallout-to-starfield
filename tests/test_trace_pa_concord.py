@@ -139,6 +139,13 @@ class _Ref:
     def EquipItem(self, form, *_a):
         self.equipped.append(form)
 
+    def UnequipItem(self, form, *_a):
+        if form in self.equipped:
+            self.equipped.remove(form)
+
+    def GetEquippedWeapon(self, _index=0):
+        return getattr(self, "weapon", None)
+
     def IsEquipped(self, form):
         return form in self.equipped
 
@@ -229,6 +236,9 @@ _PORT_FUNCTIONS = [
     "ObjectReference.OnActivate", "EnsureRoofMinigun", "InAnySuit", "HandleMinigunPress",
     "KeepRoofRouteOpenWithoutStory", "UnlockPlaceDoor",
     "ExitSuit", "LeaveFrameBehind", "RequestExit",
+    # fix1 (14 Dec): the ways out of the suit, the load decision, the weapon line
+    "ServiceExitRequest", "WatchExitGlobal", "HandleFrameItemOff", "LogWeaponState", "NoteEntered",
+    "FinishExitAfterLoad", "Actor.OnItemUnequipped", "Actor.OnItemEquipped", "Actor.OnPlayerLoadGame",
     "Step10NativeEnter", "Step30NativeExit", "Step40AddOnlyFallbackEnter", "OnTimer", "Poll",
 ]
 # Enough of the script as it stood before this build to show the enter/exit loop on it.
@@ -240,7 +250,21 @@ _PORT_STATE = {
     "LastCell", "LastX", "LastY", "LastZ", "LastOxygen", "LastChargeBucket",
     "RoofFrameRef", "RoofFramePlaced", "RoofStaticMisses", "RoofStaticLogged", "PressFrameRef", "PendingEnterFrame",
     "PressPhase", "PressLayer", "PressStartedAt", "ReentryHoldUntil", "MinigunTaken", "MinigunPropRef",
+    "ExitRequested", "ExitRequestedAt", "ExitRequestHow", "ExitWaitLogged", "EnteredAt", "LeftSuitByChoice",
 }
+
+
+class _Global:
+    """A GlobalVariable record: one number."""
+
+    def __init__(self, value=0.0):
+        self.value = float(value)
+
+    def GetValue(self):
+        return self.value
+
+    def SetValue(self, v):
+        self.value = float(v)
 
 
 class _Port:
@@ -300,8 +324,17 @@ class _Port:
             }
             return table.get((int(fid), plugin))
 
+        self.frame_item = _Form(name="FO4SF_PAFrameArmor")
+        self.exit_glob = _Global(0.0)
+        self.removed_pieces = 0
+        self.debug_traces: list[str] = []
+
         def own(local_id):
-            return {0x801: self.frame_base, 0x80E: self.port_core, 0x802: self.pa_race}.get(int(local_id))
+            return {0x801: self.frame_base, 0x80E: self.port_core, 0x802: self.pa_race,
+                    0x808: self.frame_item, 0x815: self.exit_glob}.get(int(local_id))
+
+        def remove_pieces(_p):
+            self.removed_pieces += 1
 
         def find_closest(base, x, y, z, radius):
             if not self.closest_finds or base is not self.static_base:
@@ -321,7 +354,11 @@ class _Port:
                 FadeOutGame=lambda *_a: None,
             ),
             "Utility": SimpleNamespace(GetCurrentRealTime=lambda: self.clock, Wait=lambda _s: None),
-            "Debug": SimpleNamespace(Notification=lambda m: self.notes.append(str(m))),
+            "Debug": SimpleNamespace(Notification=lambda m: self.notes.append(str(m)),
+                                     Trace=lambda m: self.debug_traces.append(str(m)),
+                                     OpenUserLog=lambda _n: True),
+            "RegisterPlayerEvents": lambda _p: None,
+            "LogName": "FO4SFPAPort",
             "InputEnableLayer": SimpleNamespace(Create=make_layer),
             "Trace": lambda m: self.logs.append(str(m)),
             "Id": lambda f: "none" if f is None else getattr(f, "name", str(f)),
@@ -332,7 +369,7 @@ class _Port:
             "SetOwnAv": lambda p, local_id, v: p.SetValue({0x812: self.charge_av, 0x80F: self.inpa_av}.get(int(local_id), local_id), v),
             "ClearDepletedPenalty": lambda _p: None,
             "ApplyNoFallPerk": lambda *_a: None,
-            "RemoveAllPaPieces": lambda _p: None,
+            "RemoveAllPaPieces": remove_pieces,
             "RestorePriorOutfit": lambda _p: None,
             "EquipAllPaPieces": lambda *_a: None,
             "SwapOrDepleteCore": lambda *_a: None,
@@ -357,7 +394,7 @@ class _Port:
             "LastX": 0.0, "LastY": 0.0, "LastZ": 0.0, "LastOxygen": -1.0, "LastChargeBucket": -1,
             "RoofFrameRef": None, "RoofStaticMisses": 0, "PressFrameRef": None, "PendingEnterFrame": None,
             "PressPhase": 0, "PressLayer": None, "PressStartedAt": 0.0, "ReentryHoldUntil": 0.0,
-            "MinigunPropRef": None,
+            "MinigunPropRef": None, "ExitRequestedAt": 0.0, "ExitRequestHow": "", "EnteredAt": 0.0,
         })
         # Every plain value the script declares (ids, plugin names, seconds, the roof spot) comes from the script.
         for m in re.finditer(r"^(int|float|string)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*$", text, re.M):
@@ -831,6 +868,11 @@ class MissionRoofSteps(unittest.TestCase):
         self.assertEqual(ns["s6FullStage"], 65)
         raider.dead = True
         ns["UpdateS7RoofSteps"](mh.player)
+        # fix1 (14 Dec): the street raiders that come with the suit hold the step too (tests/test_fix1_pa_concord.py).
+        self.assertEqual(ns["s6FullStage"], 65)
+        for w in ns["s7Wave"]:
+            w.dead = True
+        ns["UpdateS7RoofSteps"](mh.player)
         self.assertEqual(ns["s6FullStage"], 80)
 
     def test_the_minigun_is_not_needed_for_the_last_step(self):
@@ -935,7 +977,9 @@ class MissionRoofSteps(unittest.TestCase):
         text = MIN00_PSC.read_text(encoding="utf-8")
         timer = r11._extract_fn(text, "OnTimer")[1]
         self.assertIn("UpdateS7RoofSteps(player)", timer)
-        self.assertIn("BeginS9MuseumExitAndPatrol(player)", timer)
+        # fix1 (14 Dec): the timer asks for the exit move through the settled-door test, which then starts it.
+        self.assertIn("TryS9MuseumExit(player)", timer)
+        self.assertIn("BeginS9MuseumExitAndPatrol(player)", r11._extract_fn(text, "TryS9MuseumExit")[1])
         self.assertIn("ReportS7ToPreston(player)", r11._extract_fn(text, "ObjectReference.OnActivate")[1])
 
     def test_the_plugin_builder_carries_the_three_new_lines(self):

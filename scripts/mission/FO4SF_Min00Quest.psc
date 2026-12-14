@@ -279,6 +279,51 @@ bool s7OnRoof = False
 bool s7LeftRoof = False
 bool s7HostilesCleared = False
 
+; fix1 (14 Dec 2026; PARITY.md MI-05, MI-07..MI-10), after the owner run of 13 Dec 18:03-18:19.
+; DON'T REPEAT
+;   1. "Clear Concord of Hostiles" ticked one second after the roof was left: every hostile the mission counted
+;      was dead before the roof, and nothing stood in the street. A test over an empty list is always true.
+;   2. The group's move to the museum front ran while the player was in the middle of the load door (the door
+;      moves the player twice). The placement was refused, and the plain SetPosition after it wrote outdoor
+;      numbers onto actors still in the museum cell. The log said "moveto_front=true" whatever happened.
+;   3. The museum raiders were armed in the same second they were placed, before their bodies were loaded: four
+;      of seven read "UnarmedHuman" afterwards and nothing looked again.
+;   4. CallFunctionNoWait takes every argument of the function it calls; defaults are not filled in.
+;   5. Never move an actor the player can see to make a walk "arrive".
+; Street raiders after the armor: a stand-in for Fallout 4's wave (STAND-INS S-51, backlog card 09).
+int S7WaveSize = 3
+float S7WaveX = -2061.23
+float S7WaveY = -1657.46
+float S7WaveZ = 86.93
+; Fallout 4 starts a 300 s timer when the roof is left (DN092QuestScript) and removes a street raider who has
+; left Concord unseen (MQ03DeathclawFightAliasScript). Ours: after 300 s a wave raider who is not loaded or is
+; farther than S7WaveStrayDist is removed, so the mission cannot hang on one the player cannot find.
+float S7WaveSafetySeconds = 300.0
+float S7WaveStrayDist = 200.0
+Actor[] s7Wave
+bool s7WaveSpawned = False
+bool s7WaveFailed = False
+bool s7WaveAttack = False
+float s7WaveElapsed = 0.0
+; The group's move to the museum front: only after the player has stood outdoors near the museum for this many
+; checks in a row without a jump (the door's own "confirmed" cannot be read from here).
+int S9ExitSettleTicksNeeded = 2
+float S9ExitSettleMove = 30.0
+float S9ExitWaitSafetySeconds = 60.0
+int S9ExitMaxTries = 5
+int s9ExitSettleTicks = 0
+float s9ExitLastX = 0.0
+float s9ExitLastY = 0.0
+float s9ExitLastZ = 0.0
+float s9ExitWaitSec = 0.0
+bool s9ExitWaitLogged = False
+int s9ExitTries = 0
+bool s9AheadHeldLogged = False
+; Museum raiders: the gun is looked at again once the body is loaded.
+int S5RaiderArmMaxTries = 5
+bool[] s5RaiderGunOk
+int[] s5RaiderArmTries
+
 float[] raiderTargetX
 float[] raiderTargetY
 float[] raiderTargetZ
@@ -2182,8 +2227,8 @@ Event OnTimer(int aiTimerID)
             UpdateS5MuseumEncounter(player)
         endif
         UpdateS7RoofSteps(player)
-        if s9LobbyCompleted && !s9PatrolStarted && IsCommonwealthExterior(player)
-            BeginS9MuseumExitAndPatrol(player)
+        if s9LobbyCompleted && !s9PatrolStarted
+            TryS9MuseumExit(player)
         endif
     endif
     bool readyTalk = TalkCompleteReady(stage, dp)
@@ -2897,11 +2942,14 @@ bool Function RelocateMarkerToMergedWorld(ObjectReference mk, string name, float
     return False
 EndFunction
 
-Function MoveActorToExteriorSpot(Actor a, string name, ObjectReference marker, float fx, float fy, float fz, Actor player, string who, string where)
+bool Function MoveActorToExteriorSpot(Actor a, string name, ObjectReference marker, float fx, float fy, float fz, Actor player, string who, string where, bool logResult = False)
 {R11 Step 3q: Moves an actor to a Commonwealth exterior spot via PlaceAt (merged-worldspace-safe MoveTo relative to
- player) followed by exact SetPosition snap for sub-HoldRadius vertical offsets such as S4 balcony z=98.51 m.}
+ player) followed by exact SetPosition snap for sub-HoldRadius vertical offsets such as S4 balcony z=98.51 m.
+ fix1: the snap is only done on an actor that already stands outdoors in the player's world. SetPosition on an
+ actor still in an interior cell writes outdoor numbers into that cell (13 Dec: Preston read "at" the exit spot
+ while in the museum cell, another world away). Returns whether the actor really stands at the spot, outdoors.}
     if a == None
-        return
+        return False
     endif
     float tx = fx
     float ty = fy
@@ -2911,12 +2959,24 @@ Function MoveActorToExteriorSpot(Actor a, string name, ObjectReference marker, f
         ty = marker.GetPositionY()
         tz = marker.GetPositionZ()
     endif
-    if player != None && !player.IsInInterior() && IsCommonwealthExterior(player)
-        PlaceAt(a, name, tx, ty, tz, player, who, where, False)
+    bool outdoors = player != None && !player.IsInInterior() && IsCommonwealthExterior(player)
+    string placed = "not_tried_player_not_outdoors"
+    if outdoors
+        placed = PlaceAt(a, name, tx, ty, tz, player, who, where, False)
     endif
-    if SpotOff(a, tx, ty, tz) > 0.25
+    bool actorOut = !a.IsInInterior() && a.GetWorldSpace() != None
+    if actorOut && outdoors && a.GetWorldSpace() != player.GetWorldSpace()
+        actorOut = False
+    endif
+    if actorOut && SpotOff(a, tx, ty, tz) > 0.25
         a.SetPosition(tx, ty, tz)
     endif
+    float off = SpotOff(a, tx, ty, tz)
+    bool ok = actorOut && off <= HoldRadius
+    if logResult
+        Trace("spot_move " + name + " by=" + who + " place=" + placed + " actor_outdoors=" + actorOut + " off=" + off + " ok=" + ok + " cell=" + a.GetParentCell())
+    endif
+    return ok
 EndFunction
 
 Function ArmPrestonBalconyMusket()
@@ -3301,7 +3361,113 @@ int Function S7HostilesAlive()
             i += 1
         endwhile
     endif
+    return alive + S7WaveAlive()
+EndFunction
+
+int Function S7WaveAlive()
+    int alive = 0
+    if s7Wave != None
+        int i = 0
+        while i < s7Wave.Length
+            Actor w = s7Wave[i]
+            if w != None && !w.IsDead()
+                alive += 1
+            endif
+            i += 1
+        endwhile
+    endif
     return alive
+EndFunction
+
+Function SpawnS7Wave(Actor player)
+{Fallout 4 switches five street raiders on as the player suits up (DN092 stage 75) and they attack when the roof
+ is left (stage 76). The mission plugin has no wave actors yet (backlog card 09), so this is a stand-in
+ (STAND-INS S-51): S7WaveSize copies of the first street raiders, made on the road west of the museum, armed
+ like the first ones. Tried once; if no copy can be made the mission goes on as before and says so.}
+    if s7WaveSpawned || player == None || player.IsInInterior() || !IsCommonwealthExterior(player)
+        return
+    endif
+    s7WaveSpawned = True
+    s7Wave = new Actor[3]
+    int made = 0
+    if Raiders == None || Raiders.Length == 0
+        s7WaveFailed = True
+        Trace("s7 wave spawned=0 failed=true reason=no_street_raider_to_copy")
+        return
+    endif
+    float px = player.GetPositionX()
+    float py = player.GetPositionY()
+    float pz = player.GetPositionZ()
+    int i = 0
+    while i < S7WaveSize && i < 3
+        Actor src = Raiders[i % Raiders.Length]
+        Form wbase = None
+        if src != None
+            wbase = src.GetBaseObject()
+        endif
+        Actor w = None
+        if wbase != None
+            w = player.PlaceAtMe(wbase, 1, False, True, True, None, None, False) as Actor
+        endif
+        if w != None
+            float tx = S7WaveX + 3.0 * i
+            float ty = S7WaveY + 2.0 * i
+            w.MoveTo(player, tx - px, ty - py, S7WaveZ + 0.3 - pz, False, False)
+            w.EnableNoWait(False)
+            ArmRaiderForCombat(w, 200 + i)
+            EquipBalancedRaiderSidearm(w, i)
+            s7Wave[i] = w
+            made += 1
+            Trace("s7 wave raider " + i + " placed at " + w.GetPositionX() + " " + w.GetPositionY() + " " + w.GetPositionZ() + " cell=" + w.GetParentCell())
+        else
+            bool baseFound = wbase != None
+            Trace("s7 wave raider " + i + " not_made base_found=" + baseFound)
+        endif
+        i += 1
+    endwhile
+    s7WaveFailed = made == 0
+    Trace("s7 wave spawned=" + made + " failed=" + s7WaveFailed + " standin=true when=suit_on")
+EndFunction
+
+Function UpdateS7Wave(Actor player)
+{Once a second while the roof steps run. Makes the wave when the suit is on; orders the attack when the roof is
+ left (again every 4 s for any that stopped); after S7WaveSafetySeconds removes a wave raider the player cannot
+ see or reach.}
+    if player == None || s6FullStage < 60 || s7HostilesCleared
+        return
+    endif
+    if !s7WaveSpawned
+        SpawnS7Wave(player)
+    endif
+    if s7Wave == None || !s7LeftRoof
+        return
+    endif
+    bool first = !s7WaveAttack
+    s7WaveAttack = True
+    s7WaveElapsed = s7WaveElapsed + 1.0
+    bool order = first || ((s7WaveElapsed as int) % 4) == 0
+    bool late = s7WaveElapsed >= S7WaveSafetySeconds
+    int ordered = 0
+    int i = 0
+    while i < s7Wave.Length
+        Actor w = s7Wave[i]
+        if w != None && !w.IsDead()
+            bool loaded = w.Is3DLoaded()
+            if late && (!loaded || player.GetDistance(w) > S7WaveStrayDist)
+                Trace("s7 wave safety_remove raider=" + i + " loaded=" + loaded + " d=" + player.GetDistance(w) + " after_s=" + s7WaveElapsed)
+                w.Kill(None)
+                w.DisableNoWait(False)
+            elseif order && loaded && (first || !w.IsInCombat() || w.GetCombatTarget() != player)
+                w.SetRestrained(False)
+                w.StartCombat(player, False)
+                ordered += 1
+            endif
+        endif
+        i += 1
+    endwhile
+    if first
+        Trace("s7 wave attack ordered=" + ordered + " alive=" + S7WaveAlive() + " when=roof_left safety_s=" + S7WaveSafetySeconds)
+    endif
 EndFunction
 
 Function UpdateS7RoofSteps(Actor player)
@@ -3332,11 +3498,16 @@ Function UpdateS7RoofSteps(Actor player)
             Trace("s7 roof_left pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " was_on_roof=" + s7OnRoof)
         endif
     endif
+    UpdateS7Wave(player)
     ; Fallout 4 does not ask for the minigun here (QF_Min00 stages 70/75/80 test the kills only), so a gun that
     ; was never taken, or whose prop could not be found, must not stall the mission: 60 goes on as well as 65.
-    if s6FullStage >= 60 && s7LeftRoof && !s7HostilesCleared
+    ; fix1: the count is only read once the street wave has been tried (made, or failed with a line), so the
+    ; step cannot tick over an empty street in the second the roof is left.
+    if s6FullStage >= 60 && s7LeftRoof && !s7HostilesCleared && s7WaveSpawned
         int alive = S7HostilesAlive()
         if alive == 0
+            bool waveMade = !s7WaveFailed
+            Trace("s7 clear_check alive=0 wave_made=" + waveMade + " wave_attack=" + s7WaveAttack + " fight_s=" + s7WaveElapsed)
             if s6FullStage < 65
                 Trace("s7 stage 80 without_minigun=true")
             endif
@@ -3476,6 +3647,60 @@ int Function PrepareAndChainS9PatrolWaypoints(Actor player)
     return wpCount
 EndFunction
 
+bool Function S9ExitDoorSettled(Actor player)
+{True once the player has stood outdoors in the Commonwealth, within PlaceRadius of the museum front, for
+ S9ExitSettleTicksNeeded checks in a row without a jump of more than S9ExitSettleMove m. The load door moves the
+ player twice (a raw-frame spot, then the street, 3 to 8 s apart on 13 Dec); its "confirmed" is the door
+ script's own and cannot be read from here, so this is the same test made from outside.}
+    if player == None || player.IsInInterior() || !IsCommonwealthExterior(player)
+        s9ExitSettleTicks = 0
+        return False
+    endif
+    float px = player.GetPositionX()
+    float py = player.GetPositionY()
+    float pz = player.GetPositionZ()
+    float ex = px - S9MuseumExitX
+    float ey = py - S9MuseumExitY
+    if ex * ex + ey * ey > PlaceRadius * PlaceRadius
+        s9ExitSettleTicks = 0
+        return False
+    endif
+    float mx = px - s9ExitLastX
+    float my = py - s9ExitLastY
+    float mz = pz - s9ExitLastZ
+    bool jumped = s9ExitSettleTicks > 0 && mx * mx + my * my + mz * mz > S9ExitSettleMove * S9ExitSettleMove
+    s9ExitLastX = px
+    s9ExitLastY = py
+    s9ExitLastZ = pz
+    if jumped
+        s9ExitSettleTicks = 1
+        return False
+    endif
+    s9ExitSettleTicks += 1
+    return s9ExitSettleTicks >= S9ExitSettleTicksNeeded
+EndFunction
+
+Function TryS9MuseumExit(Actor player)
+{Once a second after the reward talk until the walk has started. Indoors: nothing. Outdoors: wait for the door
+ to have settled, then move the group and start the walk. Safety timer: after S9ExitWaitSafetySeconds outdoors
+ without a settled check (the player left another way, far from the museum) the walk is started anyway.}
+    if player == None || player.IsInInterior() || !IsCommonwealthExterior(player)
+        s9ExitSettleTicks = 0
+        return
+    endif
+    s9ExitWaitSec = s9ExitWaitSec + 1.0
+    bool settled = S9ExitDoorSettled(player)
+    if !settled && s9ExitWaitSec < S9ExitWaitSafetySeconds
+        if !s9ExitWaitLogged
+            s9ExitWaitLogged = True
+            Trace("min01 museum_exit waiting reason=door_not_settled pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ() + " safety_s=" + S9ExitWaitSafetySeconds)
+        endif
+        return
+    endif
+    Trace("min01 museum_exit go settled=" + settled + " waited_s=" + s9ExitWaitSec + " pos=" + player.GetPositionX() + " " + player.GetPositionY() + " " + player.GetPositionZ())
+    BeginS9MuseumExitAndPatrol(player)
+EndFunction
+
 bool Function BeginS9MuseumExitAndPatrol(Actor player = None)
 {R11 Step 3q: Releases Preston on BOTH 0x0800 and 0x0814, places Preston & group outside the Museum front exit
  (-2010.57, -1697.94, 89.26), ensures 0xB8A Diamond City MapMarker + 0xB82..0xB89 waypoints are relocated into player's
@@ -3487,10 +3712,15 @@ bool Function BeginS9MuseumExitAndPatrol(Actor player = None)
         player = Game.GetPlayer()
     endif
     SyncKeeperPrestonMode(False, True)
+    int want = 0
+    int moved = 0
     if Preston != None
         Preston.SetRestrained(False)
         prestonHeld = False
-        MoveActorToExteriorSpot(Preston, "Preston", S9MuseumExitMarker, S9MuseumExitX, S9MuseumExitY, S9MuseumExitZ, player, "s9_exit", "outside the museum")
+        want += 1
+        if MoveActorToExteriorSpot(Preston, "Preston", S9MuseumExitMarker, S9MuseumExitX, S9MuseumExitY, S9MuseumExitZ, player, "s9_exit", "outside the museum", True)
+            moved += 1
+        endif
     endif
     if MinutemenGroup != None
         int gi = 0
@@ -3498,12 +3728,28 @@ bool Function BeginS9MuseumExitAndPatrol(Actor player = None)
             Actor m = MinutemenGroup[gi]
             if m != None
                 m.SetRestrained(False)
-                MoveActorToExteriorSpot(m, "Minuteman", S9MuseumExitMarker, S9MuseumExitX, S9MuseumExitY, S9MuseumExitZ, player, "s9_exit", "outside the museum")
+                want += 1
+                if MoveActorToExteriorSpot(m, "Minuteman", S9MuseumExitMarker, S9MuseumExitX, S9MuseumExitY, S9MuseumExitZ, player, "s9_exit", "outside the museum", True)
+                    moved += 1
+                endif
             endif
             gi += 1
         endwhile
     endif
-    Trace("min01 museum_exit moveto_front=true")
+    ; The real result, not a fixed word (13 Dec: "moveto_front=true" was printed with the whole group still in
+    ; the museum cell). Not all outdoors: try again on the next check, S9ExitMaxTries times; then start the walk
+    ; anyway and leave the rest to the Sanctuary failsafe, which says why it fired.
+    s9ExitTries += 1
+    if moved < want && s9ExitTries < S9ExitMaxTries
+        Trace("min01 museum_exit moveto_front=false moved=" + moved + "/" + want + " try=" + s9ExitTries + " of=" + S9ExitMaxTries + " retry=true")
+        return False
+    endif
+    if moved >= want
+        Trace("min01 museum_exit moveto_front=true")
+        Trace("min01 museum_exit result moved=" + moved + "/" + want + " tries=" + s9ExitTries)
+    else
+        Trace("min01 museum_exit moveto_front=false moved=" + moved + "/" + want + " try=" + s9ExitTries + " of=" + S9ExitMaxTries + " retry=false gave_up=true next=sanctuary_failsafe")
+    endif
 
     if !s9DiamondCityMerged && player != None && IsCommonwealthExterior(player)
         RevealDiamondCityMapMarker(player)
@@ -3556,15 +3802,37 @@ bool Function CheckS9SanctuaryArrival(Actor player, float deltaSec = 1.0)
                 playerInSanctuary = True
             endif
         endif
-        if s9PatrolElapsed >= S9PatrolFailsafeSeconds || (playerInSanctuary && prestonDist > S9SanctuaryGroupFarDist)
+        ; Two reasons to bring the group to Sanctuary without the walk, each named in the log:
+        ;   timer: the walk has run S9PatrolFailsafeSeconds (the safety timer; it always fires);
+        ;   player ahead: the player stands in Sanctuary, the group is far AND out of sight (Preston's body is
+        ;   not loaded). A group the player can see is left to walk in: nobody is moved in view (DON'T REPEAT 5).
+        bool prestonLoaded = Preston != None && Preston.Is3DLoaded()
+        bool timerDue = s9PatrolElapsed >= S9PatrolFailsafeSeconds
+        bool aheadFar = playerInSanctuary && prestonDist > S9SanctuaryGroupFarDist
+        bool aheadDue = aheadFar && !prestonLoaded
+        if aheadFar && prestonLoaded && !timerDue && !s9AheadHeldLogged
+            s9AheadHeldLogged = True
+            Trace("min01 failsafe held reason=group_in_sight elapsed_s=" + s9PatrolElapsed + " preston_dist_m=" + prestonDist + " timer_s=" + S9PatrolFailsafeSeconds)
+        endif
+        if timerDue || aheadDue
             arrived = True
             via = "unloaded_failsafe"
+            string why = "timer_ran_out"
+            if !timerDue
+                why = "player_in_sanctuary_group_out_of_sight"
+            endif
+            Trace("min01 failsafe fired reason=" + why + " elapsed_s=" + s9PatrolElapsed + " timer_s=" + S9PatrolFailsafeSeconds + " preston_dist_m=" + prestonDist + " far_m=" + S9SanctuaryGroupFarDist + " preston_loaded=" + prestonLoaded + " player_in_sanctuary=" + playerInSanctuary)
             ObjectReference lastWp = None
             if S9PatrolWaypoints != None && S9PatrolWaypoints.Length > 0
                 lastWp = S9PatrolWaypoints[S9PatrolWaypoints.Length - 1]
             endif
+            int fsWant = 0
+            int fsMoved = 0
             if Preston != None
-                MoveActorToExteriorSpot(Preston, "Preston", lastWp, S9SanctuaryX, S9SanctuaryY, S9SanctuaryZ, player, "s9_failsafe", "in Sanctuary")
+                fsWant += 1
+                if MoveActorToExteriorSpot(Preston, "Preston", lastWp, S9SanctuaryX, S9SanctuaryY, S9SanctuaryZ, player, "s9_failsafe", "in Sanctuary", True)
+                    fsMoved += 1
+                endif
                 Preston.EvaluatePackage()
             endif
             if MinutemenGroup != None
@@ -3572,12 +3840,16 @@ bool Function CheckS9SanctuaryArrival(Actor player, float deltaSec = 1.0)
                 while mi < MinutemenGroup.Length
                     Actor gm = MinutemenGroup[mi]
                     if gm != None
-                        MoveActorToExteriorSpot(gm, "Minuteman", lastWp, S9SanctuaryX, S9SanctuaryY, S9SanctuaryZ, player, "s9_failsafe", "in Sanctuary")
+                        fsWant += 1
+                        if MoveActorToExteriorSpot(gm, "Minuteman", lastWp, S9SanctuaryX, S9SanctuaryY, S9SanctuaryZ, player, "s9_failsafe", "in Sanctuary", True)
+                            fsMoved += 1
+                        endif
                         gm.EvaluatePackage()
                     endif
                     mi += 1
                 endwhile
             endif
+            Trace("min01 failsafe result moved=" + fsMoved + "/" + fsWant)
         endif
     endif
     if !arrived
@@ -3878,6 +4150,52 @@ Function InitializeS5MuseumEncounter(Actor player)
     Trace("s5 museum initialized raiders=" + S5MuseumRaiders.Length + " medkit_stimpak=" + (stimpak != None))
 EndFunction
 
+bool Function IsRaiderGun(Weapon w)
+{One of the guns the mission gives its raiders (the primary, the stand-in sidearm, the pipe pistol or rifle).}
+    if w == None
+        return False
+    endif
+    if (RaiderWeapon != None && w == RaiderWeapon) || (RaiderSidearm != None && w == RaiderSidearm)
+        return True
+    endif
+    Form pp = LookupOptionalForm(PipePistolId, "FO4SFCoreValues.esm")
+    Form pr = LookupOptionalForm(PipeRifleId, "FO4SFCoreValues.esm")
+    return (pp != None && (w as Form) == pp) || (pr != None && (w as Form) == pr)
+EndFunction
+
+Function EnsureMuseumRaiderGun(Actor mr, int i)
+{The museum raiders are armed in the second they are placed, while the player is still in the load door and
+ their bodies are not loaded: on 13 Dec raiders 0-3 then read "UnarmedHuman" and nothing looked again. This looks
+ once the body is loaded and arms again until a mission gun is in the hands, S5RaiderArmMaxTries times, with one
+ line per look.}
+    if mr == None || i < 0 || i >= 16
+        return
+    endif
+    if s5RaiderGunOk == None
+        s5RaiderGunOk = new bool[16]
+        s5RaiderArmTries = new int[16]
+    endif
+    if s5RaiderGunOk[i] || s5RaiderArmTries[i] >= S5RaiderArmMaxTries
+        return
+    endif
+    int tries = s5RaiderArmTries[i]
+    Weapon was = mr.GetEquippedWeapon()
+    if IsRaiderGun(was)
+        s5RaiderGunOk[i] = True
+        Trace("s5 museum_raider " + i + " gun_check ok=true weapon=" + was + " rearms=" + tries)
+        return
+    endif
+    tries += 1
+    s5RaiderArmTries[i] = tries
+    ArmRaiderForCombat(mr, i)
+    EquipBalancedRaiderSidearm(mr, i)
+    Weapon cur = mr.GetEquippedWeapon()
+    bool ok = IsRaiderGun(cur)
+    s5RaiderGunOk[i] = ok
+    bool gaveUp = !ok && tries >= S5RaiderArmMaxTries
+    Trace("s5 museum_raider " + i + " rearm try=" + tries + " of=" + S5RaiderArmMaxTries + " was=" + was + " now=" + cur + " ok=" + ok + " gave_up=" + gaveUp + " body_loaded=true")
+EndFunction
+
 Function UpdateS5MuseumEncounter(Actor player)
     if !EnableS6ToS9Full || KeeperOnly || player == None
         return
@@ -3896,19 +4214,27 @@ Function UpdateS5MuseumEncounter(Actor player)
         Actor mr = S5MuseumRaiders[i]
         if mr == None || mr.IsDead()
             deadCount += 1
-        elseif doEngage && mr.Is3DLoaded()
-            mr.SetRestrained(False)
-            mr.EvaluatePackage()
-            if !mr.IsInCombat() || mr.GetCombatTarget() != player
-                var[] combatArgs = new var[1]
-                combatArgs[0] = player
-                mr.CallFunctionNoWait("StartCombat", combatArgs)
+        elseif mr.Is3DLoaded()
+            EnsureMuseumRaiderGun(mr, i)
+            if doEngage
+                mr.SetRestrained(False)
+                mr.EvaluatePackage()
+                ; A call by name takes every argument of the function, defaults included (13 Dec: 33 + 44
+                ; Papyrus errors "Expected 2, got 1" / "Expected 5, got 3"; neither call ever ran).
+                if !mr.IsInCombat() || mr.GetCombatTarget() != player
+                    var[] combatArgs = new var[2]
+                    combatArgs[0] = player
+                    combatArgs[1] = False
+                    mr.CallFunctionNoWait("StartCombat", combatArgs)
+                endif
+                var[] pathArgs = new var[5]
+                pathArgs[0] = player
+                pathArgs[1] = 1.0
+                pathArgs[2] = 1.0
+                pathArgs[3] = -1.0
+                pathArgs[4] = False
+                mr.CallFunctionNoWait("PathToReference", pathArgs)
             endif
-            var[] pathArgs = new var[3]
-            pathArgs[0] = player
-            pathArgs[1] = 1.0
-            pathArgs[2] = 1.0
-            mr.CallFunctionNoWait("PathToReference", pathArgs)
         endif
         i += 1
     endwhile
