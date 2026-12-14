@@ -124,7 +124,9 @@ static class ConcordStreetFight
                 var prim = obj.Primitive ?? throw new Mission.Refusal($"street fight: trigger {obj.FormKey.ID:X6} has no primitive shape");
                 if (MathF.Abs(obj.Rotation.X) > 1e-4f || MathF.Abs(obj.Rotation.Y) > 1e-4f)
                     throw new Mission.Refusal($"street fight: trigger {obj.FormKey.ID:X6} is tilted; only a turn about the up axis is handled");
-                float scale = obj.Scale ?? 1f;
+                // The library hands out a primitive's full size (a box's edge lengths, a ball's diameter); the script's
+                // tests want half sizes and a radius. Checked against the file's own bytes and a played run (private notes).
+                float scale = (obj.Scale ?? 1f) * 0.5f;
                 int kind = (int)prim.Type;
                 if (sets == StageDeathclaw)
                 {
