@@ -84,18 +84,19 @@ PIPEXIT_DEFAULTS = (
 # As above: helpers, script variables and switch values go with every translation (absent at 7c10d0fc and earlier).
 FIX1_HELPERS = (
     "PlayConsoleClip", "LogLiftPlatformReadback", "NoteArrivalFirstExit", "ArrivalBeatOver", "HandleArrivalBeatTimer",
-    "HandleLandingFadeTimer", "ResetLandingFadeHold", "GuardedCheckLanding",
+    "HandleLandingFadeTimer", "ResetLandingFadeHold", "GuardedCheckLanding", "SetPipboyKeyHold",
 )
 FIX1_VARS = (
     "consoleClipSkipLogged", "liftPlatformPreparedAt", "landingFadePrepared", "landingFadePath", "landingFadeHeldAt",
     "landingFadeHoldWhy", "loadingMenuClosedAt", "arrivalFirstExitNoted", "landedDuringRise", "checkLandingBusy",
-    "checkLandingBusyAt",
+    "checkLandingBusyAt", "pipboyKeyHoldNoRouteLogged",
 )
 FIX1_DEFAULTS = (
     ("consoleClipSkipLogged", False), ("liftPlatformPreparedAt", 0.0), ("landingFadePrepared", False),
     ("landingFadePath", ""), ("landingFadeHeldAt", 0.0), ("landingFadeHoldWhy", ""), ("loadingMenuClosedAt", 0.0),
     ("arrivalFirstExitNoted", False), ("landedDuringRise", False), ("checkLandingBusy", False),
-    ("checkLandingBusyAt", 0.0),
+    ("checkLandingBusyAt", 0.0), ("pipboyKeyHoldNoRouteLogged", False), ("PipboyKeyHoldGlobal", None),
+    ("PipboyKeyHoldId", 0),
     ("ConsoleAnimGraph", False), ("LiftPlatformReadback", 1.5), ("PipboyRequestGlobal", None),
     ("PipboyRequestAckWait", 0.6), ("ArrivalLandDuringRise", True), ("ArrivalRiseLead", 0.0),
     ("LandingFadeClosedSettle", 0.3), ("LandingFadeLoadingWait", 6.0),

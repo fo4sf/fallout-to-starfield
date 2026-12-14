@@ -352,6 +352,39 @@ class Fault4PluginRouteTests(Harness):
         self.assertEqual(self.at("controls_on"), 11.2, "the wait for an answer does not lengthen the hold")
         self.assertTrue(any("console screen shown on_glass=False stand_in=True" in t for t in self.traces), self.traces)
 
+    def test_the_key_hold_global_is_on_for_every_hold_and_off_at_every_end(self):
+        """The plugin's second global: while it is 0.5 or more the Pip-Boy keys open nothing (Tab during a hold)."""
+        hold = self.ns["PipboyKeyHoldGlobal"] = Glob(self.log, takes=False)
+        self.ns["PipboyRequestGlobal"] = Glob(self.log)
+        self.ns["HandlePipboyPickup"](self.player)
+        self.assertEqual(hold.value, 1.0, "on from the press, through the scripted open, until the first close")
+        self.ns["HandlePipboyMenuEvent"](True)
+        self.ns["HandlePipboyMenuEvent"](False)
+        self.ns["HandlePipboyOpenTimer"]()
+        self.assertEqual(hold.value, 0.0)
+        self.assertTrue(any(t.startswith("pipboy key hold on=true why=pipboy_pickup") for t in self.traces), self.traces)
+        self.assertTrue(any(t.startswith("pipboy key hold on=false why=pipboy_first_close") for t in self.traces), self.traces)
+        self.ns["ActivateGearDoorConsole"]()
+        self.assertEqual(hold.value, 0.0, "off again when the console gives the controls back")
+        self.assertTrue(any(t.startswith("pipboy key hold on=true why=door_console") for t in self.traces), self.traces)
+        self.assertTrue(self.ns["BeginSceneHold"]("lift_ride", 3, 120.0))
+        self.assertEqual(hold.value, 1.0)
+        self.ns["SceneHoldSafetyRelease"]()                   # the safety timer clears it too
+        self.assertEqual(hold.value, 0.0)
+        hold.value = 1.0                                      # a save made in a hold, loaded: the layer is gone
+        self.ns["sceneHoldLayer"] = None
+        self.ns["RecoverSceneHoldOnLoad"]()
+        self.assertEqual(hold.value, 0.0, "a load never leaves the Pip-Boy keys dead")
+
+    def test_without_the_key_hold_binding_nothing_is_written_and_one_line_says_so(self):
+        self.assertTrue(self.ns["BeginSceneHold"]("a", 1, 10.0))
+        self.ns["EndSceneHold"]("test")
+        self.assertTrue(self.ns["BeginSceneHold"]("b", 1, 10.0))
+        lines = [t for t in self.traces if t.startswith("pipboy key hold")]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("sent=False reason=no_plugin_route hook=PipboyKeyHoldGlobal", lines[0])
+        self.assertRegex(read(PSC), r"(?m)^GlobalVariable Property PipboyKeyHoldGlobal Auto Const")
+
     def test_with_no_binding_the_old_log_line_and_the_old_behaviour(self):
         self.ns["HandlePipboyPickup"](self.player)
         self.assertNotIn("plugin_request", self.kinds())

@@ -141,6 +141,11 @@ GlobalVariable Property PipboyRequestGlobal Auto Const
 {fix1 HOOK pipboy-plugin-request, the preferred binding: the global the Pip-Boy plugin polls for script requests and
  sets back to 0 when it takes one (2 = boot film and open on STAT, 3 = the door console's two lines on the glass).
  None = not bound; PipboyOpenRequestId is tried next; with neither there is no route and the callers fall back.}
+GlobalVariable Property PipboyKeyHoldGlobal Auto Const
+{fix1 HOOK pipboy-plugin-key-hold: the global the Pip-Boy plugin reads as "a scripted scene holds the player" (1 while
+ one of our holds runs, 0 otherwise). None = not bound; PipboyKeyHoldId is tried next.}
+int Property PipboyKeyHoldId = 0 Auto Const
+{fix1: form id of that global in PipboyOpenRequestPlugin. 0 = not bound.}
 float Property PipboyRequestAckWait = 0.6 Auto Const
 {fix1: seconds the script waits for the plugin to take a request (the global back at 0) before it takes the request back
  and falls back to the behaviour without a route.}
@@ -575,6 +580,7 @@ bool pipboyFirstOpenSeen = false
 bool pipboyMenuOpenNow = false
 bool consoleSceneDone = false                                ; the door console's held scene has played and the door started
 bool consoleClipSkipLogged = false                           ; fix1: the "no animation graph" line is written once
+bool pipboyKeyHoldNoRouteLogged = false                      ; fix1: the "no key-hold route" line is written once
 float liftPlatformPreparedAt = 0.0                           ; fix1: real time of the step onto the lift platform (read-back clock)
 bool landingFadePrepared = false                             ; fix1: the landing's fade in has been asked for and is held or due
 string landingFadePath = ""                                  ; fix1: the path name of the held fade in (for its log lines)
@@ -5634,9 +5640,37 @@ bool Function BeginSceneHold(string why, int kind, float safetySeconds)
     sceneHoldWhy = why
     sceneHoldStartedAt = Utility.GetCurrentRealTime()
     ApplySceneHoldControls(kind)
+    SetPipboyKeyHold(true, why)                              ; fix1: the Pip-Boy keys too, when the plugin has the route
     StartTimer(safetySeconds, 11)
     Trace("scene hold begin why=" + why + " kind=" + kind + " safety_s=" + safetySeconds)
     return true
+EndFunction
+
+Function SetPipboyKeyHold(bool on, string why)
+{fix1 (14 Dec 2026) HOOK pipboy-plugin-key-hold. Fallout 4's scene layer takes the Pip-Boy key away; our input layer
+ cannot (the Pip-Boy key is the plugin's own). The plugin reads a second global: 0.5 or more = its Pip-Boy keys open
+ nothing (the script's own requests still do; closing is not blocked); the plugin gives the key back by itself after
+ 30 s. Bound by the PipboyKeyHoldGlobal property or by PipboyKeyHoldId; with neither nothing is written, and one line
+ says so once. Clearing is done on every end of a hold, also when a load has lost the layer.}
+    GlobalVariable holdGlob = PipboyKeyHoldGlobal
+    if holdGlob == None && PipboyKeyHoldId > 0
+        holdGlob = Game.GetFormFromFile(PipboyKeyHoldId, PipboyOpenRequestPlugin) as GlobalVariable
+    endif
+    if holdGlob == None
+        if on && !pipboyKeyHoldNoRouteLogged
+            pipboyKeyHoldNoRouteLogged = true
+            Trace("pipboy key hold sent=False reason=no_plugin_route hook=PipboyKeyHoldGlobal first_why=" + why + " later=unlogged")
+        endif
+        return
+    endif
+    float holdWas = holdGlob.GetValue()
+    if on
+        holdGlob.SetValue(1.0)
+        Trace("pipboy key hold on=true why=" + why + " was=" + holdWas + " plugin_safety_s=30")
+    elseif holdWas >= 0.5
+        holdGlob.SetValue(0.0)
+        Trace("pipboy key hold on=false why=" + why)
+    endif
 EndFunction
 
 Function ApplySceneHoldControls(int kind)
@@ -5658,6 +5692,7 @@ EndFunction
 bool Function EndSceneHold(string why)
 {Controls back and the layer gone. True when a hold was released. Safe to call at any time.}
     CancelTimer(11)
+    SetPipboyKeyHold(false, why)                             ; fix1: before the early return: a load may have lost the layer
     if sceneHoldLayer == None
         return false
     endif
