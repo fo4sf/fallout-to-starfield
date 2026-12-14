@@ -444,7 +444,7 @@ def check_minrecruit_bundle(
             want_rel = f"scripts/{script_name.lower()}.pex"
             arc = Ba2(str(main_ba2))
             idx = arc.find(want_rel)
-            if idx < 0:
+            if idx is None or idx < 0:
                 vmad_errs.append(f"Main BA2 missing entry '{want_rel}'")
             else:
                 packed_pex = arc.read(idx)
