@@ -56,7 +56,14 @@ float Property S9MuseumExitX = -2010.57 Auto Const
 float Property S9MuseumExitY = -1697.94 Auto Const
 float Property S9MuseumExitZ = 89.26 Auto Const
 int Property LaserMusketId = 0 Auto Const
+{Legacy VMAD value (FO4SFCoreValues.esm 0x89D, the musket without receivers). NOT handed out since 14 Dec (owner: player musket is WeaponsEarly 0x82E).}
 int Property FusionCellId = 0 Auto Const
+{Legacy VMAD value (FO4SFCoreValues.esm 0x89B). NOT handed out since 14 Dec: 0x82E fires WeaponsEarly 0x823 cells.}
+string Property PlayerMusketPlugin = "FO4SFWeaponsEarly.esm" Auto Const
+int Property PlayerMusketId = 0x00082E Auto Const
+{FO4_WE_LaserMusket: the musket with the crank receiver slot (owner decision 14 Dec, D-WEAP note).}
+int Property PlayerFusionCellId = 0x000823 Auto Const
+{FO4_WE_AmmoFusionCell: the ammo 0x82E fires (WAM2).}
 int Property BottlecapId = 0 Auto Const
 int Property DiamondCityMapMarkerId = 0x000B8A Auto Const
 float Property DiamondCityMapMarkerX = -1416.36 Auto Const
@@ -3148,13 +3155,13 @@ bool Function TryGrantS4FallenMinutemanMusket(Actor player)
     if !EnableS4Balcony || KeeperOnly || player == None || s4MusketTaken
         return False
     endif
-    Weapon musket = LookupOptionalForm(LaserMusketId, "FO4SFCoreValues.esm") as Weapon
+    Weapon musket = LookupOptionalForm(PlayerMusketId, PlayerMusketPlugin) as Weapon
     if musket == None
-        Trace("s4 laser_musket skipped reason=not_built_yet")
+        Trace("s4 laser_musket skipped reason=not_found plugin=" + PlayerMusketPlugin + " id=" + PlayerMusketId)
         return False
     endif
     player.AddItem(musket, 1, False)
-    Ammo fcell = LookupOptionalForm(FusionCellId, "FO4SFCoreValues.esm") as Ammo
+    Ammo fcell = LookupOptionalForm(PlayerFusionCellId, PlayerMusketPlugin) as Ammo
     int grantedCells = 0
     if fcell != None && S4MusketFusionCells > 0
         player.AddItem(fcell, S4MusketFusionCells, False)
@@ -3162,7 +3169,7 @@ bool Function TryGrantS4FallenMinutemanMusket(Actor player)
     endif
     s4MusketTaken = True
     SetObjectiveCompleted(70)
-    Trace("s4 laser_musket granted cells=" + grantedCells)
+    Trace("s4 laser_musket granted plugin=" + PlayerMusketPlugin + " id=" + PlayerMusketId + " cell_id=" + PlayerFusionCellId + " cells=" + grantedCells)
     return True
 EndFunction
 
@@ -3992,7 +3999,7 @@ bool Function CompleteS9LobbyTalkAndReward(Actor player)
         player.AddItem(capsForm, S9RewardCaps, False)
         capsFormOk = True
     endif
-    Form cellForm = LookupOptionalForm(FusionCellId, "FO4SFCoreValues.esm")
+    Form cellForm = LookupOptionalForm(PlayerFusionCellId, PlayerMusketPlugin)
     bool cellsFormOk = False
     if cellForm != None && S9RewardFusionCells > 0
         player.AddItem(cellForm, S9RewardFusionCells, False)

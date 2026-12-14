@@ -16,6 +16,14 @@ int Property FallbackFormId = 0 Auto Const
 int Property PrimaryCount = 1 Auto Const
 int Property SecondaryCount = 0 Auto Const
 bool Property ConsumeOnActivate = True Auto Const
+; 14 Dec (owner, D-WEAP note): the player's musket is WeaponsEarly 0x82E, which fires WeaponsEarly 0x823 cells.
+; The installed FO4SFMission.esm still stores the CoreValues ids (musket 0x89D, cells 0x89B) on these refs; they are
+; mapped here so the musket and its cells always come from the same plugin. Other kinds are unchanged.
+string Property PlayerMusketPlugin = "FO4SFWeaponsEarly.esm" Auto Const
+int Property PlayerMusketId = 0x00082E Auto Const
+int Property PlayerFusionCellId = 0x000823 Auto Const
+int Property LegacyMusketId = 0x00089D Auto Const
+int Property LegacyFusionCellId = 0x00089B Auto Const
 
 string LogName = "fo4sf_mission"
 bool handled = False
@@ -46,6 +54,16 @@ bool Function GrantEntry(Actor player, int fid, string pluginName, int count, in
     return True
 EndFunction
 
+; CoreValues musket/cell ids -> the WeaponsEarly ones (same plugin for both); any other id stays in CoreValuesPlugin.
+bool Function GrantMusketOrCell(Actor player, int fid, int count)
+    if fid == LegacyMusketId || fid == PlayerMusketId
+        return GrantEntry(player, PlayerMusketId, PlayerMusketPlugin, count)
+    elseif fid == LegacyFusionCellId || fid == PlayerFusionCellId
+        return GrantEntry(player, PlayerFusionCellId, PlayerMusketPlugin, count)
+    endif
+    return GrantEntry(player, fid, CoreValuesPlugin, count)
+EndFunction
+
 Event OnActivate(ObjectReference akActionRef)
     Actor player = Game.GetPlayer()
     if player == None || (akActionRef != None && akActionRef != player)
@@ -62,8 +80,8 @@ Event OnActivate(ObjectReference akActionRef)
         if min00 != None
             min00.TryGrantS4FallenMinutemanMusket(player)
         else
-            GrantEntry(player, PrimaryFormId, CoreValuesPlugin, PrimaryCount)
-            GrantEntry(player, SecondaryFormId, CoreValuesPlugin, SecondaryCount)
+            GrantMusketOrCell(player, PrimaryFormId, PrimaryCount)
+            GrantMusketOrCell(player, SecondaryFormId, SecondaryCount)
         endif
         DisableNoWait(False)
         Trace("pickup display_musket handled=true")
@@ -85,9 +103,9 @@ Event OnActivate(ObjectReference akActionRef)
         return
     elseif ItemKind == "fusion_cell"
         handled = True
-        bool okFc = GrantEntry(player, PrimaryFormId, CoreValuesPlugin, PrimaryCount)
+        bool okFc = GrantMusketOrCell(player, PrimaryFormId, PrimaryCount)
         DisableNoWait(False)
-        Trace("pickup fusion_cell count=" + PrimaryCount + " granted=" + okFc)
+        Trace("pickup fusion_cell count=" + PrimaryCount + " granted=" + okFc + " plugin=" + PlayerMusketPlugin + " id=" + PlayerFusionCellId)
         return
     elseif ItemKind == "stimpak"
         handled = True
