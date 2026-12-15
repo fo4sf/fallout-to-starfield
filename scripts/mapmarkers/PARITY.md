@@ -34,3 +34,13 @@ moved in while the ride was landing; (6) `AddToMap` and `MoveTo` on the landing 
 | markers during the arrival | nothing to move | `Place` moves nothing while the new game quest's stage is from 30 (lift started) up to 200 (landed), at most `ArrivalDeferMax` (90 s) from its first outdoor pass (`ArrivalDefers`) | DEVIATION (ours alone) | none; not run in game |
 | the landing spot's pad, trigger, heading | not Fallout 4's | never added to the map and the pad never moved (`IsMapMarkerEntry`, `LandingAt`) | ours | none |
 | the border signal during a door's move | none | not read while a load door moves the player or the player's body is not loaded (`LoadDoorBusy`, FO4SF_LoadDoorQuest.IsBusy) | ours | none |
+
+## No place is on the map before the player learns of it (fix3b, 15 Dec 2026, after the owner's run of 14 Dec)
+
+DON'T REPEAT: (7) `AddToMap(False)` on every marker in the new game's map setup (`PrepareKnownUndiscoveredSingle`): the
+game then holds every place as "told about" and the Pip-Boy map drew about 310 places at a new game (D-MAP note, 14 Dec).
+
+| behaviour | Fallout 4 | ours | port or deviation | second reader |
+|---|---|---|---|---|
+| places on the map at a new game | none but what the player has found; a place appears when discovered, when a quest or a line of dialogue reveals it, or through the perk | the map setup only enables each marker and counts it; it adds none to the map. `AddToMap` is left in one place of this script, the silent Vault 111 discovery (`DiscoverSingleMarkerSilent`, D-WORLD-22); a quest's own reveal stays with that quest (Diamond City in `FO4SF_Min00Quest`) | PORT | `tests/test_fix1_world_markers.py` (fails on 4210d578); not run in game |
+| a place found on foot after this change | discovered on approach | UNPROVEN: whether a marker that was never added to the map still discovers on approach is not shown offline. Sanctuary and Red Rocket use their own arrival path (`PlaceArrivalSet`) | open | none; game row `map_known_census` |

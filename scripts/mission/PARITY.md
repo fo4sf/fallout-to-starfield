@@ -34,3 +34,13 @@ for a small step back at a talk (a loading screen); (e) looking for the 5 m gree
 | the greeting's distance | between 5.0 m and 3.6 m (n=1525 to n=1527) | inside `NearTickRadius` (30 m), until a talk was seen, one distance read every `NearTickSeconds` (0.25 s); the full rule runs once that read is inside 5 m. At a sprint (7 m/s) the greeting falls between 5.0 m and 3.25 m; the script's own reads take frames on top (measured in game by the `near_ticks` and `near_s` of the greeting line) | PORT of the distance, by polling | none; not run in game |
 | the player presses E first | one talk | one activation in flight at a time (`talkActivateBusy`, dropped by a 5 s safety timer); the greeting is skipped, with a log line, when an activation is in flight or a talk was seen | PORT | none |
 | the player's place at the talk | not moved | not moved; only a player standing inside Codsworth's chassis (under `CameraGuardInside`, 0.75 m) is still set back, with a `player_move` log line first | PORT; the chassis case is ours | none |
+
+## Codsworth's body parts (fix3b, 15 Dec 2026, after the owner's run of 14 Dec)
+
+DON'T REPEAT: copying the Mini Bot's body part data for the Mr. Handy body with its part types kept: the chest became
+the head part and six parts shared one arm type.
+
+| behaviour | Fallout 4 | ours | port or deviation | second reader |
+|---|---|---|---|---|
+| which part is the head, the eye, the torso, each arm | Fallout 4's own Mr. Handy body part data, one type per part | each part of `FO4SF_CodsworthBodyPartData` takes its type from that record, read from the player's Fallout4.esm at build time (`make_mission.py --codsworth-bptd 1`, `dotnet/Mission --codsworth-bptd`); no value is kept in this repository. The centre-of-mass part is ours and keeps its own type | PORT | `scripts/mission/check_codsworth_bptd.py` (fails on the 14 Dec builds), `tests/test_fix3b_codsworth_bptd.py`; not run in game |
+| the talk camera on Codsworth | frames his eye stalk | UNPROVEN: no read shows that Starfield's talk camera uses the head part. Per-NPC zoom (D-DIALOGUE note) is not delivered by this | open | none |

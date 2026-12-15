@@ -119,3 +119,15 @@ is byte-frozen and unchanged. Dressing skipped: the loading screen's own art and
 | place changes at the lift exit | one, inside one black of 11.65 s with one loading menu of 6.6 s (n=1446 to n=1461) | four calls on the player (13 Dec: six): exit target, start room, exit target, SetPosition. The start room trip is ours (D-WORLD-22, kept). THREE with `ArrivalDirectBack`, which is off until its game probe | DEVIATION, decided (the trip). Gap: three loading menus more than Fallout 4, two with the switch | offline tests; game rows owed |
 | heading at the top | comes with the door's own arrival (n=1457) | carried from the start room's marker (`ArrivalHopCarriesHeading`); a turn only when it is off by more than 2 degrees | DEVIATION (two-step arrival) | offline tests |
 | picture back at the top | 1.6 s after the loading menu closed (n=1459, n=1461) | fix1's hold, unchanged: no LoadingMenu open and the last close 0.3 s old | PORT of the lock | fix1's tests |
+
+## The door console's cover and button move (fix3b, 15 Dec 2026)
+
+DON'T REPEAT: Fallout 4's event names "Stage2"/"Stage3" on the Starfield console (no such events on its graph: two
+Papyrus errors on 13 Dec); "Play02" (snaps the cover shut); the switch on without `FO4SFDoorConsole.esm` installed.
+
+| behaviour | Fallout 4 (evidence) | ours | port or deviation, known gap | second reader |
+|---|---|---|---|---|
+| the cover flips as the console screen comes on | the console's Stage2 sequence | `PlayConsoleClip(portCon, "Play01")` at the same step of the timed sequence; the clip is Fallout 4's own cover motion, converted, on Starfield's generic state graph (`FO4SFDoorConsole.esm`) | PORT of the motion and its place in the order; the event name is Starfield's | offline tests (fail on 4210d578); the stage's `check_fix3b_console.py`; not run in game |
+| the red button goes in | the console's Stage3 sequence | `PlayConsoleClip(portCon, "StateC_Play")`, same step as before | PORT, as above | as above |
+| the switch | none | `ConsoleAnimGraph` is true; false again if the console plugin is not installed (script and plugin go in together) | ours (safety) | offline tests |
+| pressing the console | the console itself | UNPROVEN: the proxy console is collision only in this build; the ported console is also watched | open | none; first row of the game run |
