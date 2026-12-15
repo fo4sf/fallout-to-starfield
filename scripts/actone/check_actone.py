@@ -636,6 +636,33 @@ def verify_actone(
         report.append(f"RECORDS: total={len(records_by_fid)}, by_sig={dict(sorted(sig_counts.items()))}, human_npcs={len(npc_records)}")
         diff_lines.append(f"AUTHORED_RECORDS_TOTAL: {len(records_by_fid)} ({dict(sorted(sig_counts.items()))})")
 
+        # 3b. Optional authored MUST / MUSC verification when present in spec
+        for mt in spec.get("music_tracks", []):
+            mt_fid = 0x02000000 | parse_local_id(mt["local_id"])
+            if mt_fid not in records_by_fid or records_by_fid[mt_fid].sig != b"MUST":
+                failures.append(f"Missing MUST 0x{mt_fid:08X} ({mt.get('edid', '')})")
+                continue
+            mt_rec = records_by_fid[mt_fid]
+            if mt.get("edid") and mt_rec.edid != mt["edid"]:
+                failures.append(f"MUST 0x{mt_fid:08X} EDID '{mt_rec.edid}' != '{mt['edid']}'")
+            mtsh = mt_rec.get(b"MTSH")
+            if not mtsh or len(mtsh) != 40 or mtsh[0:16] == bytes(16) or mtsh[16:32] == bytes(16):
+                failures.append(f"MUST 0x{mt_fid:08X} invalid 40-byte MTSH start/stop GUIDs")
+
+        for mty in spec.get("music_types", []):
+            mc_fid = 0x02000000 | parse_local_id(mty["local_id"])
+            if mc_fid not in records_by_fid or records_by_fid[mc_fid].sig != b"MUSC":
+                failures.append(f"Missing MUSC 0x{mc_fid:08X} ({mty.get('edid', '')})")
+                continue
+            mc_rec = records_by_fid[mc_fid]
+            if mty.get("edid") and mc_rec.edid != mty["edid"]:
+                failures.append(f"MUSC 0x{mc_fid:08X} EDID '{mc_rec.edid}' != '{mty['edid']}'")
+            tnam = mc_rec.get(b"TNAM") or b""
+            want_tracks = [0x02000000 | parse_local_id(x) for x in mty.get("track_local_ids", [])]
+            got_tracks = list(struct.unpack(f"<{len(tnam) // 4}I", tnam)) if len(tnam) % 4 == 0 and tnam else []
+            if got_tracks != want_tracks:
+                failures.append(f"MUSC 0x{mc_fid:08X} TNAM {[hex(x) for x in got_tracks]} != {[hex(x) for x in want_tracks]}")
+
         # 4. Per-cell verification
         navi_ids = parse_navi_navm_ids_stdlib(navi_rec) if navi_rec is not None else set()
         expected_ext_door_fids: Set[int] = set()
@@ -667,6 +694,11 @@ def verify_actone(
             xcll_sub = crec.get(b"XCLL")
             if not xcll_sub or len(xcll_sub) != 108:
                 failures.append(f"CELL 0x{cid:08X} XCLL length {len(xcll_sub) if xcll_sub else 0} != 108")
+            if cspec.get("music_type_local_id"):
+                want_musc = 0x02000000 | parse_local_id(cspec["music_type_local_id"])
+                xcmo_sub = crec.get(b"XCMO")
+                if not xcmo_sub or len(xcmo_sub) < 4 or struct.unpack("<I", xcmo_sub[:4])[0] != want_musc:
+                    failures.append(f"CELL 0x{cid:08X} XCMO != 0x{want_musc:08X}")
 
             if lgtm_fid not in records_by_fid:
                 failures.append(f"Missing LGTM 0x{lgtm_fid:08X}")

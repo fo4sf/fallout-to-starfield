@@ -216,6 +216,16 @@ public static class ActOneBuilder
         return v;
     }
 
+    public static Guid WwiseGuidToStarfieldSoundGuid(string wwiseGuid)
+    {
+        Span<byte> bigEndian = stackalloc byte[16];
+        if (!Guid.TryParse(wwiseGuid, out var g) || !g.TryWriteBytes(bigEndian, bigEndian: true, out _))
+            throw new RefusalException($"Invalid Wwise GUID: '{wwiseGuid}'");
+        bigEndian[..8].Reverse();
+        bigEndian[8..16].Reverse();
+        return new Guid(bigEndian);
+    }
+
     private static uint ParseLocalId(JsonElement el, string prop)
     {
         var v = el.GetProperty(prop);
@@ -1043,6 +1053,33 @@ public static class ActOneBuilder
         throw new RefusalException($"Unsupported script property JSON shape for '{name}'");
     }
 
+    private static VirtualMachineAdapter BuildPlacedObjectVmad(
+        JsonElement vmadEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey)
+    {
+        string vmScriptId = vmadEl.GetProperty("script_name").GetString()
+            ?? throw new RefusalException("vmad.script_name missing");
+        var entry = new ScriptEntry { Name = vmScriptId, Flags = ScriptEntry.Flag.Local };
+        if (vmadEl.TryGetProperty("properties", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in propsEl.EnumerateObject())
+            {
+                var sp = ConvertScriptProperty(prop.Name, prop.Value, sfModKey, coreModKey, outModKey);
+                if (sp != null)
+                    entry.Properties.Add(sp);
+            }
+        }
+        var vmad = new VirtualMachineAdapter
+        {
+            Version = 6,
+            ObjectFormat = 2,
+        };
+        vmad.Scripts.Add(entry);
+        return vmad;
+    }
+
     public static BuildSummary Build(
         string sfPath,
         string corePath,
@@ -1148,6 +1185,91 @@ public static class ActOneBuilder
 
             int totalCells = 0, totalCopiedBases = 0, totalCopiedRefs = 0, totalLightBases = 0, totalLightRefs = 0, totalExtDoors = 0;
 
+            // Optional custom MusicTracks (MUST) and MusicTypes (MUSC) allocated from spec
+            var ownMusicTypes = new HashSet<uint>();
+            var ownMusicTracks = new HashSet<uint>();
+            if (root.TryGetProperty("music_tracks", out var mTracksEl) && mTracksEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var mtEl in mTracksEl.EnumerateArray())
+                {
+                    uint mtId = ParseLocalId(mtEl, "local_id");
+                    ReserveId(usedIds, mtId, "MUST");
+                    string mtEdid = mtEl.GetProperty("edid").GetString()
+                        ?? throw new RefusalException("music_tracks[].edid missing");
+                    string startGuidStr = mtEl.GetProperty("start_guid").GetString()
+                        ?? throw new RefusalException($"MUST {mtEdid} missing start_guid");
+                    string? stopGuidStr = mtEl.TryGetProperty("stop_guid", out var sgEl) && sgEl.ValueKind == JsonValueKind.String
+                        ? sgEl.GetString()
+                        : null;
+                    var track = new MusicTrack(new FormKey(outModKey, mtId), release)
+                    {
+                        EditorID = mtEdid,
+                        Type = MusicTrack.TypeEnum.SingleTrack,
+                        MTSH = new SoundReference
+                        {
+                            Start = WwiseGuidToStarfieldSoundGuid(startGuidStr),
+                            Stop = !string.IsNullOrWhiteSpace(stopGuidStr)
+                                ? WwiseGuidToStarfieldSoundGuid(stopGuidStr)
+                                : Guid.Empty,
+                        },
+                        MSTF = new MemorySlice<byte>(new byte[] { 0 }),
+                    };
+                    mod.MusicTracks.Add(track);
+                    ownMusicTracks.Add(mtId);
+                    formIds[$"MUST:{mtEdid}"] = mtId;
+                }
+            }
+            if (root.TryGetProperty("music_types", out var mTypesEl) && mTypesEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var mcEl in mTypesEl.EnumerateArray())
+                {
+                    uint mcId = ParseLocalId(mcEl, "local_id");
+                    ReserveId(usedIds, mcId, "MUSC");
+                    string mcEdid = mcEl.GetProperty("edid").GetString()
+                        ?? throw new RefusalException("music_types[].edid missing");
+                    uint rawFlags = mcEl.TryGetProperty("flags", out var flEl) && flEl.ValueKind == JsonValueKind.Number
+                        ? flEl.GetUInt32()
+                        : 0x04u;
+                    ushort priority = mcEl.TryGetProperty("priority", out var prEl) && prEl.ValueKind == JsonValueKind.Number
+                        ? checked((ushort)prEl.GetUInt32())
+                        : (ushort)80;
+                    float duckDb = mcEl.TryGetProperty("ducking_db", out var dkEl) && dkEl.ValueKind == JsonValueKind.Number
+                        ? dkEl.GetSingle()
+                        : 0.0f;
+                    float fadeDur = mcEl.TryGetProperty("fade_duration", out var fdEl) && fdEl.ValueKind == JsonValueKind.Number
+                        ? fdEl.GetSingle()
+                        : 4.0f;
+                    var mtype = new MusicType(new FormKey(outModKey, mcId), release)
+                    {
+                        EditorID = mcEdid,
+                        Flags = (MusicType.Flag)rawFlags,
+                        Data = new MusicTypeData
+                        {
+                            Priority = priority,
+                            DuckingDecibel = duckDb,
+                        },
+                        FadeDuration = fadeDur,
+                        VNAM = new MemorySlice<byte>(new byte[8]),
+                        UNAM = new MemorySlice<byte>(new byte[8]),
+                        Tracks = new ExtendedList<IFormLinkGetter<IMusicTrackGetter>>(),
+                    };
+                    foreach (var trkIdEl in mcEl.GetProperty("track_local_ids").EnumerateArray())
+                    {
+                        uint trkLid = trkIdEl.ValueKind == JsonValueKind.Number
+                            ? (trkIdEl.GetUInt32() & 0xFFFFFFu)
+                            : (ParseHexU32(trkIdEl.GetString()!) & 0xFFFFFFu);
+                        if (!ownMusicTracks.Contains(trkLid))
+                            throw new RefusalException($"MUSC {mcEdid} references unknown MUST 0x{trkLid:X6}");
+                        mtype.Tracks.Add(new FormLink<IMusicTrackGetter>(new FormKey(outModKey, trkLid)));
+                    }
+                    if (mtype.Tracks.Count == 0)
+                        throw new RefusalException($"MUSC {mcEdid} has 0 tracks");
+                    mod.MusicTypes.Add(mtype);
+                    ownMusicTypes.Add(mcId);
+                    formIds[$"MUSC:{mcEdid}"] = mcId;
+                }
+            }
+
             foreach (var cEl in root.GetProperty("cells").EnumerateArray())
             {
                 uint newCellId = ParseLocalId(cEl, "new_cell_local_id");
@@ -1252,7 +1374,7 @@ public static class ActOneBuilder
                     totalCopiedBases++;
                 }
 
-                // Exterior door new bases (e.g. invisible non-z-fighting door clones)
+                // Exterior door new bases (e.g. invisible non-z-fighting door clones) and extra door bases
                 foreach (var edEl in cEl.GetProperty("exterior_doors").EnumerateArray())
                 {
                     if (edEl.TryGetProperty("new_door_base", out var dbEl) && dbEl.ValueKind == JsonValueKind.Object)
@@ -1267,6 +1389,48 @@ public static class ActOneBuilder
                         dr.Name = dbEl.GetProperty("name").GetString()!;
                         dr.Flags = (Door.Flag)dbEl.GetProperty("flags_byte").GetByte();
                         dr.VirtualMachineAdapter = null;
+                        if (dbEl.TryGetProperty("model", out var mdlEl) && mdlEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(mdlEl.GetString()))
+                        {
+                            dr.Model = new Model { File = mdlEl.GetString()! };
+                        }
+                        if (dbEl.TryGetProperty("bounds_min", out var bMinEl) && dbEl.TryGetProperty("bounds_max", out var bMaxEl))
+                        {
+                            dr.ObjectBounds = new ObjectBounds
+                            {
+                                First = ReadVec3(bMinEl, $"DOOR {dr.EditorID} bounds_min"),
+                                Second = ReadVec3(bMaxEl, $"DOOR {dr.EditorID} bounds_max"),
+                            };
+                        }
+                        mod.Doors.Add(dr);
+                        formIds[$"DOOR:{dr.EditorID}"] = dbId;
+                    }
+                }
+                if (cEl.TryGetProperty("extra_door_bases", out var exDbArr) && exDbArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var dbEl in exDbArr.EnumerateArray())
+                    {
+                        uint dbId = ParseLocalId(dbEl, "local_id");
+                        ReserveId(usedIds, dbId, "ExtraDOOR");
+                        uint donorId = ParseLocalId(dbEl, "donor_formid");
+                        if (!sfDoorsById.TryGetValue(donorId, out var donorDoor))
+                            throw new RefusalException($"Donor DOOR 0x{donorId:X6} not found");
+                        var dr = (Door)donorDoor.Duplicate(new FormKey(outModKey, dbId));
+                        dr.EditorID = dbEl.GetProperty("edid").GetString()!;
+                        dr.Name = dbEl.GetProperty("name").GetString()!;
+                        dr.Flags = (Door.Flag)dbEl.GetProperty("flags_byte").GetByte();
+                        dr.VirtualMachineAdapter = null;
+                        if (dbEl.TryGetProperty("model", out var mdlEl) && mdlEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(mdlEl.GetString()))
+                        {
+                            dr.Model = new Model { File = mdlEl.GetString()! };
+                        }
+                        if (dbEl.TryGetProperty("bounds_min", out var bMinEl) && dbEl.TryGetProperty("bounds_max", out var bMaxEl))
+                        {
+                            dr.ObjectBounds = new ObjectBounds
+                            {
+                                First = ReadVec3(bMinEl, $"DOOR {dr.EditorID} bounds_min"),
+                                Second = ReadVec3(bMaxEl, $"DOOR {dr.EditorID} bounds_max"),
+                            };
+                        }
                         mod.Doors.Add(dr);
                         formIds[$"DOOR:{dr.EditorID}"] = dbId;
                     }
@@ -1298,7 +1462,17 @@ public static class ActOneBuilder
                 {
                     cell.AcousticSpace.Clear();
                 }
-                cell.Music.Clear();
+                uint? muscLid = TryParseLocalId(cEl, "music_type_local_id");
+                if (muscLid.HasValue)
+                {
+                    if (!ownMusicTypes.Contains(muscLid.Value))
+                        throw new RefusalException($"CELL {newCellEdid} references unknown own MUSC 0x{muscLid.Value:X6}");
+                    cell.Music.SetTo(new FormKey(outModKey, muscLid.Value));
+                }
+                else
+                {
+                    cell.Music.Clear();
+                }
                 cell.Water.Clear();
 
                 var xl = cEl.GetProperty("cell_lighting");
@@ -1357,6 +1531,8 @@ public static class ActOneBuilder
                         obj.MajorRecordFlagsRaw |= 0x400;
                     if (crEl.TryGetProperty("xtel", out var xtEl) && xtEl.ValueKind == JsonValueKind.Object)
                         ApplyTeleport(obj, xtEl, outModKey);
+                    if (crEl.TryGetProperty("vmad", out var vmEl) && vmEl.ValueKind == JsonValueKind.Object)
+                        obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
 
                     if (persistent) cell.Persistent.Add(obj);
                     else cell.Temporary.Add(obj);
@@ -1395,6 +1571,8 @@ public static class ActOneBuilder
                         if (disabled) obj.MajorRecordFlagsRaw |= 0x800;
                         if (xrEl.TryGetProperty("xtel", out var xtEl) && xtEl.ValueKind == JsonValueKind.Object)
                             ApplyTeleport(obj, xtEl, outModKey);
+                        if (xrEl.TryGetProperty("vmad", out var vmEl) && vmEl.ValueKind == JsonValueKind.Object)
+                            obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
                         if (persistent) cell.Persistent.Add(obj);
                         else cell.Temporary.Add(obj);
                         totalCopiedRefs++;
@@ -1467,6 +1645,8 @@ public static class ActOneBuilder
                     };
                     obj.MajorRecordFlagsRaw |= 0x400;
                     ApplyTeleport(obj, erEl.GetProperty("xtel"), outModKey);
+                    if (erEl.TryGetProperty("vmad", out var vmEl) && vmEl.ValueKind == JsonValueKind.Object)
+                        obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
                     worldCopy.TopCell.Persistent.Add(obj);
                     formIds[$"REFR:{edid}"] = rid;
                     totalExtDoors++;
@@ -1713,6 +1893,29 @@ public static class ActOneSelfTest
         {
             core_worldspace_local_id = "0x000803",
             core_persistent_cell_local_id = "0x001805",
+            music_tracks = new[]
+            {
+                new
+                {
+                    local_id = "0x050002",
+                    edid = "Synth_MusTrack01",
+                    start_guid = "{11111111-2222-3333-4444-555555555555}",
+                    stop_guid = "{66666666-7777-8888-9999-AAAAAAAAAAAA}",
+                },
+            },
+            music_types = new[]
+            {
+                new
+                {
+                    local_id = "0x050001",
+                    edid = "Synth_MusTypeA",
+                    flags = 0x04u,
+                    priority = 80u,
+                    ducking_db = 0.0f,
+                    fade_duration = 4.0f,
+                    track_local_ids = new[] { "0x050002" },
+                },
+            },
             cells = new[]
             {
                 new
@@ -1722,6 +1925,7 @@ public static class ActOneSelfTest
                     new_cell_name = "Synth Interior",
                     b10_cell_local_id = "0x000910",
                     acoustic_space = new { kind = "starfield", local_id = "0x000950" },
+                    music_type_local_id = "0x050001",
                     location = new
                     {
                         local_id = "0x020006",
@@ -1825,6 +2029,15 @@ public static class ActOneSelfTest
                                 local_id = "0x020005", edid = "SynthExtDoorREF", base_kind = "own", base_local_id = "0x020004",
                                 pos = new[] { 10.0f, 20.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f },
                                 xtel = new { target_local_id = "0x021001", pos = new[] { 0.0f, 0.5f, 0.0f }, rot = new[] { 0.0f, 0.0f, 3.14f }, flags = 0u },
+                                vmad = new
+                                {
+                                    script_name = "SynthDoorScript",
+                                    properties = new Dictionary<string, object>
+                                    {
+                                        ["Direction"] = "in",
+                                        ["TargetFormId"] = 0x021001,
+                                    },
+                                },
                             },
                         },
                     },
@@ -1900,8 +2113,17 @@ public static class ActOneSelfTest
         if (builtLoc.Owner == null || builtLoc.Owner.EncounterMinLevel != 4 || builtLoc.Owner.EncounterMaxLevel != 9)
             throw new RefusalException("Selftest LCTN encounter zone Owner data check failed");
         var builtIntCell = built.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(s => s.Cells).Single(c => c.FormKey.ID == 0x020001u);
-        if (builtIntCell.AcousticSpace.FormKey != new FormKey(sfKey, 0x000950u) || !builtIntCell.Music.IsNull)
-            throw new RefusalException("Selftest CELL AcousticSpace / empty Music check failed");
+        if (builtIntCell.AcousticSpace.FormKey != new FormKey(sfKey, 0x000950u)
+            || builtIntCell.Music.FormKey != new FormKey(built.ModKey, 0x050001u))
+            throw new RefusalException("Selftest CELL AcousticSpace / Music check failed");
+        var builtMusc = built.MusicTypes.Single();
+        var builtMust = built.MusicTracks.Single();
+        if (builtMusc.Tracks == null || builtMusc.Tracks.Count != 1 || builtMusc.Tracks[0].FormKey != builtMust.FormKey
+            || builtMust.MTSH == null || builtMust.MTSH.Start == Guid.Empty || builtMust.MTSH.Stop == Guid.Empty)
+            throw new RefusalException("Selftest MUSC / MUST check failed");
+        var builtExtDoor = w.TopCell.Persistent.OfType<IPlacedObjectGetter>().Single();
+        if (builtExtDoor.VirtualMachineAdapter == null || builtExtDoor.VirtualMachineAdapter.Scripts.Count != 1)
+            throw new RefusalException("Selftest exterior door VMAD check failed");
         var extraCoreRef = builtIntCell.Temporary.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x021002u);
         if (extraCoreRef.Base.FormKey != new FormKey(coreKey, 0x001001u) || !extraCoreRef.Scale.HasValue || Math.Abs(extraCoreRef.Scale.Value - 1.25f) > 1e-4f)
             throw new RefusalException("Selftest extra core ref base/scale check failed");
