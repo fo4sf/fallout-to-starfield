@@ -323,30 +323,33 @@ class Fault3ConsoleClipTests(Harness):
     at = tp.Step2DoorConsoleTests.at
 
     def test_no_clip_is_asked_of_a_console_without_a_graph_and_the_timing_is_kept(self):
+        self.ns["ConsoleAnimGraph"] = False                    # the safety toggle: the console plugin is not installed
         self.ns["ActivateGearDoorConsole"]()
         self.assertNotIn("anim", self.kinds(), "PlayAnimation on an object with no graph is a Papyrus error")
         skipped = [t for t in self.traces if t.startswith("console clip skipped")]
         self.assertEqual(len(skipped), 1, "logged once, not once per clip")
-        self.assertIn("clip=Stage2 reason=no_anim_graph", skipped[0])
+        self.assertIn("clip=Play01 reason=no_anim_graph", skipped[0])
         self.assertIn("switch=ConsoleAnimGraph", skipped[0])
         self.assertEqual(self.at("note", "VAULT DOOR REMOTE ACCESS"), 3.5)
         self.assertEqual(self.at("door_open"), 9.6)
         self.assertEqual(self.at("controls_on"), 11.2)
         self.assertEqual(self.advanced, [(30, "vault_console")])
 
-    def test_the_script_default_is_off_and_both_calls_go_through_the_switch(self):
+    def test_the_script_default_is_on_and_both_calls_go_through_the_switch(self):
+        """fix3b: FO4SFDoorConsole.esm gives the console its graph, so the switch is on and the events are the
+        generic state graph's (Play01 = Fallout 4's Stage2 cover, StateC_Play = Stage3 button)."""
         psc = read(PSC)
-        self.assertRegex(psc, r"(?m)^bool Property ConsoleAnimGraph = false Auto Const")
+        self.assertRegex(psc, r"(?m)^bool Property ConsoleAnimGraph = true Auto Const")
         text = re.sub(r"\{.*?\}", "", body_of(psc, "ActivateGearDoorConsole"), flags=re.S)
         self.assertNotIn(".PlayAnimation(", text)
-        self.assertIn('PlayConsoleClip(portCon, "Stage2")', text)
-        self.assertIn('PlayConsoleClip(portCon, "Stage3")', text)
+        self.assertEqual(re.findall(r'PlayConsoleClip\(portCon, "(\w+)"\)', text), ["Play01", "StateC_Play"])
+        self.assertNotIn('"Play02"', text)                     # Play02 snaps the cover shut
         self.assertEqual(psc.count('.PlayAnimation("Stage'), 0)
 
     def test_with_the_switch_on_both_clips_are_asked_and_each_is_logged(self):
         self.ns["ConsoleAnimGraph"] = True
         self.ns["ActivateGearDoorConsole"]()
-        self.assertEqual([e[1] for e in self.log if e[0] == "anim"], ["Stage2", "Stage3"])
+        self.assertEqual([e[1] for e in self.log if e[0] == "anim"], ["Play01", "StateC_Play"])
         self.assertEqual(len([t for t in self.traces if t.startswith("console clip asked clip=")]), 2)
 
 

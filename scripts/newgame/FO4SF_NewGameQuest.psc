@@ -172,9 +172,11 @@ float Property ConsoleDoorCheckWait = 1.6 Auto Const
 {Seconds from the door starting to the check of its state and the controls coming back.}
 float Property ConsoleHoldSafety = 25.0 Auto Const
 {Safety timer: the console hold never outlives this many seconds.}
-bool Property ConsoleAnimGraph = false Auto Const
-{fix1: the ported door console has an animation graph, so its cover ("Stage2") and button ("Stage3") clips may be asked
- for. False until the console model is converted with its graph: asking without one is a Papyrus error.}
+bool Property ConsoleAnimGraph = true Auto Const
+{fix1: the ported door console has an animation graph, so its cover and button clips may be asked for. fix3b (15 Dec
+ 2026): true, because FO4SFDoorConsole.esm gives the console its animated model and graph; the events are "Play01"
+ (cover, Fallout 4's Stage2) and "StateC_Play" (button, Fallout 4's Stage3). Set it back to false if that plugin is not
+ installed: asking without a graph is a Papyrus error.}
 bool Property ConsoleBlockAfterDoor = true Auto Const
 {fix3 (owner run 14 Dec, A6): once the door has started (stage 30) the console takes no more presses and shows no
  "Activate" prompt (BlockActivation(true, true) on the console and the ported console), as Fallout 4's console is done.}
@@ -5600,12 +5602,12 @@ Function ActivateGearDoorConsole()
     if held
         Utility.Wait(ConsoleArmLead)
     endif
-    PlayConsoleClip(portCon, "Stage2")                       ; the cover flips as the screen comes on
+    PlayConsoleClip(portCon, "Play01")                       ; the cover flips as the screen comes on (FO4: Stage2)
     if held
         ShowConsoleRemoteAccess()
         Utility.Wait(ConsoleButtonDelay)
     endif
-    PlayConsoleClip(portCon, "Stage3")                       ; the red button goes in (no second press needed)
+    PlayConsoleClip(portCon, "StateC_Play")                  ; the red button goes in (FO4: Stage3; no second press)
     if held
         Utility.Wait(ConsoleDoorDelay)
     endif
@@ -5658,8 +5660,12 @@ Function PlayConsoleClip(ObjectReference portCon, string clip)
 {fix1 (14 Dec 2026). DON'T REPEAT: the ported console (ConsoleRefId) is loaded but carries no animation graph in
  Starfield, so PlayAnimation of ANY clip name on it is a Papyrus error and nothing moves (owner run 13 Dec: one error
  for "Stage2", one for "Stage3"). Papyrus cannot ask an object whether it has a graph, so the calls sit behind a
- switch: ConsoleAnimGraph is false until the console model is converted with its graph. The step's place in the timed
- sequence does not move either way; the door never waits on a clip (OPEN-02).}
+ switch, ConsoleAnimGraph. fix3b (15 Dec 2026): the graph now comes from FO4SFDoorConsole.esm (the console's animated
+ model on Starfield's generic state graph), so the switch is on and the events are that graph's own: "Play01" for the
+ cover and "StateC_Play" for the button. DON'T REPEAT: Fallout 4's names "Stage2"/"Stage3" are not events of that
+ graph; "Play02" snaps the cover shut. The script and the plugin go in together: with the plugin absent the switch
+ must be false. The step's place in the timed sequence does not move either way; the door never waits on a clip
+ (OPEN-02).}
     if portCon == None
         return
     endif
