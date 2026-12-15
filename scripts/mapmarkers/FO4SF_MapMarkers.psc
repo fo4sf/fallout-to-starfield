@@ -131,6 +131,10 @@ float Property ArrivalWatchInterval = 0.1 Auto Const
 ; both in at the landing, after the ride's hidden trip had listed the world's markers. (5) About 300 markers were moved
 ; in during the arrival (18:08:42 to 18:09:03) and slowed the new game's timers. (6) AddToMap and MoveTo were called on
 ; the landing spot's pad, trigger and heading, which are not map markers: three errors a session.
+; fix3b (15 Dec 2026, owner's run of 14 Dec and the D-MAP note of that day; scripts/mapmarkers/PARITY.md).
+; DON'T REPEAT: (7) AddToMap(False) on every marker in PrepareKnownUndiscoveredSingle: the game then holds every place
+; as "told about" and the Pip-Boy map drew all of them at a new game. A place shows only when discovered, when a quest
+; or a line of dialogue reveals it, or through the perk. Reveals belong to the quest that tells the player.
 float Property ArrivalNearX = -2200.0 Auto Const
 float Property ArrivalNearY = -1560.0 Auto Const
 {The middle of the opening walk (Vault 111, Sanctuary, Red Rocket, Concord, the museum), in merged coordinates.}
@@ -1057,8 +1061,7 @@ int Function PrepareKnownUndiscoveredSingle()
                 if m.IsDisabled()
                     m.Enable(False)
                 endif
-                m.AddToMap(False)
-                count += 1
+                count += 1                                    ; fix3b: enabled only, never added to the map here
             else
                 skipped += 1                                  ; fix1: the landing spot's pad, trigger, heading
             endif

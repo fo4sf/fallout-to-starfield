@@ -74,6 +74,9 @@ class QuestObject:
     def PlaceArrivalNear(self, *args):
         return self.ns["PlaceArrivalNear"](*args)
 
+    def PrepareKnownUndiscoveredSingle(self):
+        return self.ns["PrepareKnownUndiscoveredSingle"]()
+
 
 class World:
     """One plugin: its quests in a row from QUEST_ID, one player, one clock, one log."""
@@ -147,7 +150,8 @@ class World:
             ns.update(over)
             ns["Self"] = QuestObject(ns)
             names = ["SuppressArrivalDarkHold", "ArmArrivalSet", "ArrivalWatchTick", "ResolveArrivalSet",
-                     "PlaceArrivalSet", "PlaceArrivalOne", "Place", "Border", "PrepareKnownUndiscoveredSingle"]
+                     "PlaceArrivalSet", "PlaceArrivalOne", "Place", "Border", "PrepareKnownUndiscoveredSingle",
+                     "PrepareKnownUndiscoveredAll"]
             names += [n for n in ("PlaceArrivalNearAll", "PlaceArrivalNear", "IsRefused", "LandingAt",
                                   "IsMapMarkerEntry", "LoadDoorBusy", "ArrivalDefers") if has(text, n)]
             psc_mini.load(text, names, ns)
@@ -254,13 +258,30 @@ class LandingRefsTests(unittest.TestCase):
         refs = landing_quest()
         world = World([refs])
         self.assertEqual(world.quests[0]["PrepareKnownUndiscoveredSingle"](), 2)
-        self.assertEqual([r.added for r in refs], [1, 0, 0, 1, 0])
+        self.assertEqual([r.added for r in refs], [0, 0, 0, 0, 0])   # fix3b: counted and enabled, never added
         self.assertEqual(sum("prepare: skipped 3 landing references" in line for line in world.log), 1)
 
-    def test_a_quest_without_the_landing_spot_adds_every_marker(self):
+    def test_a_quest_without_the_landing_spot_counts_every_marker(self):
         world, refs = opening_walk()
         self.assertEqual(world.quests[0]["PrepareKnownUndiscoveredSingle"](), 4)
         self.assertFalse(any("prepare: skipped" in line for line in world.log))
+        self.assertEqual(sum(r.added for r in refs), 0)
+
+    def test_the_new_games_map_setup_tells_the_player_about_no_place(self):
+        """Owner's run of 14 Dec: every place was on the map at a new game. D-MAP note: a place shows only when
+        discovered, told about, or through the perk. The setup the new game queues must enable, not reveal."""
+        world, refs = opening_walk()
+        for r in refs:
+            r.enabled = False
+        self.assertEqual(world.quests[0]["PrepareKnownUndiscoveredAll"](), len(refs))
+        self.assertEqual(sum(r.added for r in refs), 0)
+        self.assertTrue(all(r.enabled for r in refs))
+        self.assertEqual(sum("prepare_all done count=6" in line for line in world.log), 1)
+
+    def test_the_script_adds_to_the_map_only_in_the_silent_discovery(self):
+        calls = [line.strip() for line in script().splitlines()
+                 if ".AddToMap(" in line and not line.strip().startswith((";", "{"))]
+        self.assertEqual(calls, ["target.AddToMap(True)"])
 
     def test_place_never_asks_the_game_to_move_the_pad(self):
         """13 Dec, Papyrus log 18:08:54: "cannot be moved" from MoveTo on the pad, every session."""
