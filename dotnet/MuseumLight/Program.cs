@@ -4,7 +4,8 @@
 // a master-flagged Starfield plugin overriding only the requested interior CELL.
 //
 // Usage:
-//   MuseumLight build --starfield <Starfield.esm> --port <PortMaster.esm> --spec <spec.json> --out <out.esm> [--formids <map.json>] [--use-donor-imgs] [--lumen-scale <float>]
+//   MuseumLight build --starfield <Starfield.esm> --port <PortMaster.esm> --spec <spec.json> --out <out.esm> [--formids <map.json>] [--use-donor-imgs | --preserve-fo4-imgs] [--lumen-scale <float>]
+//   MuseumLight scale-installed --in <base.esm> --out <out.esm> --lumen-scale <float> [--only-ligh-ids <hex_csv>]
 //   MuseumLight --selftest [--work-dir <dir>]
 using System.Drawing;
 using System.Globalization;
@@ -164,7 +165,7 @@ public static class BethReflPatcher
     public static (byte[] Patched, List<string> Applied, List<string> PreservedFromDonor) PatchFloatsAllowlisted(
         ReadOnlySpan<byte> originalRefl,
         IReadOnlyDictionary<string, float> patches,
-        IReadOnlySet<string> allowedPaths)
+        IReadOnlySet<string>? allowedPaths)
     {
         var copy = originalRefl.ToArray();
         var applied = new List<string>();
@@ -178,7 +179,7 @@ public static class BethReflPatcher
                 throw new RefusalException($"Non-finite float patch value for {fieldPath}");
             if (!offsets.TryGetValue(fieldPath, out int absOff))
                 throw new RefusalException($"REFL float field not found: {fieldPath}");
-            if (!allowedPaths.Contains(fieldPath))
+            if (allowedPaths != null && !allowedPaths.Contains(fieldPath))
             {
                 preserved.Add(fieldPath);
                 continue;
@@ -210,6 +211,7 @@ public static class MuseumLightBuilder
         FormKey LgtmFormKey,
         FormKey ImgsFormKey,
         bool UsedDonorImgs,
+        bool PreservedFo4Imgs,
         float LumenScale,
         int PreservedReflPatchCount,
         FormKey TargetCellFormKey,
@@ -300,8 +302,11 @@ public static class MuseumLightBuilder
         string outPath,
         string? formIdsOutPath = null,
         bool useDonorImgs = false,
-        float lumenScale = 1.0f)
+        float lumenScale = 1.0f,
+        bool preserveFo4Imgs = false)
     {
+        if (useDonorImgs && preserveFo4Imgs)
+            throw new RefusalException("Cannot combine --use-donor-imgs and --preserve-fo4-imgs");
         if (!File.Exists(sfPath)) throw new RefusalException($"Starfield master not found: {sfPath}");
         if (!File.Exists(portPath)) throw new RefusalException($"Port master not found: {portPath}");
         if (!File.Exists(specPath)) throw new RefusalException($"Spec file not found: {specPath}");
@@ -419,7 +424,7 @@ public static class MuseumLightBuilder
                     if (imgs.Reflection is not { } reflSlice)
                         throw new RefusalException($"Donor IMGS 0x{isDonorId:X6} has no REFL subrecord");
                     var (patched, _, preserved) = BethReflPatcher.PatchFloatsAllowlisted(
-                        reflSlice.Span, patchDict, AllowedImgsReflPatchPaths);
+                        reflSlice.Span, patchDict, preserveFo4Imgs ? null : AllowedImgsReflPatchPaths);
                     imgs.Reflection = new MemorySlice<byte>(patched);
                     preservedReflCount = preserved.Count;
                 }
@@ -685,6 +690,7 @@ public static class MuseumLightBuilder
                 ["lgtm"] = $"0x{lgtm.FormKey.ID:X6}",
                 ["imgs"] = useDonorImgs ? $"0x{targetImgsKey.ID:X6}:{sfModKey.FileName}" : $"0x{targetImgsKey.ID:X6}",
                 ["use_donor_imgs"] = useDonorImgs,
+                ["preserve_fo4_imgs"] = preserveFo4Imgs,
                 ["lumen_scale"] = lumenScale,
                 ["preserved_refl_patches"] = preservedReflCount,
                 ["target_cell"] = $"0x{targetCellKey.ID:X6}:{portModKey.FileName}",
@@ -700,6 +706,7 @@ public static class MuseumLightBuilder
             lgtm.FormKey,
             targetImgsKey,
             useDonorImgs,
+            preserveFo4Imgs,
             lumenScale,
             preservedReflCount,
             targetCellKey,
@@ -709,6 +716,235 @@ public static class MuseumLightBuilder
             nTemp,
             nDisabled,
             nXesp);
+    }
+}
+
+public static class EsmLumenScaler
+{
+    private const uint CompressedRecordFlag = 0x00040000u;
+    private const int LighDat2LumenOffset = 52;
+    private const int LighDat2MinSize = 56;
+
+    public sealed record LighLumenSlot(uint FormId, int LumenFileOffset, uint BaseLumens, uint NewLumens, bool Targeted);
+
+    public sealed record ScaleInstalledResult(
+        string InputPath,
+        string OutputPath,
+        int SizeBytes,
+        float LumenScale,
+        int TotalLighCount,
+        int ScaledLighCount,
+        int ChangedByteCount,
+        IReadOnlyList<LighLumenSlot> Slots);
+
+    public static List<uint> ParseOnlyLighIdsCsv(string rawCsv)
+    {
+        if (string.IsNullOrWhiteSpace(rawCsv))
+            throw new RefusalException("--only-ligh-ids cannot be empty");
+        var seen = new HashSet<uint>();
+        var list = new List<uint>();
+        foreach (var part in rawCsv.Split(','))
+        {
+            var tok = part.Trim();
+            if (tok.Length == 0)
+                throw new RefusalException($"Empty entry in --only-ligh-ids '{rawCsv}'");
+            uint id = MuseumLightBuilder.ParseHexU32(tok);
+            if (!seen.Add(id))
+                throw new RefusalException($"Duplicate FormID in --only-ligh-ids: 0x{id:X6}");
+            list.Add(id);
+        }
+        return list;
+    }
+
+    private static bool MatchesFilterId(uint recordFormId, uint filterId)
+    {
+        if (filterId > 0x00FFFFFFu)
+            return recordFormId == filterId;
+        return (recordFormId & 0x00FFFFFFu) == filterId;
+    }
+
+    public static List<(uint FormId, int LumenFileOffset, uint BaseLumens)> MapLighLumenOffsets(ReadOnlySpan<byte> buf)
+    {
+        if (buf.Length < 24 || buf[0] != (byte)'T' || buf[1] != (byte)'E' || buf[2] != (byte)'S' || buf[3] != (byte)'4')
+            throw new RefusalException("Input file is not a valid TES4 ESM plugin");
+
+        uint tes4DataSize = BitConverter.ToUInt32(buf.Slice(4, 4));
+        uint tes4Flags = BitConverter.ToUInt32(buf.Slice(8, 4));
+        if ((tes4Flags & CompressedRecordFlag) != 0)
+            throw new RefusalException("Compressed TES4 header is not supported");
+        long afterTes4 = 24L + tes4DataSize;
+        if (afterTes4 > buf.Length)
+            throw new RefusalException("TES4 header size exceeds file length");
+
+        var slots = new List<(uint FormId, int LumenFileOffset, uint BaseLumens)>();
+        WalkRange(buf, (int)afterTes4, buf.Length, slots);
+        return slots;
+    }
+
+    private static void WalkRange(
+        ReadOnlySpan<byte> buf,
+        int start,
+        int end,
+        List<(uint FormId, int LumenFileOffset, uint BaseLumens)> slots)
+    {
+        int off = start;
+        while (off < end)
+        {
+            if (off + 24 > end)
+                throw new RefusalException($"Truncated ESM record/group header at byte offset {off}");
+
+            var sig = Encoding.ASCII.GetString(buf.Slice(off, 4));
+            if (sig == "GRUP")
+            {
+                uint gsize = BitConverter.ToUInt32(buf.Slice(off + 4, 4));
+                if (gsize < 24u || off + (long)gsize > end)
+                    throw new RefusalException($"Invalid GRUP size {gsize} at byte offset {off}");
+                WalkRange(buf, off + 24, off + (int)gsize, slots);
+                off += (int)gsize;
+                continue;
+            }
+
+            uint rsize = BitConverter.ToUInt32(buf.Slice(off + 4, 4));
+            uint rflags = BitConverter.ToUInt32(buf.Slice(off + 8, 4));
+            uint rfid = BitConverter.ToUInt32(buf.Slice(off + 12, 4));
+            long recEndLong = off + 24L + rsize;
+            if (recEndLong > end)
+                throw new RefusalException($"Record {sig} 0x{rfid:X8} at {off} exceeds enclosing boundary");
+            int recEnd = (int)recEndLong;
+
+            if (sig == "LIGH")
+            {
+                if ((rflags & CompressedRecordFlag) != 0)
+                    throw new RefusalException($"Compressed LIGH record 0x{rfid:X8} cannot be scaled in-place");
+
+                int p = off + 24;
+                uint? extSize = null;
+                int dat2Count = 0;
+                int lumenOff = -1;
+                uint baseLm = 0;
+
+                while (p < recEnd)
+                {
+                    if (p + 6 > recEnd)
+                        throw new RefusalException($"Truncated subrecord header in LIGH 0x{rfid:X8} at {p}");
+                    var subSig = Encoding.ASCII.GetString(buf.Slice(p, 4));
+                    uint subLen = BitConverter.ToUInt16(buf.Slice(p + 4, 2));
+                    if (subSig == "XXXX")
+                    {
+                        if (subLen != 4u || p + 10 > recEnd)
+                            throw new RefusalException($"Malformed XXXX subrecord in LIGH 0x{rfid:X8} at {p}");
+                        extSize = BitConverter.ToUInt32(buf.Slice(p + 6, 4));
+                        p += 10;
+                        continue;
+                    }
+                    if (extSize.HasValue)
+                    {
+                        subLen = extSize.Value;
+                        extSize = null;
+                    }
+                    long subEndLong = p + 6L + subLen;
+                    if (subEndLong > recEnd)
+                        throw new RefusalException($"Subrecord {subSig} in LIGH 0x{rfid:X8} at {p} exceeds record boundary");
+
+                    if (subSig == "DAT2")
+                    {
+                        if (subLen < LighDat2MinSize)
+                            throw new RefusalException($"LIGH 0x{rfid:X8} DAT2 length {subLen} < {LighDat2MinSize}");
+                        dat2Count++;
+                        lumenOff = p + 6 + LighDat2LumenOffset;
+                        baseLm = BitConverter.ToUInt32(buf.Slice(lumenOff, 4));
+                    }
+                    p = (int)subEndLong;
+                }
+
+                if (extSize.HasValue)
+                    throw new RefusalException($"Dangling XXXX subrecord at end of LIGH 0x{rfid:X8}");
+                if (dat2Count != 1)
+                    throw new RefusalException($"Expected exactly 1 DAT2 subrecord in LIGH 0x{rfid:X8}, found {dat2Count}");
+
+                slots.Add((rfid, lumenOff, baseLm));
+            }
+
+            off = recEnd;
+        }
+    }
+
+    public static ScaleInstalledResult ScaleInstalled(
+        string inPath,
+        string outPath,
+        float lumenScale,
+        IReadOnlyList<uint>? onlyLighIds = null)
+    {
+        if (!File.Exists(inPath))
+            throw new RefusalException($"Input ESM not found: {inPath}");
+        if (!outPath.EndsWith(".esm", StringComparison.OrdinalIgnoreCase))
+            throw new RefusalException($"Output plugin must end with .esm: {Path.GetFileName(outPath)}");
+        if (string.Equals(Path.GetFullPath(inPath), Path.GetFullPath(outPath), StringComparison.OrdinalIgnoreCase))
+            throw new RefusalException("scale-installed refuses to overwrite --in in place");
+        if (!float.IsFinite(lumenScale) || lumenScale <= 0f)
+            throw new RefusalException($"Invalid --lumen-scale '{lumenScale}': must be a finite positive float");
+
+        byte[] inBytes = File.ReadAllBytes(inPath);
+        var mapped = MapLighLumenOffsets(inBytes);
+        if (mapped.Count == 0)
+            throw new RefusalException($"No LIGH records found in {inPath}");
+
+        if (onlyLighIds != null)
+        {
+            foreach (uint reqId in onlyLighIds)
+            {
+                if (!mapped.Any(m => MatchesFilterId(m.FormId, reqId)))
+                    throw new RefusalException($"Requested LIGH FormID 0x{reqId:X6} not found in {Path.GetFileName(inPath)}");
+            }
+        }
+
+        byte[] outBytes = (byte[])inBytes.Clone();
+        var allowedByteOffsets = new HashSet<int>();
+        var resultSlots = new List<LighLumenSlot>(mapped.Count);
+        int scaledCount = 0;
+
+        foreach (var (fid, lmOff, baseLm) in mapped)
+        {
+            bool targeted = onlyLighIds == null || onlyLighIds.Any(req => MatchesFilterId(fid, req));
+            uint newLm = targeted ? MuseumLightBuilder.ScaleLumens(baseLm, lumenScale) : baseLm;
+            if (targeted)
+            {
+                BitConverter.TryWriteBytes(outBytes.AsSpan(lmOff, 4), newLm);
+                for (int b = 0; b < 4; b++)
+                    allowedByteOffsets.Add(lmOff + b);
+                scaledCount++;
+            }
+            resultSlots.Add(new LighLumenSlot(fid, lmOff, baseLm, newLm, targeted));
+        }
+
+        if (outBytes.Length != inBytes.Length)
+            throw new RefusalException("Internal error: output byte length changed");
+
+        int changedBytes = 0;
+        for (int i = 0; i < inBytes.Length; i++)
+        {
+            if (inBytes[i] != outBytes[i])
+            {
+                if (!allowedByteOffsets.Contains(i))
+                    throw new RefusalException($"Internal error: non-lumen byte modified at offset {i}");
+                changedBytes++;
+            }
+        }
+
+        var outDir = Path.GetDirectoryName(Path.GetFullPath(outPath));
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+        File.WriteAllBytes(outPath, outBytes);
+
+        return new ScaleInstalledResult(
+            inPath,
+            outPath,
+            outBytes.Length,
+            lumenScale,
+            mapped.Count,
+            scaledCount,
+            changedBytes,
+            resultSlots);
     }
 }
 
@@ -1138,7 +1374,55 @@ public static class MuseumLightSelfTest
             if (omniLm != 1050u || spotLm != 2250u) throw new Exception($"Scaled lumens mismatch: omni={omniLm}, spot={spotLm}");
         }
 
-        Console.WriteLine($"SELFTEST PASS: wrote {res.SizeBytes} B ({res.LightBaseCount} LIGH, {res.LightRefCount} REFR, XESP={res.XespWiredCount}, Brightness={patchedBri}, Bloom={patchedBloom}, SkyPreserved={preservedSky}, donorImgs={donorRes.UsedDonorImgs}, scaled0p25={scaledRes.LumenScale})");
+        // Verify --preserve-fo4-imgs variant (applies all spec REFL patches including SunAndSky and TintColorValue)
+        var fo4ImgsPath = Path.Combine(dir, "SynthFo4ImgsOut.esm");
+        var fo4ImgsRes = MuseumLightBuilder.Build(sfPath, portPath, specPath, fo4ImgsPath, useDonorImgs: false, lumenScale: 1.0f, preserveFo4Imgs: true);
+        if (fo4ImgsRes.PreservedReflPatchCount != 0)
+            throw new Exception($"Expected 0 preserved REFL patches with --preserve-fo4-imgs, got {fo4ImgsRes.PreservedReflPatchCount}");
+        using (var chkFo4Is = StarfieldMod.CreateFromBinaryOverlay(
+            fo4ImgsPath, release, new BinaryReadParameters { MasterFlagsLookup = MuseumLightBuilder.MasterStyles(sfKey, portKey) }))
+        {
+            var fo4Refl = chkFo4Is.ImageSpaces.First().Reflection!.Value.ToArray();
+            var fo4Off = BethReflPatcher.IndexFloatFieldOffsets(fo4Refl);
+            float skyVal = BitConverter.ToSingle(fo4Refl.AsSpan(fo4Off["TESImageSpace.Settings.SunAndSky.SkyLightingMultiplier.Value"], 4));
+            float tintXVal = BitConverter.ToSingle(fo4Refl.AsSpan(fo4Off["TESImageSpace.Settings.Cinematic.TintColorValue.Value.x"], 4));
+            if (Math.Abs(skyVal - 0.0f) > 1e-5f) throw new Exception($"Expected SkyLightingMultiplier 0.0 with --preserve-fo4-imgs, got {skyVal}");
+            if (Math.Abs(tintXVal - 1.0f) > 1e-5f) throw new Exception($"Expected TintColorValue.x 1.0 with --preserve-fo4-imgs, got {tintXVal}");
+        }
+
+        // Verify scale-installed (all LIGH bases and --only-ligh-ids subset) preserves 100% of non-lumen bytes
+        var scaleAllPath = Path.Combine(dir, "SynthScaleInstalledAll.esm");
+        var scaleAllRes = EsmLumenScaler.ScaleInstalled(fo4ImgsPath, scaleAllPath, 0.25f);
+        if (scaleAllRes.ScaledLighCount != 2)
+            throw new Exception($"Expected 2 scaled LIGH in scale-installed all, got {scaleAllRes.ScaledLighCount}");
+        byte[] baseBytes = File.ReadAllBytes(fo4ImgsPath);
+        byte[] allScaledBytes = File.ReadAllBytes(scaleAllPath);
+        if (baseBytes.Length != allScaledBytes.Length)
+            throw new Exception("scale-installed altered file length");
+        var allLumenBytes = new HashSet<int>(scaleAllRes.Slots.SelectMany(s => Enumerable.Range(s.LumenFileOffset, 4)));
+        for (int i = 0; i < baseBytes.Length; i++)
+        {
+            if (baseBytes[i] != allScaledBytes[i] && !allLumenBytes.Contains(i))
+                throw new Exception($"scale-installed modified non-lumen byte at {i}");
+        }
+
+        uint spotLocalId = check.Lights.First(l => l.EditorID == "Synth_LightSpot").FormKey.ID;
+        var scaleOnePath = Path.Combine(dir, "SynthScaleInstalledSpotOnly.esm");
+        var scaleOneRes = EsmLumenScaler.ScaleInstalled(fo4ImgsPath, scaleOnePath, 0.25f, new[] { spotLocalId });
+        if (scaleOneRes.ScaledLighCount != 1)
+            throw new Exception($"Expected 1 scaled LIGH in scale-installed subset, got {scaleOneRes.ScaledLighCount}");
+        byte[] oneScaledBytes = File.ReadAllBytes(scaleOnePath);
+        var spotSlot = scaleOneRes.Slots.Single(s => s.Targeted);
+        if (spotSlot.BaseLumens != 9000u || spotSlot.NewLumens != 2250u)
+            throw new Exception($"Unexpected spot lumens {spotSlot.BaseLumens} -> {spotSlot.NewLumens}");
+        for (int i = 0; i < baseBytes.Length; i++)
+        {
+            bool inSpot = i >= spotSlot.LumenFileOffset && i < spotSlot.LumenFileOffset + 4;
+            if (baseBytes[i] != oneScaledBytes[i] && !inSpot)
+                throw new Exception($"scale-installed subset modified byte {i} outside targeted spot LIGH");
+        }
+
+        Console.WriteLine($"SELFTEST PASS: wrote {res.SizeBytes} B ({res.LightBaseCount} LIGH, {res.LightRefCount} REFR, XESP={res.XespWiredCount}, Brightness={patchedBri}, Bloom={patchedBloom}, SkyPreserved={preservedSky}, donorImgs={donorRes.UsedDonorImgs}, preserveFo4Imgs={fo4ImgsRes.PreservedFo4Imgs}, scaled0p25={scaledRes.LumenScale}, scaleInstalledAll={scaleAllRes.ScaledLighCount}, scaleInstalledSpot={scaleOneRes.ScaledLighCount})");
         return 0;
     }
 }
@@ -1171,6 +1455,7 @@ public static class MuseumLightCli
             {
                 string? sf = null, port = null, spec = null, outPath = null, formIds = null;
                 bool useDonorImgs = false;
+                bool preserveFo4Imgs = false;
                 bool seenLumenScale = false;
                 float lumenScale = 1.0f;
                 for (int i = 1; i < args.Length; i++)
@@ -1181,6 +1466,7 @@ public static class MuseumLightCli
                     else if (args[i] == "--out") outPath = RequireValue(args, ref i);
                     else if (args[i] == "--formids") formIds = RequireValue(args, ref i);
                     else if (args[i] == "--use-donor-imgs") useDonorImgs = true;
+                    else if (args[i] == "--preserve-fo4-imgs") preserveFo4Imgs = true;
                     else if (args[i] == "--lumen-scale")
                     {
                         if (seenLumenScale)
@@ -1192,15 +1478,63 @@ public static class MuseumLightCli
                     }
                     else throw new RefusalException($"Unknown argument: {args[i]}");
                 }
+                if (useDonorImgs && preserveFo4Imgs)
+                    throw new RefusalException("Cannot combine --use-donor-imgs and --preserve-fo4-imgs");
                 if (sf == null || port == null || spec == null || outPath == null)
                     throw new RefusalException("Required: build --starfield <path> --port <path> --spec <json> --out <esm>");
 
-                var r = MuseumLightBuilder.Build(sf, port, spec, outPath, formIds, useDonorImgs, lumenScale);
-                Console.WriteLine($"OK wrote {r.OutputPath} ({r.SizeBytes:N0} B): LGTM={r.LgtmFormKey}, IMGS={r.ImgsFormKey} (donor={r.UsedDonorImgs}, preservedRefl={r.PreservedReflPatchCount}), lumenScale={r.LumenScale.ToString(CultureInfo.InvariantCulture)}, CELL={r.TargetCellFormKey}, LIGH={r.LightBaseCount}, REFR={r.LightRefCount} (pers={r.PersistentRefCount}, temp={r.TemporaryRefCount}, disabled={r.DisabledRefCount}, xesp={r.XespWiredCount})");
+                var r = MuseumLightBuilder.Build(sf, port, spec, outPath, formIds, useDonorImgs, lumenScale, preserveFo4Imgs);
+                Console.WriteLine($"OK wrote {r.OutputPath} ({r.SizeBytes:N0} B): LGTM={r.LgtmFormKey}, IMGS={r.ImgsFormKey} (donor={r.UsedDonorImgs}, preserveFo4Imgs={r.PreservedFo4Imgs}, preservedRefl={r.PreservedReflPatchCount}), lumenScale={r.LumenScale.ToString(CultureInfo.InvariantCulture)}, CELL={r.TargetCellFormKey}, LIGH={r.LightBaseCount}, REFR={r.LightRefCount} (pers={r.PersistentRefCount}, temp={r.TemporaryRefCount}, disabled={r.DisabledRefCount}, xesp={r.XespWiredCount})");
                 return 0;
             }
 
-            Console.Error.WriteLine("Usage: MuseumLight build --starfield <esm> --port <esm> --spec <json> --out <esm> [--formids <json>] [--use-donor-imgs] [--lumen-scale <float>] | MuseumLight --selftest [--work-dir <dir>]");
+            if (args.Length > 0 && args[0] == "scale-installed")
+            {
+                string? inPath = null, outPath = null;
+                bool seenIn = false, seenOut = false, seenLumenScale = false, seenOnlyIds = false;
+                float lumenScale = 1.0f;
+                List<uint>? onlyLighIds = null;
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (args[i] == "--in")
+                    {
+                        if (seenIn) throw new RefusalException("Duplicate --in argument");
+                        inPath = RequireValue(args, ref i);
+                        seenIn = true;
+                    }
+                    else if (args[i] == "--out")
+                    {
+                        if (seenOut) throw new RefusalException("Duplicate --out argument");
+                        outPath = RequireValue(args, ref i);
+                        seenOut = true;
+                    }
+                    else if (args[i] == "--lumen-scale")
+                    {
+                        if (seenLumenScale)
+                            throw new RefusalException("Duplicate --lumen-scale argument");
+                        string rawScale = RequireValue(args, ref i);
+                        if (!float.TryParse(rawScale, NumberStyles.Float, CultureInfo.InvariantCulture, out lumenScale) || !float.IsFinite(lumenScale) || lumenScale <= 0f)
+                            throw new RefusalException($"Invalid --lumen-scale '{rawScale}': must be a finite positive float");
+                        seenLumenScale = true;
+                    }
+                    else if (args[i] == "--only-ligh-ids")
+                    {
+                        if (seenOnlyIds)
+                            throw new RefusalException("Duplicate --only-ligh-ids argument");
+                        onlyLighIds = EsmLumenScaler.ParseOnlyLighIdsCsv(RequireValue(args, ref i));
+                        seenOnlyIds = true;
+                    }
+                    else throw new RefusalException($"Unknown argument: {args[i]}");
+                }
+                if (inPath == null || outPath == null || !seenLumenScale)
+                    throw new RefusalException("Required: scale-installed --in <base.esm> --out <out.esm> --lumen-scale <float> [--only-ligh-ids <hex_csv>]");
+
+                var sr = EsmLumenScaler.ScaleInstalled(inPath, outPath, lumenScale, onlyLighIds);
+                Console.WriteLine($"OK scale-installed wrote {sr.OutputPath} ({sr.SizeBytes:N0} B): lumenScale={sr.LumenScale.ToString(CultureInfo.InvariantCulture)}, scaledLigh={sr.ScaledLighCount}/{sr.TotalLighCount}, changedBytes={sr.ChangedByteCount}, nonLumenByteDiffs=0");
+                return 0;
+            }
+
+            Console.Error.WriteLine("Usage: MuseumLight build --starfield <esm> --port <esm> --spec <json> --out <esm> [--formids <json>] [--use-donor-imgs | --preserve-fo4-imgs] [--lumen-scale <float>] | MuseumLight scale-installed --in <base.esm> --out <out.esm> --lumen-scale <float> [--only-ligh-ids <hex_csv>] | MuseumLight --selftest [--work-dir <dir>]");
             return 2;
         }
         catch (RefusalException ex)

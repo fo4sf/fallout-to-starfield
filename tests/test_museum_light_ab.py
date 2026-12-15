@@ -147,8 +147,10 @@ class MuseumLightAbTests(unittest.TestCase):
             "dotnet", "build", str(PROJECT), "-c", "Release",
             f"-p:BaseIntermediateOutputPath={cls.build_obj}{os.sep}",
             "-o", str(cls.build_bin),
+            "/nr:false",
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
+        subprocess.run(["dotnet", "build-server", "shutdown"], capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"dotnet build failed:\n{res.stdout}\n{res.stderr}")
         cls.dll = cls.build_bin / "MuseumLight.dll"
@@ -469,6 +471,146 @@ class MuseumLightAbTests(unittest.TestCase):
         proc, _, _ = self.run_build(bad, "BadCell.esm")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("REFUSED", proc.stderr)
+
+    def test_preserve_fo4_imgs_applies_all_refl_patches_and_rejects_flag_conflict(self):
+        proc, out_path, fids_path = self.run_build(
+            self.base_spec,
+            "PreserveFo4Imgs.esm",
+            extra_args=["--preserve-fo4-imgs"],
+            formids_name="preserve_fo4_imgs_formids.json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, _, recs = walk_all_records(out_path)
+        by = index_by_sig(recs)
+        cand_refl = by["IMGS"][0x02000801][2].get(b"REFL")
+        cand_fl = decode_beth_refl_floats(cand_refl)
+
+        self.assertAlmostEqual(cand_fl["TESImageSpace.Settings.Cinematic.Brightness.Value"][1], 1.25, places=5)
+        self.assertAlmostEqual(cand_fl["TESImageSpace.Settings.Bloom.BloomScale.Value"][1], 0.25, places=5)
+        self.assertAlmostEqual(
+            cand_fl["TESImageSpace.Settings.SunAndSky.SkyLightingMultiplier.Value"][1], 0.0, places=6
+        )
+        self.assertAlmostEqual(cand_fl["TESImageSpace.Settings.Cinematic.TintColorValue.Value.x"][1], 1.0, places=6)
+
+        fmap = json.loads(fids_path.read_text(encoding="utf-8"))
+        self.assertFalse(fmap["use_donor_imgs"])
+        self.assertTrue(fmap["preserve_fo4_imgs"])
+        self.assertEqual(fmap["preserved_refl_patches"], 0)
+
+        conflict_proc, _, _ = self.run_build(
+            self.base_spec,
+            "ConflictImgsFlags.esm",
+            extra_args=["--use-donor-imgs", "--preserve-fo4-imgs"],
+        )
+        self.assertNotEqual(conflict_proc.returncode, 0)
+        self.assertIn("REFUSED", conflict_proc.stderr)
+
+    def test_scale_installed_and_check_museum_c_single_variable_gate(self):
+        sys.path.insert(0, str(ROOT / "scripts" / "probes"))
+        import check_museum_c  # noqa: E402
+
+        # Build synthetic installed baseline with --preserve-fo4-imgs and half-way (.5) lumen bases
+        spec = copy.deepcopy(self.base_spec)
+        spec["light_bases"][0]["lumens"] = 10      # 10 * 0.25 = 2.5 -> 3 (away-from-zero, vs 2 banker's)
+        spec["light_bases"][1]["lumens"] = 80000   # 80000 * 0.25 = 20000
+        proc_base, base_esm, fids_path = self.run_build(
+            spec,
+            "SynthInstalledBase.esm",
+            extra_args=["--preserve-fo4-imgs"],
+            formids_name="synth_installed_fids.json",
+        )
+        self.assertEqual(proc_base.returncode, 0, proc_base.stderr)
+        base_bytes = base_esm.read_bytes()
+        fids = json.loads(fids_path.read_text(encoding="utf-8"))
+        spot_local_hex = fids["light_bases"]["0x0000A002"]
+
+        # 1. scale-installed across all LIGH bases -> 0 non-lumen byte diffs, passes check_museum_c
+        var_c_esm = self.tmp / "SynthVariantC.esm"
+        sc_all = subprocess.run(
+            [
+                "dotnet", str(self.dll), "scale-installed",
+                "--in", str(base_esm),
+                "--out", str(var_c_esm),
+                "--lumen-scale", "0.25",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(sc_all.returncode, 0, sc_all.stderr)
+        rep_c = check_museum_c.check_candidate_bytes(base_bytes, var_c_esm.read_bytes(), lumen_scale=0.25)
+        self.assertTrue(rep_c.ok, rep_c.errors)
+        self.assertEqual(rep_c.changed_ligh_fields, 2)
+        self.assertEqual(rep_c.non_lumen_diff_bytes, 0)
+
+        # Verify away-from-zero midpoint rounding (10 * 0.25 = 2.5 -> 3)
+        _, _, c_recs = walk_all_records(var_c_esm)
+        c_by = index_by_sig(c_recs)
+        c_lumens = {rec.edid: struct.unpack_from("<I", rec.get(b"DAT2"), 52)[0] for _, _, rec in c_by["LIGH"].values()}
+        self.assertEqual(c_lumens["Synth_LightOmni"], 3)
+        self.assertEqual(c_lumens["Synth_LightSpot"], 20000)
+
+        # 2. scale-installed on spotlight subset (--only-ligh-ids) -> 1 LIGH field changed, 0 non-lumen diffs
+        var_d_esm = self.tmp / "SynthVariantD.esm"
+        sc_spot = subprocess.run(
+            [
+                "dotnet", str(self.dll), "scale-installed",
+                "--in", str(base_esm),
+                "--out", str(var_d_esm),
+                "--lumen-scale", "0.25",
+                "--only-ligh-ids", spot_local_hex,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(sc_spot.returncode, 0, sc_spot.stderr)
+        only_ids = check_museum_c.parse_only_ligh_ids(spot_local_hex)
+        rep_d = check_museum_c.check_candidate_bytes(
+            base_bytes, var_d_esm.read_bytes(), lumen_scale=0.25, only_ligh_ids=only_ids
+        )
+        self.assertTrue(rep_d.ok, rep_d.errors)
+        self.assertEqual(rep_d.changed_ligh_fields, 1)
+        self.assertEqual(rep_d.non_lumen_diff_bytes, 0)
+        self.assertEqual(rep_d.untargeted_lumen_diff_bytes, 0)
+
+        # 3. Two-variable build (allowlisted IMGS REFL stripping Sky/Tint + 0.25x lumens) MUST FAIL check_museum_c!
+        _, old_two_var_esm, _ = self.run_build(
+            spec,
+            "SynthOldTwoVarC.esm",
+            extra_args=["--lumen-scale", "0.25"],
+        )
+        rep_old_c = check_museum_c.check_candidate_bytes(base_bytes, old_two_var_esm.read_bytes(), lumen_scale=0.25)
+        self.assertFalse(rep_old_c.ok)
+        self.assertGreater(rep_old_c.non_lumen_diff_bytes, 0)
+        self.assertTrue(any("STOP:" in e and "IMGS:" in e for e in rep_old_c.errors), rep_old_c.errors)
+
+        # 4. Unmodified installed baseline MUST FAIL check_museum_c (0 lumen bytes changed)
+        rep_unmod = check_museum_c.check_candidate_bytes(base_bytes, base_bytes, lumen_scale=0.25)
+        self.assertFalse(rep_unmod.ok)
+        self.assertEqual(rep_unmod.changed_lumen_bytes, 0)
+
+        # 5. scale-installed refusals: overwrite --in, missing LIGH id, empty --only-ligh-ids
+        for bad_args in (
+            ["--in", str(base_esm), "--out", str(base_esm), "--lumen-scale", "0.25"],
+            ["--in", str(base_esm), "--out", str(self.tmp / "BadId.esm"), "--lumen-scale", "0.25", "--only-ligh-ids", "0x00DEAD"],
+            ["--in", str(base_esm), "--out", str(self.tmp / "EmptyId.esm"), "--lumen-scale", "0.25", "--only-ligh-ids", ""],
+        ):
+            bad_proc = subprocess.run(
+                ["dotnet", str(self.dll), "scale-installed", *bad_args],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0, f"Expected refusal for {bad_args}")
+            self.assertIn("REFUSED", bad_proc.stderr)
+
+        # 6. check_museum_c.py CLI --selftest passes under -I -B
+        st_dir = self.tmp / "chk_c_selftest"
+        st_proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts" / "probes" / "check_museum_c.py"), "--selftest", "--work-dir", str(st_dir)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(st_proc.returncode, 0, f"{st_proc.stdout}\n{st_proc.stderr}")
+        self.assertIn("SELFTEST PASS", st_proc.stdout)
 
 
 if __name__ == "__main__":
