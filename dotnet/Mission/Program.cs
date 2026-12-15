@@ -8,11 +8,16 @@
 //         [--codsworth-model <mesh under Meshes>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
 //         [--load-doors <load_doors.json>] [--game <id>] [--codsworth-handy <Mr. Handy template plugin>]
+//         [--codsworth-bptd <codsworth_bptd.json>]
 //         [--min00-street-fight <0|1>] [--min00-deathclaw-npc <NPC_ EditorID in Starfield.esm>]
 //   check <plugin> <Starfield.esm> <FO4TerrainCore.esm> <FO4ActorRaider.esm> [--no-alias] [--no-codsworth]
 //         [--codsworth-model <mesh>] [--codsworth-voice <voice.json>] [--codsworth-mq-voice <mq_voice.json>]
 //         [--preston-voice <preston_voice.json>] [--codsworth-race-framing <0|1>] [--r11-full-mission <0|1>]
 //         [--load-doors <load_doors.json>] [--game <id>] [--codsworth-handy <Mr. Handy template plugin>]
+//         [--codsworth-bptd <codsworth_bptd.json>]
+// --codsworth-bptd (fix3b, with --codsworth-handy): the part type of each part of FO4SF_CodsworthBodyPartData comes from
+// the json ({"parts": {node: type}}; make_mission.py reads it from Fallout 4's own Mr. Handy record at build time, so
+// no Fallout 4 value sits in this source). Without it the template's (Mini Bot) types are kept, as before fix3b.
 // --codsworth-handy: Codsworth's race is a copy of FO4SF_HandyRace (Fallout 4 Mr. Handy skeleton, clips and sub-graphs,
 // built by scripts/probes/stage_ra2_handy.py) with its body part data copied in as FO4SF_CodsworthBodyPartData (0x81A),
 // instead of a copy of the Mini Bot's race; the rig, clips and mesh files come with the template's bundle (make_mission.py).
@@ -65,7 +70,8 @@ try
                                                        Mission.ArgOrNull(args, "--game"),
                                                        Mission.ArgOrNull(args, "--codsworth-handy"),
                                                        Mission.BoolFlag(args, "--min00-street-fight", true),
-                                                       Mission.ArgOrNull(args, "--min00-deathclaw-npc")),
+                                                       Mission.ArgOrNull(args, "--min00-deathclaw-npc"),
+                                                       Mission.ArgOrNull(args, "--codsworth-bptd")),
         "check" when args.Length >= 5 => Mission.Check(args[1], args[2], args[3], args[4], !args.Contains("--no-alias"),
                                                        !args.Contains("--no-codsworth"),
                                                        Mission.ArgOrNull(args, "--codsworth-model"),
@@ -81,7 +87,8 @@ try
                                                        Mission.ArgOrNull(args, "--fo4-human-anims-esm"),
                                                        Mission.ArgOrNull(args, "--load-doors"),
                                                        Mission.ArgOrNull(args, "--game"),
-                                                       Mission.ArgOrNull(args, "--codsworth-handy")),
+                                                       Mission.ArgOrNull(args, "--codsworth-handy"),
+                                                       Mission.ArgOrNull(args, "--codsworth-bptd")),
         "npcs" when args.Length >= 4 => Mission.Npcs(args[1], args[2], args[3]),
         "quests" when args.Length >= 2 => Mission.Quests(args[1], args.Length >= 3 ? args[2] : "."),
         "infos" when args.Length >= 3 => Mission.Infos(args[1], args[2]),
@@ -1271,10 +1278,12 @@ static class Mission
                             string? creatureSlotsPath = null, bool fo4HumanAnims = false, bool task1bVaultRecovery = false,
                             string? creaturesEsmPath = null, string? fo4HumanAnimsEsmPath = null,
                             string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null,
-                            bool min00StreetFight = true, string? min00DeathclawNpc = null)
+                            bool min00StreetFight = true, string? min00DeathclawNpc = null, string? codsworthBptd = null)
     {
         if (codsworthRaceFraming && codsworthHandy is not null)
             throw new Refusal("--codsworth-race-framing cannot be used together with --codsworth-handy");
+        if (codsworthBptd is not null && codsworthHandy is null)
+            throw new Refusal("--codsworth-bptd needs --codsworth-handy");
         var pts = JsonDocument.Parse(File.ReadAllText(pointsPath)).RootElement;
         using var m = Open(sfPath, corePath, raiderPath);
         var loadDoors = r11FullMission || !string.IsNullOrWhiteSpace(loadDoorsPath) || !string.IsNullOrWhiteSpace(gameId)
@@ -1459,7 +1468,7 @@ static class Mission
             // Passing --codsworth-race-framing 1 opts into the 5 standing-robot dialogue framing edits for variant testing.
             var codsRace = (SF.Race)baseBotRace.Duplicate(new FormKey(modKey, CodsworthRaceId));
             if (codsworthHandy is not null)
-                codsRace = HandyCodsworthRace(codsworthHandy, mod, baseBotRace);
+                codsRace = HandyCodsworthRace(codsworthHandy, mod, baseBotRace, codsworthBptd);
             codsRace.EditorID = CodsworthRaceEdid;
             codsRace.Flags |= SF.Race.Flag.AllowPcDialog;
             if (codsworthRaceFraming)
@@ -2344,7 +2353,59 @@ static class Mission
     /// rig, clip folders, sub-graphs, ZNAM bones), with the template's FO4SF_HandyBodyPartData copied in as
     /// FO4SF_CodsworthBodyPartData (0x81A). The race's default skin stays the Mini Bot's (Codsworth wears his own skin).
     /// Refuses when any link into the template plugin is left, so the template never becomes a master.</summary>
-    public static SF.Race HandyCodsworthRace(string templatePath, SF.StarfieldMod mod, SF.IRaceGetter baseBotRace)
+    public const int Bpd2PartTypeAt = 5;                      // a part's type: byte 5 of its BPD2
+    public static readonly string[] CodsworthOwnPartNodes = { "com" };   // ours, not in Fallout 4's record: type kept
+
+    public static string PartKey(string? node) => (node ?? "").Replace('|', '_').Trim().ToLowerInvariant();
+
+    /// <summary>fix3b: {node key: part type} of a --codsworth-bptd json (make_mission.py write_codsworth_bptd_json).</summary>
+    public static Dictionary<string, byte> LoadPartTypes(string path)
+    {
+        if (!File.Exists(path)) throw new Refusal($"--codsworth-bptd {path} does not exist");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        if (!doc.RootElement.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Object)
+            throw new Refusal($"--codsworth-bptd {path} has no \"parts\" object");
+        var table = new Dictionary<string, byte>();
+        foreach (var p in parts.EnumerateObject())
+        {
+            if (!p.Value.TryGetByte(out var t)) throw new Refusal($"--codsworth-bptd: part type of {p.Name} is not a byte");
+            if (!table.TryAdd(PartKey(p.Name), t)) throw new Refusal($"--codsworth-bptd: node {p.Name} twice");
+        }
+        if (table.Count == 0) throw new Refusal($"--codsworth-bptd {path} has no parts");
+        return table;
+    }
+
+    public static byte? PartTypeOf(SF.IBodyPartGetter part) =>
+        part.BPD2 is { } raw && raw.Length > Bpd2PartTypeAt ? raw[Bpd2PartTypeAt] : null;
+
+    /// <summary>fix3b: each part's type from the table, by node name. Refuses a table row with no part and a part
+    /// (other than ours) with no row. Fallout 4's own table, so the head is the eye stalk and no two parts share a type.</summary>
+    public static void ApplyPartTypes(SF.BodyPartData bptd, Dictionary<string, byte> table)
+    {
+        var seen = new HashSet<string>();
+        foreach (var part in bptd.Parts)
+        {
+            var key = PartKey(part.PartNode);
+            if (!table.TryGetValue(key, out var type))
+            {
+                if (!CodsworthOwnPartNodes.Contains(key))
+                    throw new Refusal($"--codsworth-bptd: body part {part.PartNode} has no row in the table");
+                continue;
+            }
+            if (part.BPD2 is not { } old || old.Length <= Bpd2PartTypeAt)
+                throw new Refusal($"--codsworth-bptd: body part {part.PartNode} has no BPD2 to carry a type");
+            var raw = old.ToArray();
+            raw[Bpd2PartTypeAt] = type;
+            part.BPD2 = new MemorySlice<byte>(raw);
+            seen.Add(key);
+        }
+        var missing = table.Keys.Where(k => !seen.Contains(k)).OrderBy(k => k).ToList();
+        if (missing.Count > 0)
+            throw new Refusal($"--codsworth-bptd: rows with no body part: {string.Join(", ", missing)}");
+    }
+
+    public static SF.Race HandyCodsworthRace(string templatePath, SF.StarfieldMod mod, SF.IRaceGetter baseBotRace,
+                                             string? bptdTablePath = null)
     {
         if (!File.Exists(templatePath)) throw new Refusal($"--codsworth-handy {templatePath} does not exist");
         using var tpl = SF.StarfieldMod.CreateFromBinaryOverlay(templatePath, SF.StarfieldRelease.Starfield, Styles(SfEsm));
@@ -2357,6 +2418,7 @@ static class Mission
             throw new Refusal($"{name}: {HandyRaceEdid} does not use {HandyBptdEdid}");
         var bptd = (SF.BodyPartData)hb.Duplicate(new FormKey(mod.ModKey, CodsworthBptdId));
         bptd.EditorID = CodsworthBptdEdid;
+        if (bptdTablePath is not null) ApplyPartTypes(bptd, LoadPartTypes(bptdTablePath));
         mod.BodyParts.Add(bptd);
         var race = (SF.Race)hr.Duplicate(new FormKey(mod.ModKey, CodsworthRaceId));
         race.BodyPartData.SetTo(bptd.FormKey);
@@ -2380,10 +2442,13 @@ static class Mission
                             string? prestonVoicePath = null, string? actorLooksDir = null, bool codsworthRaceFraming = false,
                             bool r11FullMission = false, bool fo4HumanAnims = false,
                             string? creatureSlotsPath = null, string? creaturesEsmPath = null, string? fo4HumanAnimsEsmPath = null,
-                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null)
+                            string? loadDoorsPath = null, string? gameId = null, string? codsworthHandy = null,
+                            string? codsworthBptd = null)
     {
         if (codsworthRaceFraming && codsworthHandy is not null)
             throw new Refusal("--codsworth-race-framing cannot be used together with --codsworth-handy");
+        if (codsworthBptd is not null && codsworthHandy is null)
+            throw new Refusal("--codsworth-bptd needs --codsworth-handy");
         using var m = Open(sfPath, corePath, raiderPath);
         var loadDoors = r11FullMission || !string.IsNullOrWhiteSpace(loadDoorsPath) || !string.IsNullOrWhiteSpace(gameId)
             ? NextStoryMissionsS2S6.LoadDoorsConfig.Load(loadDoorsPath, gameId)
@@ -2607,6 +2672,21 @@ static class Mission
                 var hr = tpl.Races.FirstOrDefault(r => r.EditorID == HandyRaceEdid);
                 Need(codsBptd is { EditorID: CodsworthBptdEdid } && codsRace?.BodyPartData.FormKey == codsBptd.FormKey,
                      $"robot-anim: {CodsworthRaceEdid} does not use local BPTD {CodsworthBptdEdid} (0x{CodsworthBptdId:X})");
+                if (codsworthBptd is not null && codsBptd is not null)
+                {
+                    // fix3b: the part types are Fallout 4's (owner run 14 Dec: the Mini Bot's made the chest the head)
+                    var table = LoadPartTypes(codsworthBptd);
+                    var got = codsBptd.Parts.Select(p => (Key: PartKey(p.PartNode), Type: PartTypeOf(p))).ToList();
+                    foreach (var (k, t) in table)
+                        Need(got.Count(g => g.Key == k && g.Type == t) == 1,
+                             $"fix3b: body part {k} of {CodsworthBptdEdid} does not carry the table's part type");
+                    Need(got.All(g => table.ContainsKey(g.Key) || CodsworthOwnPartNodes.Contains(g.Key)),
+                         $"fix3b: {CodsworthBptdEdid} has a part the table does not name");
+                    Need(got.All(g => g.Type is not null) && got.Select(g => g.Type).Distinct().Count() == got.Count,
+                         $"fix3b: two parts of {CodsworthBptdEdid} share a part type");
+                    Need(got.Count(g => g.Type == 1) == 1 && !got.Any(g => g.Key == "chest" && g.Type == 1),
+                         $"fix3b: {CodsworthBptdEdid} needs exactly one head part, and it is not the chest");
+                }
                 Need(hr is not null && codsRace is not null && (hr.Flags | SF.Race.Flag.AllowPcDialog) == codsRace.Flags &&
                      hr.Name?.String == codsRace.Name?.String,
                      $"robot-anim: {CodsworthRaceEdid} is not a copy of the template's {HandyRaceEdid}");

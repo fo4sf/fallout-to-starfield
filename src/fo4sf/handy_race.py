@@ -480,6 +480,76 @@ def dump_record(rec: esm.Record) -> List[str]:
     return out
 
 
+# fix3b (15 Dec 2026): a part's type (head, eye, torso, ...) is one byte. The Mini Bot's types were kept when its body
+# part data was copied for the Handy body, so the chest was the "head" and six parts shared one arm type. The types now
+# come from Fallout 4's own Mr. Handy record, read at build time (the values are Fallout 4 data and stay out of Git).
+SF_PART_TYPE_AT = 5        # Starfield BPTD: byte 5 of a part's BPD2
+FO4_PART_TYPE_AT = 65      # Fallout 4 BPTD: byte 65 of a part's BPND
+FO4_HANDY_BPTD = 0x0004B368
+OWN_PART_NODES = ("com",)  # parts of ours that Fallout 4's record does not have: their type is kept
+
+
+def part_key(node: str) -> str:
+    """A part's node name as a table key: Fallout 4 writes Arm1|0 and SPINE2, our records Arm1_0 and Spine2."""
+    return node.replace("|", "_").strip().lower()
+
+
+def fo4_part_types(rec: esm.Record) -> Dict[str, int]:
+    """{node key: part type} of a Fallout 4 BPTD record (BPNT names the node, BPND carries the type)."""
+    out, node = {}, None
+    for s, d in rec.subs:
+        if s == b"BPNT":
+            node = esm.zstring(d)
+        elif s == b"BPND":
+            if node is None or len(d) <= FO4_PART_TYPE_AT:
+                raise ValueError("Fallout 4 body part data: a BPND without its node or shorter than expected")
+            if part_key(node) in out:
+                raise ValueError(f"Fallout 4 body part data: node {node} twice")
+            out[part_key(node)] = d[FO4_PART_TYPE_AT]
+            node = None
+    return out
+
+
+def part_types(rec: esm.Record) -> List[Tuple[str, int]]:
+    """(node, part type) of every part of a Starfield BPTD record, in record order."""
+    out = []
+    for block in _part_blocks(rec.subs)[1]:
+        d = dict(block)
+        out.append((esm.zstring(d.get(b"BPNN", b"\0")), d[b"BPD2"][SF_PART_TYPE_AT]))
+    return out
+
+
+def apply_part_types(rec: esm.Record, table: Dict[str, int], own=OWN_PART_NODES) -> esm.Record:
+    """rec with every part's type taken from table ({part_key: type}). Refuses a table row with no part, a part
+    (other than ours, `own`) with no row, and a result in which two parts share a type."""
+    table = {part_key(k): int(v) for k, v in table.items()}
+    head, parts = _part_blocks(rec.subs)
+    seen, new_parts = set(), []
+    for block in parts:
+        key = part_key(esm.zstring(dict(block).get(b"BPNN", b"\0")))
+        if key not in table:
+            if key not in own:
+                raise ValueError(f"body part {key} has no row in the part type table")
+            new_parts.append(block)
+            continue
+        seen.add(key)
+        out = []
+        for s, d in block:
+            if s == b"BPD2":
+                d = d[:SF_PART_TYPE_AT] + bytes([table[key]]) + d[SF_PART_TYPE_AT + 1:]
+            out.append((s, d))
+        new_parts.append(out)
+    missing = sorted(set(table) - seen)
+    if missing:
+        raise ValueError(f"part type table rows with no body part: {missing}")
+    new = esm.Record(rec.sig, rec.formid, head + [x for b in new_parts for x in b], rec.flags, rec.vc, rec.version,
+                     rec.unknown)
+    types = [t for _, t in part_types(new)]
+    if len(set(types)) != len(types):
+        raise ValueError(f"two body parts share a part type: {part_types(new)}")
+    return new
+
+
 def _part_blocks(subs):
     """Split BPTD subrecords into (head, [part blocks]); a part starts at BPTN."""
     head, parts = [], []
@@ -494,9 +564,11 @@ def _part_blocks(subs):
 
 
 def build_bptd(src: esm.Record, formid: int, paths: HandyPaths, bone_map: Dict[str, str] = None,
-               extra_parts=EXTRA_PARTS, edid: str = HANDY_BPTD_EDID) -> esm.Record:
+               extra_parts=EXTRA_PARTS, edid: str = HANDY_BPTD_EDID,
+               part_type_table: Dict[str, int] = None) -> esm.Record:
     """MiniBotABodyPartData with the Handy skeleton_ref and bones. BPTN (part names) are localized string ids in
-    Starfield.esm; our plugin is not localized, so they become plain names (the Handy bone)."""
+    Starfield.esm; our plugin is not localized, so they become plain names (the Handy bone). part_type_table
+    (fo4_part_types of Fallout 4's Mr. Handy record): each part's type from it; without it the Mini Bot's are kept."""
     bone_map = dict(BONE_MAP if bone_map is None else bone_map)
     head, parts = _part_blocks(src.subs)
     new_head = []
@@ -530,7 +602,8 @@ def build_bptd(src: esm.Record, formid: int, paths: HandyPaths, bone_map: Dict[s
     for template, bone in extra_parts or ():
         new_parts.append(convert(by_name[template], override=bone))
     subs = new_head + [x for b in new_parts for x in b]
-    return esm.Record(b"BPTD", formid, subs, src.flags & ~esm.COMPRESSED, src.vc, src.version, src.unknown)
+    rec = esm.Record(b"BPTD", formid, subs, src.flags & ~esm.COMPRESSED, src.vc, src.version, src.unknown)
+    return rec if part_type_table is None else apply_part_types(rec, part_type_table)
 
 
 def build_race(src: esm.Record, formid: int, bptd_formid: int, paths: HandyPaths, name: str = "Mr. Handy",

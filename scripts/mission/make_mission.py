@@ -149,6 +149,28 @@ PRESTON_PLACEHOLDER_NOTE = (
 )
 
 
+def write_codsworth_bptd_json(fo4_esm, out_json):
+    """fix3b: read the part types of Fallout 4's own Mr. Handy body part data from the player's Fallout4.esm and write
+    them as {"parts": {node key: type}} for dotnet/Mission --codsworth-bptd. The values are Fallout 4 data: the file
+    goes into the build's temporary folder and never into Git or the stage."""
+    from fo4sf import handy_race as hr
+    from fo4sf.planet import esm
+    if not os.path.isfile(fo4_esm):
+        sys.exit(f"--codsworth-bptd: {fo4_esm} does not exist")
+    with esm.Plugin(fo4_esm) as p:
+        rec = next((r for r in p.records("BPTD") if r.formid == hr.FO4_HANDY_BPTD), None)
+    if rec is None:
+        sys.exit(f"--codsworth-bptd: {fo4_esm} has no BPTD {hr.FO4_HANDY_BPTD:08X} (Mr. Handy)")
+    parts = hr.fo4_part_types(rec)
+    if not parts:
+        sys.exit(f"--codsworth-bptd: BPTD {hr.FO4_HANDY_BPTD:08X} in {fo4_esm} has no parts")
+    with open(out_json, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"source_record": f"{hr.FO4_HANDY_BPTD:08X}", "part_type_at": hr.SF_PART_TYPE_AT,
+                   "own_nodes": list(hr.OWN_PART_NODES), "parts": parts}, f, indent=1, sort_keys=True)
+    print(f"codsworth body parts: {len(parts)} part types read from Fallout 4's Mr. Handy record")
+    return out_json
+
+
 def build_look_descriptions(a, codsworth_pos=None):
     """Build real Preston, raider, and Codsworth look descriptions from the passed look inputs."""
     actor_looks = getattr(a, "actor_looks_assets", None)
@@ -228,6 +250,8 @@ def mission_cli_args(a, final_out):
         tokens.extend(["--codsworth-assets", os.path.abspath(a.codsworth_assets)])
     if getattr(a, "codsworth_handy", None):
         tokens.extend(["--codsworth-handy", os.path.abspath(a.codsworth_handy)])
+    if int(getattr(a, "codsworth_bptd", 0) or 0):
+        tokens.extend(["--codsworth-bptd", "1"])
     if getattr(a, "actor_looks_assets", None):
         tokens.extend(["--actor-looks-assets", os.path.abspath(a.actor_looks_assets)])
     if getattr(a, "codsworth_race_framing", False):
@@ -708,6 +732,11 @@ def stage(a):
             template, handy_copied = copy_handy_bundle(a.codsworth_handy, os.path.join(out, "Data"))
             assets |= set(handy_copied)
             cods = ["--codsworth-model", HANDY_MESH, "--codsworth-handy", template]
+        if int(getattr(a, "codsworth_bptd", 0) or 0):
+            if not getattr(a, "codsworth_handy", None):
+                sys.exit("--codsworth-bptd needs --codsworth-handy (the Mr. Handy body's part data)")
+            bptd_json = write_codsworth_bptd_json(a.fo4, os.path.join(tmp_dir, "codsworth_bptd.json"))
+            cods = cods + ["--codsworth-bptd", bptd_json]
         if a.codsworth:
             proxy_rel = stage_codsworth_talk_proxy(a.starfield, os.path.join(out, "Data"))
             if proxy_rel:
@@ -1722,6 +1751,9 @@ def main(argv=None):
     s.add_argument("--codsworth-handy", default=None,
                    help="a scripts/probes/stage_ra2_handy.py bundle: Codsworth on the Mr. Handy body with his Fallout 4 "
                         "skeleton and animations (race and body parts from its plugin, files from its Data)")
+    s.add_argument("--codsworth-bptd", nargs="?", const=1, default=0, type=int, choices=(0, 1),
+                   help="1: with --codsworth-handy, Codsworth's body part types (head, eye, torso, arms, ...) are read "
+                        "from Fallout 4's own Mr. Handy record in --fo4 at build time instead of the Mini Bot's")
     s.add_argument("--actor-looks-assets", default=None,
                    help="a stage_c5_actor_looks.py output folder: Preston & Concord raider FO4 outfit NIF/mesh/mat/dds files")
     s.add_argument("--r11-full-mission", nargs="?", const=1, default=0, type=int, choices=(0, 1),
