@@ -33,10 +33,16 @@ _SPEC.loader.exec_module(MSH)
 WIN_DRIVE_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]")
 
 
-def _make_mesh_bytes(points: list[tuple[float, float, float]]) -> bytes:
-    """Build a valid serialized Starfield .mesh binary containing the given 3D vertices."""
+def _make_mesh_bytes(
+    points: list[tuple[float, float, float]],
+    triangles: list[tuple[int, int, int]] | None = None,
+) -> bytes:
+    """Build a valid serialized Starfield .mesh binary containing the given 3D vertices and triangles."""
     scale, raw_pos = sfmesh.encode_positions(points)
-    tris = [(0, min(1, len(points) - 1), min(2, len(points) - 1))] if points else []
+    if triangles is not None:
+        tris = list(triangles)
+    else:
+        tris = [(0, min(1, len(points) - 1), min(2, len(points) - 1))] if points else []
     m = sfmesh.SfMesh(
         version=2,
         triangles=tris,
@@ -55,6 +61,42 @@ def _make_mesh_bytes(points: list[tuple[float, float, float]]) -> bytes:
     return sfmesh.serialize(m)
 
 
+def _quad_box(
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+    z0: float,
+    z1: float,
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
+    """Build a watertight axis-aligned 3D box (8 vertices, 12 triangles)."""
+    pts = [
+        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+    ]
+    tris = [
+        (0, 1, 5), (0, 5, 4),  # front (-Y)
+        (2, 3, 7), (2, 7, 6),  # back (+Y)
+        (0, 3, 2), (0, 2, 1),  # bottom (-Z)
+        (4, 5, 6), (4, 6, 7),  # top (+Z)
+        (0, 4, 7), (0, 7, 3),  # left (-X)
+        (1, 2, 6), (1, 6, 5),  # right (+X)
+    ]
+    return pts, tris
+
+
+def _merge_meshes(
+    parts: list[tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]],
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
+    all_pts: list[tuple[float, float, float]] = []
+    all_tris: list[tuple[int, int, int]] = []
+    for pts, tris in parts:
+        off = len(all_pts)
+        all_pts.extend(pts)
+        all_tris.extend((a + off, b + off, c + off) for a, b, c in tris)
+    return all_pts, all_tris
+
+
 def _pack_connect_points(entries: list[tuple[str, str, tuple[float, float, float, float], tuple[float, float, float], float]]) -> bytes:
     out = [struct.pack("<iI", -1, len(entries))]
     for parent, name, quat, tr, sc in entries:
@@ -67,12 +109,16 @@ def _pack_connect_points(entries: list[tuple[str, str, tuple[float, float, float
 
 
 def _build_synthetic_nif(
-    shapes: list[tuple[str, str, list[tuple[float, float, float]], tuple[float, float, float]]],
+    shapes: list[tuple],
     *,
     helper_nodes: list[tuple[str, tuple[float, float, float]]] | None = None,
     connect_points: list[tuple[str, str, tuple[float, float, float, float], tuple[float, float, float], float]] | None = None,
 ) -> tuple[bytes, dict[str, bytes]]:
-    """Build a minimal Starfield BS 173 NIF binary and matching .mesh dictionary."""
+    """Build a minimal Starfield BS 173 NIF binary and matching .mesh dictionary.
+
+    Each item in ``shapes`` is either ``(name, mesh_rel, pts, trans)`` or
+    ``(name, mesh_rel, pts, trans, tris)``.
+    """
     f = nif.NifFile(
         endian=1,
         user_version=12,
@@ -97,8 +143,13 @@ def _build_synthetic_nif(
     root_children: list[int] = []
     mesh_map: dict[str, bytes] = {}
 
-    for shape_name, mesh_rel, pts, trans in shapes:
-        m_bytes = _make_mesh_bytes(pts)
+    for shape_spec in shapes:
+        if len(shape_spec) == 5:
+            shape_name, mesh_rel, pts, trans, tris = shape_spec
+        else:
+            shape_name, mesh_rel, pts, trans = shape_spec
+            tris = None
+        m_bytes = _make_mesh_bytes(pts, triangles=tris)
         norm_key = MSH.norm_rel_path("geometries\\" + mesh_rel + ".mesh")
         mesh_map[norm_key] = m_bytes
         sphere, box = sfnif.bounds_from_points(pts)
@@ -231,8 +282,8 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ("OpticLens:0", "synth\\lens", [(0.0, 0.2, 0.12), (0.0, 0.21, 0.19), (0.005, 0.21, 0.18)], (0.0, 0.0, 0.0)),
         ])
         meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
-        self.assertEqual(meas.method, "READ-NODE")
-        # 0.12 + 0.60 * 0.04 = 0.144
+        self.assertEqual(meas.method, "READ-BOUNDS-FALLBACK")
+        # Sparse 3-vertex sight falls back to vertical span: 0.12 + 0.60 * 0.04 = 0.144
         self.assertAlmostEqual(meas.sight_z, 0.144, places=3)
 
         # GlowSight shape must NOT be excluded by FrontGlow filter
@@ -240,8 +291,8 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ("Optic_GlowSight:0", "synth\\glowsight", [(0.0, 0.1, 0.10), (0.0, 0.11, 0.12), (0.004, 0.11, 0.11)], (0.0, 0.0, 0.0)),
         ])
         mg = MSH.measure_nif_sight_height(nif_glow, meshes_glow.get)
-        self.assertEqual(mg.method, "READ-NODE")
-        # 20 mm post -> 0.10 + 0.85 * 0.02 = 0.117
+        self.assertEqual(mg.method, "READ-BOUNDS-FALLBACK")
+        # 20 mm sparse post fallback -> 0.10 + 0.85 * 0.02 = 0.117
         self.assertAlmostEqual(mg.sight_z, 0.117, places=3)
 
     def test_read_node_prefers_tritium_reticle_midpoint(self) -> None:
@@ -250,7 +301,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ("Sight_Tritium:0", "synth\\tritium", [(0.0, 0.2, 0.140), (0.0, 0.205, 0.144), (0.002, 0.205, 0.142)], (0.0, 0.0, 0.0)),
         ])
         meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
-        self.assertEqual(meas.method, "READ-NODE")
+        self.assertEqual(meas.method, "READ-RETICLE")
         self.assertAlmostEqual(meas.sight_z, 0.142, places=3)
 
     def test_read_node_detects_reflex_plane_reticle_quad_and_shallow_reflex_housing(self) -> None:
@@ -265,17 +316,17 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ], (0.0, 0.0, 0.0)),
         ])
         mp = MSH.measure_nif_sight_height(nif_plane, meshes_plane.get, prefer_all_shapes_as_sight=True)
-        self.assertEqual(mp.method, "READ-NODE")
+        self.assertEqual(mp.method, "READ-RETICLE")
         self.assertAlmostEqual(mp.sight_z, 0.109, places=3)
 
-        # Shallow reflex housing without reticle quad still uses 60% aperture center (0.090 + 0.6*0.027 = 0.1062)
+        # Shallow reflex housing without reticle quad (sparse 3-vertex) falls back to 60% aperture center
         nif_housing, meshes_housing = _build_synthetic_nif([
             ("Synth_ReflexStandard:1", "synth\\rflx_only", [
                 (-0.010, 0.0, 0.090), (0.010, 0.05, 0.117), (0.0, 0.02, 0.105),
             ], (0.0, 0.0, 0.0)),
         ])
         mh = MSH.measure_nif_sight_height(nif_housing, meshes_housing.get, prefer_all_shapes_as_sight=True)
-        self.assertEqual(mh.method, "READ-NODE")
+        self.assertEqual(mh.method, "READ-BOUNDS-FALLBACK")
         self.assertAlmostEqual(mh.sight_z, 0.1062, places=3)
 
     def test_read_node_centerline_excludes_side_mount_bracket(self) -> None:
@@ -288,7 +339,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ], (0.0, 0.0, 0.0)),
         ])
         meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
-        self.assertEqual(meas.method, "READ-NODE")
+        self.assertEqual(meas.method, "READ-BOUNDS-FALLBACK")
         self.assertAlmostEqual(meas.sight_z, 0.10275, places=3)
 
     def test_read_node_walks_nested_sight_ancestor_chain(self) -> None:
@@ -329,7 +380,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             struct.pack("<iIiI", nf.string_index(b"RootNode"), 0, -1, 0xE) + ident + struct.pack("<iIi", -1, 1, sight_grp_idx)
         )
         meas = MSH.measure_nif_sight_height(nif.serialize(nf), meshes.get)
-        self.assertEqual(meas.method, "READ-NODE")
+        self.assertEqual(meas.method, "READ-BOUNDS-FALLBACK")
         self.assertAlmostEqual(meas.sight_z, 0.117, places=3)
 
     def test_read_node_pure_helper_node(self) -> None:
@@ -338,7 +389,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             helper_nodes=[("WeaponSightPoint", (0.0, 0.15, 0.135))],
         )
         meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
-        self.assertEqual(meas.method, "READ-NODE")
+        self.assertEqual(meas.method, "READ-RETICLE")
         self.assertAlmostEqual(meas.sight_z, 0.135, places=4)
         self.assertEqual(meas.vertex_count, 0)
 
@@ -349,7 +400,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             ("SideAppendage:0", "synth\\side", [(0.055, 0.1, 0.05), (0.065, 0.15, 0.180), (0.060, 0.12, 0.175)], (0.0, 0.0, 0.0)),
         ])
         meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
-        self.assertEqual(meas.method, "READ-BOUNDS")
+        self.assertEqual(meas.method, "READ-BOUNDS-FALLBACK")
         self.assertAlmostEqual(meas.sight_z, 0.110, places=3)
 
     def test_empty_nif_raises_value_error(self) -> None:
@@ -363,7 +414,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             [("Receiver:0", "synth\\drecv", [(0.0, 0.0, 0.0), (0.0, 0.2, 0.09), (0.01, 0.2, 0.09)], (0.0, 0.0, 0.0))],
             connect_points=[("RootNode", "P-Optics", (1.0, 0.0, 0.0, 0.0), (0.0, 0.12, 0.100), 1.0)],
         )
-        # Sight part local z spans [0.000, 0.020] -> post sight 85% = 0.017 -> world z = 0.117
+        # Sight part local z spans [0.000, 0.020] -> sparse fallback 85% = 0.017 -> world z = 0.117
         part_nif, part_meshes = _build_synthetic_nif([
             ("OpticsPart:0", "synth\\dpart", [(0.0, 0.0, 0.0), (0.0, 0.05, 0.020), (0.005, 0.05, 0.010)], (0.0, 0.0, 0.0)),
         ])
@@ -372,7 +423,7 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
         meas = MSH.measure_donor_assembled_sight_height(
             recv_nif, part_nif, "P-Optics", all_meshes.get, part_is_sight_nif=True
         )
-        self.assertEqual(meas.method, "READ-NODE")
+        self.assertEqual(meas.method, "READ-BOUNDS-FALLBACK")
         self.assertAlmostEqual(meas.sight_z, 0.117, places=3)
         self.assertIn("cp=P-Optics@+0.1000", meas.detail)
 
@@ -380,6 +431,319 @@ class SyntheticNifMeasurementTests(unittest.TestCase):
             MSH.measure_donor_assembled_sight_height(
                 recv_nif, part_nif, "P-NonExistent", all_meshes.get, part_is_sight_nif=True
             )
+
+    def test_aperture_ring_hole_centroid_distinguished_from_span_heuristic(self) -> None:
+        # 24-segment circular peep ring centered at z=0.145m (r_in=6mm, r_out=10mm) mounted on a tall
+        # stem extending down to z=0.100m. Total vertical span is [0.100, 0.155] (55 mm):
+        # the old 60% span rule would yield 0.133m (12 mm too low!), whereas direct aperture
+        # silhouette extraction must recover the exact hole center 0.145m.
+        zc, rin, rout, nseg = 0.145, 0.006, 0.010, 24
+        pts: list[tuple[float, float, float]] = []
+        tris: list[tuple[int, int, int]] = []
+        for i in range(nseg):
+            a = 2.0 * math.pi * i / nseg
+            pts.append((rin * math.cos(a), 0.12, zc + rin * math.sin(a)))
+            pts.append((rout * math.cos(a), 0.12, zc + rout * math.sin(a)))
+        for i in range(nseg):
+            ni = (i + 1) % nseg
+            i0, o0 = 2 * i, 2 * i + 1
+            i1, o1 = 2 * ni, 2 * ni + 1
+            tris.append((i0, o0, o1))
+            tris.append((i0, o1, i1))
+        stem_pts, stem_tris = _quad_box(-0.003, 0.003, 0.118, 0.122, 0.100, 0.135)
+        ring_pts, ring_tris = _merge_meshes([(pts, tris), (stem_pts, stem_tris)])
+
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_PeepSight:0", "synth\\peep_ring", ring_pts, (0.0, 0.0, 0.0), ring_tris),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-APERTURE")
+        self.assertAlmostEqual(meas.aim_line_z, 0.145, places=3)
+        self.assertAlmostEqual(meas.rear_z, 0.145, places=3)
+        self.assertIsNone(meas.front_z)
+        # Verify clearly separated from old 60% vertical-span heuristic (0.133m)
+        old_heuristic = MSH.sight_z_from_vertical_span(0.100, 0.155)
+        self.assertGreater(abs(meas.aim_line_z - old_heuristic), 0.010)
+
+    def test_arched_hoop_aperture_on_tall_mount_reads_opening_center(self) -> None:
+        # Flat-bottomed hoop sight with crossbar top at z=0.155m, side posts rising to z=0.185m,
+        # top arch rising to z=0.192m, and mounting legs down to z=0.110m.
+        # Clear opening is [0.155, 0.185] -> center 0.170m (old 60% span on [0.110, 0.192] = 0.1592m).
+        bar = _quad_box(-0.012, 0.012, 0.275, 0.281, 0.151, 0.155)
+        left_leg = _quad_box(-0.012, -0.009, 0.275, 0.281, 0.110, 0.185)
+        right_leg = _quad_box(0.009, 0.012, 0.275, 0.281, 0.110, 0.185)
+        # Top arch bridging across x=[-0.012, +0.012] from z=0.185 at sides to z=0.192 at crown
+        arch_pts: list[tuple[float, float, float]] = []
+        arch_tris: list[tuple[int, int, int]] = []
+        steps = 12
+        for k in range(steps + 1):
+            t = k / steps
+            ang = math.pi * (1.0 - t)
+            x_in = 0.009 * math.cos(ang)
+            z_in = 0.185 + 0.007 * math.sin(ang)
+            x_out = 0.012 * math.cos(ang)
+            z_out = 0.185 + 0.010 * math.sin(ang)
+            arch_pts.append((x_in, 0.278, z_in))
+            arch_pts.append((x_out, 0.278, z_out))
+        for k in range(steps):
+            arch_tris.append((2 * k, 2 * k + 1, 2 * k + 3))
+            arch_tris.append((2 * k, 2 * k + 3, 2 * k + 2))
+        hoop_pts, hoop_tris = _merge_meshes([bar, left_leg, right_leg, (arch_pts, arch_tris)])
+
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_HoopIronSight:0", "synth\\hoop_sight", hoop_pts, (0.0, 0.0, 0.0), hoop_tris),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-APERTURE")
+        self.assertAlmostEqual(meas.aim_line_z, 0.170, delta=0.0012)
+        old_heuristic = MSH.sight_z_from_vertical_span(0.110, 0.195)
+        self.assertGreater(abs(meas.aim_line_z - old_heuristic), 0.008)
+
+    def test_multipart_receiver_notch_plus_barrel_front_post_alignment(self) -> None:
+        # Receiver carries rear open U-notch (ears at z=0.140m, notch floor at z=0.134m) and P-Barrel at z=+0.070m.
+        # Attached non-sight barrel NIF carries barrel body (world top z=0.125m) plus a compact protruding front
+        # post shape (NOT named *sight*) peaking at world z=0.1364m.
+        rear_base = _quad_box(-0.010, 0.010, -0.010, 0.025, 0.124, 0.134)
+        rear_ear_l = _quad_box(-0.010, -0.003, -0.010, 0.025, 0.134, 0.140)
+        rear_ear_r = _quad_box(0.003, 0.010, -0.010, 0.025, 0.134, 0.140)
+        rear_pts, rear_tris = _merge_meshes([rear_base, rear_ear_l, rear_ear_r])
+        recv_body_pts, recv_body_tris = _quad_box(-0.020, 0.020, -0.050, 0.120, 0.000, 0.124)
+
+        recv_nif, recv_meshes = _build_synthetic_nif(
+            [
+                ("Synth_Body:0", "synth\\mp_body", recv_body_pts, (0.0, 0.0, 0.0), recv_body_tris),
+                ("Synth_Sight:0", "synth\\mp_rear_sight", rear_pts, (0.0, 0.0, 0.0), rear_tris),
+            ],
+            connect_points=[("RootNode", "P-Barrel", (1.0, 0.0, 0.0, 0.0), (0.0, 0.120, 0.070), 1.0)],
+        )
+
+        # Barrel NIF in local coordinates (added to P-Barrel (0, 0.120, 0.070)):
+        # Main barrel body spans local y=[0.0, 0.430], z=[0.0, 0.055] -> world top 0.125m
+        # Protruding muzzle bead spans local y=[0.405, 0.425], x=[-0.003, +0.003], z=[0.050, 0.0664] -> world 0.1364m
+        bar_pts, bar_tris = _quad_box(-0.018, 0.018, 0.000, 0.430, 0.000, 0.055)
+        bead_pts, bead_tris = _quad_box(-0.003, 0.003, 0.405, 0.425, 0.050, 0.0664)
+        barrel_nif, barrel_meshes = _build_synthetic_nif([
+            ("BarrelMain:0", "synth\\mp_barrel", bar_pts, (0.0, 0.0, 0.0), bar_tris),
+            ("BarrelMain_2:0", "synth\\mp_bead", bead_pts, (0.0, 0.0, 0.0), bead_tris),
+        ])
+        all_meshes = {**recv_meshes, **barrel_meshes}
+
+        meas = MSH.measure_assembled_sight_height(
+            recv_nif,
+            [(barrel_nif, "P-Barrel", False)],
+            all_meshes.get,
+        )
+        self.assertEqual(meas.method, "READ-PART-NIF")
+        self.assertAlmostEqual(meas.rear_z, 0.134, places=3)
+        self.assertAlmostEqual(meas.front_z, 0.1364, places=3)
+        self.assertAlmostEqual(meas.aim_line_z, 0.1364, places=3)
+        self.assertIn("cp=P-Barrel@+0.0700", meas.detail)
+
+    def test_hooded_front_post_and_solid_blade_avoid_false_aperture(self) -> None:
+        # Rear open U-notch (ears 0.153m, floor 0.145m) + front protected post (center post tip 0.149m
+        # flanked by taller protective ears at 0.153m). Aim line must read center front post tip 0.149m,
+        # NOT protective ear height 0.153m.
+        rear = _merge_meshes([
+            _quad_box(-0.010, 0.010, 0.040, 0.080, 0.135, 0.145),
+            _quad_box(-0.010, -0.004, 0.040, 0.080, 0.145, 0.153),
+            _quad_box(0.004, 0.010, 0.040, 0.080, 0.145, 0.153),
+        ])
+        front = _merge_meshes([
+            _quad_box(-0.010, 0.010, 0.300, 0.335, 0.135, 0.140),
+            _quad_box(-0.0015, 0.0015, 0.310, 0.325, 0.140, 0.149),
+            _quad_box(-0.010, -0.005, 0.300, 0.335, 0.140, 0.153),
+            _quad_box(0.005, 0.010, 0.300, 0.335, 0.140, 0.153),
+        ])
+        both_pts, both_tris = _merge_meshes([rear, front])
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_IronSights:0", "synth\\hooded_irons", both_pts, (0.0, 0.0, 0.0), both_tris),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-NOTCH-POST")
+        self.assertAlmostEqual(meas.rear_z, 0.145, places=3)
+        self.assertAlmostEqual(meas.front_z, 0.149, places=3)
+        self.assertAlmostEqual(meas.aim_line_z, 0.149, places=3)
+
+        # Standalone tall solid front blade (20 mm tall) must read its blade tip (0.094m), NOT trigger a false aperture
+        blade_pts, blade_tris = _quad_box(-0.0015, 0.0015, 0.120, 0.135, 0.074, 0.094)
+        nif_blade, meshes_blade = _build_synthetic_nif([
+            ("Synth_FrontSight:0", "synth\\solid_blade", blade_pts, (0.0, 0.0, 0.0), blade_tris),
+        ])
+        mb = MSH.measure_nif_sight_height(nif_blade, meshes_blade.get)
+        self.assertEqual(mb.method, "READ-NOTCH-POST")
+        self.assertAlmostEqual(mb.aim_line_z, 0.094, places=3)
+
+    def test_rear_aperture_plus_front_post_averages_optical_line(self) -> None:
+        # Rear circular peep ring centered at z=0.144m + front post at y=0.35m peaking at z=0.145m
+        zc, rin, rout, nseg = 0.144, 0.003, 0.005, 20
+        rpts: list[tuple[float, float, float]] = []
+        rtris: list[tuple[int, int, int]] = []
+        for i in range(nseg):
+            a = 2.0 * math.pi * i / nseg
+            rpts.append((rin * math.cos(a), 0.01, zc + rin * math.sin(a)))
+            rpts.append((rout * math.cos(a), 0.01, zc + rout * math.sin(a)))
+        for i in range(nseg):
+            ni = (i + 1) % nseg
+            rtris.append((2 * i, 2 * i + 1, 2 * ni + 1))
+            rtris.append((2 * i, 2 * ni + 1, 2 * ni))
+        fpts, ftris = _quad_box(-0.002, 0.002, 0.340, 0.360, 0.115, 0.145)
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_RearSight:0", "synth\\rear_ap", rpts, (0.0, 0.0, 0.0), rtris),
+            ("Synth_FrontSight:0", "synth\\front_post", fpts, (0.0, 0.0, 0.0), ftris),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-APERTURE")
+        self.assertAlmostEqual(meas.rear_z, 0.144, places=3)
+        self.assertAlmostEqual(meas.front_z, 0.145, places=3)
+        self.assertAlmostEqual(meas.aim_line_z, 0.1445, places=3)
+
+    def test_off_center_aperture_ring_and_semicircular_arch_step_invariance(self) -> None:
+        # 1. Off-center circular peep ring centered at x=+6mm, z=0.145m (r_in=4mm, r_out=7mm)
+        # must still be detected as READ-APERTURE (not clamped to solid rim as a post).
+        xc, zc, rin, rout, nseg = 0.006, 0.145, 0.004, 0.007, 24
+        rpts: list[tuple[float, float, float]] = []
+        rtris: list[tuple[int, int, int]] = []
+        for i in range(nseg):
+            a = 2.0 * math.pi * i / nseg
+            rpts.append((xc + rin * math.cos(a), 0.12, zc + rin * math.sin(a)))
+            rpts.append((xc + rout * math.cos(a), 0.12, zc + rout * math.sin(a)))
+        for i in range(nseg):
+            ni = (i + 1) % nseg
+            rtris.append((2 * i, 2 * i + 1, 2 * ni + 1))
+            rtris.append((2 * i, 2 * ni + 1, 2 * ni))
+        nif_off, meshes_off = _build_synthetic_nif([
+            ("Synth_OffCenterPeepSight:0", "synth\\off_peep", rpts, (0.0, 0.0, 0.0), rtris),
+        ])
+        m_off = MSH.measure_nif_sight_height(nif_off, meshes_off.get)
+        self.assertEqual(m_off.method, "READ-APERTURE")
+        self.assertAlmostEqual(m_off.aim_line_z, 0.145, delta=0.0005)
+
+        # 2. Semicircular D-arch (flat floor 0.140m, crown 0.150m; analytical 2D centroid 0.14424m)
+        # must stay near 0.144m (not collapse to 0.1426m edge-pinch) and remain invariant across scan steps.
+        apts: list[tuple[float, float, float]] = []
+        atris: list[tuple[int, int, int]] = []
+        for i in range(25):
+            a = math.pi * i / 24.0
+            apts.append((0.010 * math.cos(a), 0.10, 0.140 + 0.010 * math.sin(a)))
+            apts.append((0.013 * math.cos(a), 0.10, 0.140 + 0.013 * math.sin(a)))
+        for i in range(24):
+            atris.append((2 * i, 2 * i + 1, 2 * i + 3))
+            atris.append((2 * i, 2 * i + 3, 2 * i + 2))
+        floor_box = _quad_box(-0.013, 0.013, 0.09, 0.11, 0.136, 0.140)
+        d_pts, d_tris = _merge_meshes([(apts, atris), floor_box])
+        d_world_tris = [(d_pts[a], d_pts[b], d_pts[c]) for a, b, c in d_tris]
+
+        orig_step = MSH.APERTURE_SCAN_STEP_M
+        orig_max = MSH.APERTURE_SCAN_MAX_STEPS
+        try:
+            zs = []
+            for step in (0.00010, 0.00025, 0.00050):
+                MSH.APERTURE_SCAN_STEP_M = step
+                MSH.APERTURE_SCAN_MAX_STEPS = int(0.020 / step) + 2
+                lm = MSH.analyze_sight_cluster(d_world_tris)
+                self.assertEqual(lm.kind, "aperture")
+                self.assertAlmostEqual(lm.z, 0.1440, delta=0.0005)
+                zs.append(lm.z)
+            self.assertLess(max(zs) - min(zs), 0.0002)
+        finally:
+            MSH.APERTURE_SCAN_STEP_M = orig_step
+            MSH.APERTURE_SCAN_MAX_STEPS = orig_max
+
+    def test_narrow_rear_dot_notch_avoids_fallback(self) -> None:
+        # Two narrow rear dots at x=+/-2.0mm (open gap at x=0, z=0.0754m) + center front post at 0.0756m.
+        # Must classify rear as open_notch (NOT fallback zmax!).
+        rear = _merge_meshes([
+            _quad_box(-0.0022, -0.0017, 0.027, 0.029, 0.0748, 0.0754),
+            _quad_box(0.0017, 0.0022, 0.027, 0.029, 0.0748, 0.0754),
+        ])
+        front = _quad_box(-0.0004, 0.0004, 0.154, 0.156, 0.0745, 0.0756)
+        both_pts, both_tris = _merge_meshes([rear, front])
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_GlowSight:0", "synth\\narrow_dots", both_pts, (0.0, 0.0, 0.0), both_tris),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-NOTCH-POST")
+        self.assertIn("rear=open_notch(", meas.detail)
+        self.assertNotIn("zmax=", meas.detail)
+        self.assertAlmostEqual(meas.rear_z, 0.0754, delta=0.0003)
+        self.assertAlmostEqual(meas.front_z, 0.0756, delta=0.0003)
+
+    def test_rear_aperture_plus_guarded_front_post_averages_optical_line(self) -> None:
+        # Rear circular peep ring centered at z=0.145m + guarded front post (center post tip 0.147m,
+        # flanking valleys at 0.142m, outer protective wings at 0.152m). Front must classify as guarded_post
+        # (NOT notch!) so rear aperture + front post average to 0.146m.
+        zc, rin, rout, nseg = 0.145, 0.003, 0.005, 20
+        rpts: list[tuple[float, float, float]] = []
+        rtris: list[tuple[int, int, int]] = []
+        for i in range(nseg):
+            a = 2.0 * math.pi * i / nseg
+            rpts.append((rin * math.cos(a), 0.02, zc + rin * math.sin(a)))
+            rpts.append((rout * math.cos(a), 0.02, zc + rout * math.sin(a)))
+        for i in range(nseg):
+            ni = (i + 1) % nseg
+            rtris.append((2 * i, 2 * i + 1, 2 * ni + 1))
+            rtris.append((2 * i, 2 * ni + 1, 2 * ni))
+        front = _merge_meshes([
+            _quad_box(-0.009, 0.009, 0.300, 0.330, 0.135, 0.142),
+            _quad_box(-0.001, 0.001, 0.305, 0.325, 0.142, 0.147),
+            _quad_box(-0.009, -0.004, 0.300, 0.330, 0.142, 0.152),
+            _quad_box(0.004, 0.009, 0.300, 0.330, 0.142, 0.152),
+        ])
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_RearSight:0", "synth\\rear_ap_gp", rpts, (0.0, 0.0, 0.0), rtris),
+            ("Synth_FrontSight:0", "synth\\guarded_fp", front[0], (0.0, 0.0, 0.0), front[1]),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-APERTURE")
+        self.assertIn("guarded_post(", meas.detail)
+        self.assertAlmostEqual(meas.rear_z, 0.145, places=3)
+        self.assertAlmostEqual(meas.front_z, 0.147, places=3)
+        self.assertAlmostEqual(meas.aim_line_z, 0.146, places=3)
+
+    def test_baked_barrel_front_post_reconciles_dual_hole_battle_notch(self) -> None:
+        # Rear sight blade with BOTH a lower circular cutout (z=[0.0655, 0.0695], ctr 0.0675m)
+        # AND an upper open battle-notch (floor 0.0722m, ears 0.0740m) at y=0.080m, paired with
+        # a baked barrel mesh whose muzzle front blade rises to 0.0740m at y=0.625m.
+        # Must detect the barrel front post and reconcile to READ-NOTCH-POST (aim_line_z=0.0740m),
+        # NOT aim 6.5mm low through the lower cutout hole.
+        rear = _merge_meshes([
+            _quad_box(-0.007, 0.007, 0.079, 0.083, 0.0610, 0.0655),   # lower solid base
+            _quad_box(-0.007, -0.002, 0.079, 0.083, 0.0655, 0.0695),  # left of lower hole
+            _quad_box(0.002, 0.007, 0.079, 0.083, 0.0655, 0.0695),    # right of lower hole
+            _quad_box(-0.007, 0.007, 0.079, 0.083, 0.0695, 0.0722),   # bridge above hole / notch floor
+            _quad_box(-0.007, -0.002, 0.079, 0.083, 0.0722, 0.0740),  # left battle-notch ear
+            _quad_box(0.002, 0.007, 0.079, 0.083, 0.0722, 0.0740),    # right battle-notch ear
+        ])
+        barrel = _merge_meshes([
+            _quad_box(-0.014, 0.014, 0.350, 0.640, 0.027, 0.055),     # barrel tube top=0.055m
+            _quad_box(-0.002, 0.002, 0.615, 0.635, 0.055, 0.0740),    # muzzle front sight post=0.0740m
+        ])
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_RearSight:0", "synth\\dual_rear", rear[0], (0.0, 0.0, 0.0), rear[1]),
+            ("Synth_BarrelStandard:0", "synth\\baked_barrel", barrel[0], (0.0, 0.0, 0.0), barrel[1]),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-NOTCH-POST")
+        self.assertIn("Synth_BarrelStandard:0", meas.detail)
+        self.assertAlmostEqual(meas.rear_z, 0.0722, places=3)
+        self.assertAlmostEqual(meas.front_z, 0.0740, places=3)
+        self.assertAlmostEqual(meas.aim_line_z, 0.0740, places=3)
+
+    def test_single_cluster_open_notch_sets_rear_z_only(self) -> None:
+        # Standalone rear open U-notch with no front post must populate rear_z and leave front_z as None.
+        rear = _merge_meshes([
+            _quad_box(-0.010, 0.010, 0.050, 0.070, 0.120, 0.130),
+            _quad_box(-0.010, -0.003, 0.050, 0.070, 0.130, 0.138),
+            _quad_box(0.003, 0.010, 0.050, 0.070, 0.130, 0.138),
+        ])
+        nif_bytes, meshes = _build_synthetic_nif([
+            ("Synth_RearOnlySight:0", "synth\\rear_only", rear[0], (0.0, 0.0, 0.0), rear[1]),
+        ])
+        meas = MSH.measure_nif_sight_height(nif_bytes, meshes.get)
+        self.assertEqual(meas.method, "READ-NOTCH-POST")
+        self.assertAlmostEqual(meas.rear_z, 0.130, places=3)
+        self.assertIsNone(meas.front_z)
+        self.assertAlmostEqual(meas.aim_line_z, 0.130, places=3)
 
 
 class HygieneAndBuilderContractTests(unittest.TestCase):
