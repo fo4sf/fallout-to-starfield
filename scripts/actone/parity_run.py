@@ -276,6 +276,7 @@ def _classify_actone_failure(msg: str) -> str:
         msg.startswith("POSITION PARITY")
         or msg.startswith("SPEC POSITION")
         or msg.startswith("EXT DOOR POS")
+        or msg.startswith("INTERIOR ACTOR ")
         or " ref count " in msg
         or "missing placed REFR" in msg
         or "missing DATA pos" in msg
@@ -340,6 +341,7 @@ def _measure_actone_direct(
         "subcell_blocks": 0,
         "cells": len(spec.get("cells", [])),
         "refs": 0,
+        "interior_actors": 0,
         "lights": 0,
         "light_bases": 0,
         "lgtm_count": 0,
@@ -353,6 +355,7 @@ def _measure_actone_direct(
         "qust_stages": 0,
         "qust_objectives": 0,
         "qust_aliases": 0,
+        "qust_ctdas": 0,
         "gate_value": math.nan,
     }
 
@@ -403,6 +406,14 @@ def _measure_actone_direct(
                     info["qust_stages"] = len(pq["stages"])
                     info["qust_objectives"] = len(pq["objectives"])
                     info["qust_aliases"] = len(pq["aliases"])
+                    in_stage_sec = False
+                    for sub_sig, _sub_data in rec.subs:
+                        if sub_sig == b"INDX":
+                            in_stage_sec = True
+                        elif sub_sig in (b"QOBJ", b"ALST", b"ALLS", b"ALCS"):
+                            in_stage_sec = False
+                        elif sub_sig == b"CTDA" and in_stage_sec:
+                            info["qust_ctdas"] += 1
                 except ValueError:
                     pass
             elif rec.sig == b"GLOB" and gate_glob_edid and rec.edid == gate_glob_edid:
@@ -413,6 +424,11 @@ def _measure_actone_direct(
                 for gt, lbl in path:
                     if gt == 6 and struct.unpack("<I", lbl)[0] in cell_fids:
                         info["refs"] += 1
+                        break
+            elif rec.sig == b"ACHR":
+                for gt, lbl in path:
+                    if gt == 6 and struct.unpack("<I", lbl)[0] in cell_fids:
+                        info["interior_actors"] += 1
                         break
 
     return info
@@ -498,6 +514,187 @@ def _reconcile_core_base_refs(
     filtered = [fl for fl in failures if fl not in suppress]
     filtered.extend(extra_errors)
     return filtered
+
+
+def _read_source_achr_positions(source_esm: Path, wanted_fids: Set[int]) -> Dict[int, Tuple[float, float, float]]:
+    """Read source master ACHR DATA positions converted to metres (units / 70.0)."""
+    out: Dict[int, Tuple[float, float, float]] = {}
+    if not wanted_fids:
+        return out
+    with esm.Plugin(str(source_esm)) as src:
+        for gname in ("CELL", "WRLD"):
+            for s, e in src.groups.get(gname, []):
+                def walk(a: int, b: int) -> None:
+                    off = a
+                    while off < b and len(out) < len(wanted_fids):
+                        sig = bytes(src.buf[off : off + 4])
+                        if sig == b"GRUP":
+                            gsz = struct.unpack_from("<I", src.buf, off + 4)[0]
+                            walk(off + 24, off + gsz)
+                            off += gsz
+                        else:
+                            sz = struct.unpack_from("<I", src.buf, off + 4)[0]
+                            fid = struct.unpack_from("<I", src.buf, off + 12)[0]
+                            if fid in wanted_fids and sig == b"ACHR":
+                                r = esm.Record.parse(src.buf, off)
+                                p = check_actone.parse_pos(r)
+                                if p is not None:
+                                    out[fid] = (
+                                        p[0] / check_actone.UNITS_PER_M,
+                                        p[1] / check_actone.UNITS_PER_M,
+                                        p[2] / check_actone.UNITS_PER_M,
+                                    )
+                            off += 24 + sz
+                walk(s, e)
+    return out
+
+
+def _reconcile_interior_actors(
+    actone_esm: Path,
+    source_esm: Path,
+    interiors_spec: Path,
+    failures: Sequence[str],
+) -> Tuple[List[str], int, float]:
+    """Validate optional cells[].interior_actors ACHRs against actone_esm and source_esm.
+
+    Suppresses only the exact check_actone child-count mismatch when cell REFR count matches
+    copied_refs + extra_interior_refs + light_refs and cell ACHR count matches interior_actors.
+    """
+    spec = json.loads(interiors_spec.read_text(encoding="utf-8"))
+    cells_with_actors = [c for c in spec.get("cells", []) if c.get("interior_actors")]
+    if not cells_with_actors:
+        return list(failures), 0, 0.0
+
+    wanted_fo4: Set[int] = set()
+    for cspec in cells_with_actors:
+        for a in cspec.get("interior_actors", []):
+            if a.get("fo4_formid"):
+                wanted_fo4.add(check_actone.parse_hex(a["fo4_formid"]))
+    src_positions = _read_source_achr_positions(source_esm, wanted_fo4)
+
+    cell_refrs: Dict[int, Dict[int, esm.Record]] = {}
+    cell_achrs: Dict[int, Dict[int, Tuple[esm.Record, bool]]] = {}
+    own_npcs: Set[int] = set()
+    with esm.Plugin(str(actone_esm)) as act:
+        for rec, _off, path in check_actone.walk_plugin_records(act):
+            if rec.sig == b"NPC_" and ((rec.formid >> 24) & 0xFF) == 2:
+                own_npcs.add(rec.formid)
+            elif rec.sig in (b"REFR", b"ACHR"):
+                for gt, lbl in path:
+                    if gt == 6:
+                        cfid = struct.unpack("<I", lbl)[0]
+                        if rec.sig == b"REFR":
+                            cell_refrs.setdefault(cfid, {})[rec.formid] = rec
+                        else:
+                            is_pers = any(pgt == 8 for pgt, _ in path)
+                            cell_achrs.setdefault(cfid, {})[rec.formid] = (rec, is_pers)
+                        break
+
+    suppress: Set[str] = set()
+    extra_errors: List[str] = []
+    pos_checked = 0
+    max_err = 0.0
+
+    for cspec in cells_with_actors:
+        cid = 0x02000000 | check_actone.parse_local_id(cspec["new_cell_local_id"])
+        cedid = cspec["new_cell_edid"]
+        exp_actors = cspec.get("interior_actors", [])
+        exp_refr_cnt = (
+            len(cspec.get("copied_refs", []))
+            + len(cspec.get("extra_interior_refs", []))
+            + len(cspec.get("light_refs", []))
+        )
+        got_refr_cnt = len(cell_refrs.get(cid, {}))
+        got_achrs = cell_achrs.get(cid, {})
+        got_achr_cnt = len(got_achrs)
+        exp_achr_cnt = len(exp_actors)
+
+        if got_refr_cnt == exp_refr_cnt and got_achr_cnt == exp_achr_cnt:
+            suppress.add(f"CELL {cedid} ref count {exp_refr_cnt + exp_achr_cnt} != expected {exp_refr_cnt}")
+        else:
+            extra_errors.append(
+                f"INTERIOR ACTOR COUNT MISMATCH in {cedid}: refrs={got_refr_cnt}/{exp_refr_cnt}, achrs={got_achr_cnt}/{exp_achr_cnt}"
+            )
+
+        expected_aids: Set[int] = set()
+        for a in exp_actors:
+            afid = 0x02000000 | check_actone.parse_local_id(a["new_local_id"])
+            expected_aids.add(afid)
+            if afid not in got_achrs:
+                extra_errors.append(f"INTERIOR ACTOR MISSING in {cedid}: ACHR 0x{afid:08X}")
+                continue
+            rec, is_pers = got_achrs[afid]
+            want_pers = bool(a.get("persistent", False))
+            if is_pers != want_pers or bool(rec.flags & 0x400) != want_pers:
+                extra_errors.append(
+                    f"INTERIOR ACTOR PERSISTENCE MISMATCH: ACHR 0x{afid:08X} persistent={is_pers} flags=0x{rec.flags:X} != {want_pers}"
+                )
+            want_dead = bool(a.get("starts_dead", False))
+            if bool(rec.flags & 0x200) != want_dead:
+                extra_errors.append(
+                    f"INTERIOR ACTOR STARTS_DEAD MISMATCH: ACHR 0x{afid:08X} flags=0x{rec.flags:X} starts_dead!={want_dead}"
+                )
+            want_dis = bool(a.get("disabled", False))
+            if bool(rec.flags & 0x800) != want_dis:
+                extra_errors.append(
+                    f"INTERIOR ACTOR DISABLED MISMATCH: ACHR 0x{afid:08X} flags=0x{rec.flags:X} disabled!={want_dis}"
+                )
+            want_base = 0x02000000 | check_actone.parse_local_id(a["npc_local_id"])
+            nd = rec.get(b"NAME")
+            got_base = struct.unpack_from("<I", nd, 0)[0] if nd and len(nd) >= 4 else 0
+            if got_base != want_base or got_base not in own_npcs:
+                extra_errors.append(
+                    f"INTERIOR ACTOR BASE MISMATCH: ACHR 0x{afid:08X} NAME=0x{got_base:08X} != authored NPC_ 0x{want_base:08X}"
+                )
+            got_p = check_actone.parse_pos(rec)
+            if got_p is None:
+                extra_errors.append(f"INTERIOR ACTOR MISSING POS: ACHR 0x{afid:08X}")
+                continue
+            fo4_s = a.get("fo4_formid")
+            if fo4_s:
+                ffid = check_actone.parse_hex(fo4_s)
+                if ffid not in src_positions:
+                    extra_errors.append(f"INTERIOR ACTOR SOURCE MISSING: source ACHR 0x{ffid:08X} for 0x{afid:08X}")
+                else:
+                    err = math.dist(got_p, src_positions[ffid])
+                    pos_checked += 1
+                    max_err = max(max_err, err)
+                    if err > check_actone.POS_TOL_M:
+                        extra_errors.append(
+                            f"INTERIOR ACTOR POS ERROR: ACHR 0x{afid:08X} (src 0x{ffid:08X}) err={err:.4f}m > {check_actone.POS_TOL_M}m"
+                        )
+            spec_err = math.dist(got_p, tuple(float(v) for v in a["pos"]))
+            if spec_err > check_actone.POS_TOL_M:
+                extra_errors.append(
+                    f"INTERIOR ACTOR SPEC POS ERROR: ACHR 0x{afid:08X} err={spec_err:.4f}m > {check_actone.POS_TOL_M}m"
+                )
+            ep = a.get("enable_parent")
+            xesp = rec.get(b"XESP")
+            if ep:
+                if not xesp or len(xesp) < 8:
+                    extra_errors.append(f"INTERIOR ACTOR MISSING XESP: ACHR 0x{afid:08X}")
+                else:
+                    got_ep_ref, got_ep_fl = struct.unpack_from("<II", xesp, 0)
+                    pkind = str(ep.get("parent_kind", "own")).lower()
+                    phi = 0x02000000 if pkind == "own" else (0x01000000 if pkind == "core" else 0x00000000)
+                    want_ep_ref = phi | check_actone.parse_local_id(ep["parent_local_id"])
+                    want_ep_fl = int(ep.get("flags", 0))
+                    if got_ep_ref != want_ep_ref or (got_ep_fl & 0xFF) != (want_ep_fl & 0xFF):
+                        extra_errors.append(
+                            f"INTERIOR ACTOR XESP MISMATCH: ACHR 0x{afid:08X} got (0x{got_ep_ref:08X}, 0x{got_ep_fl:X}) != (0x{want_ep_ref:08X}, 0x{want_ep_fl:X})"
+                        )
+            elif xesp:
+                extra_errors.append(f"INTERIOR ACTOR UNEXPECTED XESP: ACHR 0x{afid:08X}")
+
+        unexpected = sorted(set(got_achrs.keys()) - expected_aids)
+        if unexpected:
+            extra_errors.append(
+                f"INTERIOR ACTOR UNEXPECTED in {cedid}: {[hex(x) for x in unexpected[:5]]}"
+            )
+
+    filtered = [fl for fl in failures if fl not in suppress]
+    filtered.extend(extra_errors)
+    return filtered, pos_checked, max_err
 
 
 def _check_minrecruit_safe(cfg: RunConfig) -> Tuple[bool, List[Tuple[str, bool, str]]]:
@@ -609,6 +806,9 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
             expected_core_master=cfg.expected_core_master,
         )
         failures = _reconcile_core_base_refs(cfg.actone_esm, cfg.core_esm, cfg.interiors_spec, failures)
+        failures, actor_pos_checked, actor_max_pos_err = _reconcile_interior_actors(
+            cfg.actone_esm, cfg.source_esm, cfg.interiors_spec, failures
+        )
         direct = _measure_actone_direct(
             cfg.actone_esm,
             cfg.core_esm,
@@ -618,6 +818,8 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
             cfg.expected_sf_master,
         )
         rep_stats = _parse_actone_report_stats(report_lines)
+        rep_stats["pos_checked"] += actor_pos_checked
+        rep_stats["max_pos_err_m"] = max(rep_stats["max_pos_err_m"], actor_max_pos_err)
         actone_buckets = {
             "masters_and_overrides": [],
             "t1_world_topcell": [],
@@ -672,18 +874,21 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
 
         # 3c. Interior refs & 1 cm position parity
         p_errs = actone_buckets["positions"]
+        pos_metrics: Dict[str, Any] = {
+            "cells": direct["cells"],
+            "refs": direct["refs"],
+            "pos_checked": rep_stats["pos_checked"],
+            "max_pos_err_m": rep_stats["max_pos_err_m"],
+            "errors": len(p_errs),
+        }
+        if direct.get("interior_actors", 0) > 0:
+            pos_metrics["interior_actors"] = direct["interior_actors"]
         rows.append(
             CheckRow(
                 row_id="actone.positions",
                 item="item3-4",
                 ok=len(p_errs) == 0,
-                metrics={
-                    "cells": direct["cells"],
-                    "refs": direct["refs"],
-                    "pos_checked": rep_stats["pos_checked"],
-                    "max_pos_err_m": rep_stats["max_pos_err_m"],
-                    "errors": len(p_errs),
-                },
+                metrics=pos_metrics,
                 detail=f"tol={check_actone.POS_TOL_M:.2f}m" if not p_errs else "; ".join(p_errs[:3]),
             )
         )
@@ -863,6 +1068,8 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
             metrics: Dict[str, Any] = {}
             if rname == "stages_parity":
                 metrics = {"stages": direct.get("qust_stages", 0), "expected_stages": exp_stages}
+                if direct.get("qust_ctdas", 0) > 0:
+                    metrics["ctdas"] = direct["qust_ctdas"]
             elif rname == "objectives_parity":
                 metrics = {"objectives": direct.get("qust_objectives", 0), "expected_objectives": exp_objs}
             elif rname == "aliases_parity":

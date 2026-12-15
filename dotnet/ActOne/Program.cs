@@ -205,7 +205,9 @@ public static class ActOneBuilder
         int QuestObjectiveCount,
         int QuestAliasCount,
         int QuestNpcCount,
-        int QuestActorCount);
+        int QuestActorCount,
+        int InteriorActorCount = 0,
+        int QuestLogConditionCount = 0);
 
     public static uint ParseHexU32(string s)
     {
@@ -550,7 +552,420 @@ public static class ActOneBuilder
         }
     }
 
-    private static (int stages, int objectives, int aliases, int npcs, int actors) BuildQuestFromSpec(
+    private static CombatReaction ParseCombatReaction(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "neutral" or "0" => CombatReaction.Neutral,
+            "enemy" or "1" => CombatReaction.Enemy,
+            "ally" or "2" => CombatReaction.Ally,
+            "friend" or "3" => CombatReaction.Friend,
+            _ => throw new RefusalException($"Unsupported faction relation reaction '{raw}'"),
+        };
+
+    private static Npc.AggressionType ParseAggression(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "unaggressive" or "0" => Npc.AggressionType.Unaggressive,
+            "aggressive" or "1" => Npc.AggressionType.Aggressive,
+            "very_aggressive" or "veryaggressive" or "2" => Npc.AggressionType.VeryAggressive,
+            "frenzied" or "3" => Npc.AggressionType.Frenzied,
+            _ => throw new RefusalException($"Unsupported NPC aggression '{raw}'"),
+        };
+
+    private static Npc.ConfidenceType ParseConfidence(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "cowardly" or "0" => Npc.ConfidenceType.Cowardly,
+            "cautious" or "1" => Npc.ConfidenceType.Cautious,
+            "average" or "2" => Npc.ConfidenceType.Average,
+            "brave" or "3" => Npc.ConfidenceType.Brave,
+            "foolhardy" or "4" => Npc.ConfidenceType.Foolhardy,
+            _ => throw new RefusalException($"Unsupported NPC confidence '{raw}'"),
+        };
+
+    private static Npc.AssistanceType ParseAssistance(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "helps_nobody" or "helpsnobody" or "0" => Npc.AssistanceType.HelpsNobody,
+            "helps_allies" or "helpsallies" or "1" => Npc.AssistanceType.HelpsAllies,
+            "helps_friends_and_allies" or "helpsfriendsandallies" or "2" => Npc.AssistanceType.HelpsFriendsAndAllies,
+            _ => throw new RefusalException($"Unsupported NPC assistance '{raw}'"),
+        };
+
+    private static CompareOperator ParseCompareOperator(string raw) =>
+        raw.Trim() switch
+        {
+            "==" or "eq" or "EqualTo" => CompareOperator.EqualTo,
+            "!=" or "ne" or "NotEqualTo" => CompareOperator.NotEqualTo,
+            ">" or "gt" or "GreaterThan" => CompareOperator.GreaterThan,
+            ">=" or "ge" or "GreaterThanOrEqualTo" => CompareOperator.GreaterThanOrEqualTo,
+            "<" or "lt" or "LessThan" => CompareOperator.LessThan,
+            "<=" or "le" or "LessThanOrEqualTo" => CompareOperator.LessThanOrEqualTo,
+            _ => throw new RefusalException($"Unsupported CTDA compare operator '{raw}'"),
+        };
+
+    private static Condition.RunOnType ParseRunOnType(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "subject" or "0" => Condition.RunOnType.Subject,
+            "target" or "1" => Condition.RunOnType.Target,
+            "reference" or "2" => Condition.RunOnType.Reference,
+            "combattarget" or "combat_target" or "3" => Condition.RunOnType.CombatTarget,
+            "linkedreference" or "linked_reference" or "4" => Condition.RunOnType.LinkedReference,
+            "questalias" or "quest_alias" or "5" => Condition.RunOnType.QuestAlias,
+            _ => throw new RefusalException($"Unsupported CTDA run_on '{raw}'"),
+        };
+
+    private static ConditionFloat BuildConditionFromSpec(
+        JsonElement cEl,
+        FormKey selfQuestKey,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        IReadOnlySet<uint> ownGlobalIds)
+    {
+        string fnName = cEl.GetProperty("function").GetString()
+            ?? throw new RefusalException("condition.function missing");
+        string opStr = cEl.TryGetProperty("operator", out var opEl) && opEl.ValueKind == JsonValueKind.String
+            ? opEl.GetString()!
+            : "==";
+        var cmpOp = ParseCompareOperator(opStr);
+        float cmpVal = ReadFinite(cEl, "value");
+        Condition.Flag cFlags = 0;
+        if (cEl.TryGetProperty("flags", out var flEl) && flEl.ValueKind == JsonValueKind.Number)
+            cFlags = (Condition.Flag)flEl.GetByte();
+        if (cEl.TryGetProperty("or", out var orEl) && orEl.ValueKind == JsonValueKind.True)
+            cFlags |= Condition.Flag.OR;
+        var runOn = cEl.TryGetProperty("run_on", out var roEl) && roEl.ValueKind == JsonValueKind.String
+            ? ParseRunOnType(roEl.GetString()!)
+            : Condition.RunOnType.Subject;
+
+        ConditionData data;
+        string fnNorm = fnName.Trim().ToLowerInvariant();
+        if (fnNorm is "getstagedone" or "59")
+        {
+            var gsd = new GetStageDoneConditionData { RunOnType = runOn };
+            FormKey qKey;
+            if (cEl.TryGetProperty("quest_local_id", out var qlEl) && qlEl.ValueKind != JsonValueKind.Null
+                && !(qlEl.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(qlEl.GetString())))
+            {
+                string qKind = cEl.TryGetProperty("quest_kind", out var qkEl) && qkEl.ValueKind == JsonValueKind.String
+                    ? qkEl.GetString()!
+                    : "own";
+                uint qLid = ParseLocalId(cEl, "quest_local_id");
+                if (qKind == "own" && qLid != selfQuestKey.ID)
+                    throw new RefusalException($"GetStageDone references unknown own QUST 0x{qLid:X6}");
+                qKey = ResolveKindAndId(qKind, qLid, sfModKey, coreModKey, outModKey);
+            }
+            else
+            {
+                qKey = selfQuestKey;
+            }
+            gsd.FirstParameter.Link.SetTo(qKey);
+            gsd.SecondParameter = cEl.GetProperty("stage").GetInt32();
+            data = gsd;
+        }
+        else if (fnNorm is "getglobalvalue" or "74")
+        {
+            var ggv = new GetGlobalValueConditionData { RunOnType = runOn };
+            string gKind = cEl.TryGetProperty("global_kind", out var gkEl) && gkEl.ValueKind == JsonValueKind.String
+                ? gkEl.GetString()!
+                : "own";
+            uint gLid = ParseLocalId(cEl, "global_local_id");
+            if (gKind == "own" && !ownGlobalIds.Contains(gLid))
+                throw new RefusalException($"GetGlobalValue references unknown own GLOB 0x{gLid:X6}");
+            ggv.FirstParameter.Link.SetTo(ResolveKindAndId(gKind, gLid, sfModKey, coreModKey, outModKey));
+            data = ggv;
+        }
+        else
+        {
+            throw new RefusalException($"Unsupported QuestLogEntry CTDA function '{fnName}'");
+        }
+
+        return new ConditionFloat
+        {
+            CompareOperator = cmpOp,
+            Flags = cFlags,
+            ComparisonValue = cmpVal,
+            Data = data,
+        };
+    }
+
+    private static void BuildFactionsFromArray(
+        StarfieldMod mod,
+        JsonElement factionsEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownFactionIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        var built = new List<(Faction Rec, JsonElement Spec)>();
+        foreach (var fEl in factionsEl.EnumerateArray())
+        {
+            uint fid = ParseLocalId(fEl, "local_id");
+            ReserveId(usedIds, fid, "FACT");
+            string fedid = fEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("factions[].edid missing");
+            var fact = new Faction(new FormKey(outModKey, fid), release)
+            {
+                EditorID = fedid,
+            };
+            if (fEl.TryGetProperty("name", out var nmEl) && nmEl.ValueKind == JsonValueKind.String)
+                fact.Name = nmEl.GetString();
+            if (fEl.TryGetProperty("flags", out var flEl) && flEl.ValueKind == JsonValueKind.Number)
+                fact.Flags = (Faction.FactionFlag)flEl.GetUInt32();
+            ownFactionIds.Add(fid);
+            formIds[$"FACT:{fedid}"] = fid;
+            built.Add((fact, fEl));
+        }
+
+        foreach (var (fact, fEl) in built)
+        {
+            if (fEl.TryGetProperty("relations", out var relsEl) && relsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var rEl in relsEl.EnumerateArray())
+                {
+                    string tKind = rEl.TryGetProperty("target_kind", out var tkEl) && tkEl.ValueKind == JsonValueKind.String
+                        ? tkEl.GetString()!
+                        : "starfield";
+                    uint tLid = ParseLocalId(rEl, "target_local_id");
+                    if (tKind == "own" && !ownFactionIds.Contains(tLid))
+                        throw new RefusalException($"FACT {fact.EditorID} relation references unknown own FACT 0x{tLid:X6}");
+                    int modifier = rEl.TryGetProperty("modifier", out var mEl) && mEl.ValueKind == JsonValueKind.Number
+                        ? mEl.GetInt32()
+                        : 0;
+                    string reactStr = rEl.GetProperty("reaction").GetString()
+                        ?? throw new RefusalException($"FACT {fact.EditorID} relation missing reaction");
+                    fact.Relations.Add(new Relation
+                    {
+                        Target = new FormLink<IRelatableGetter>(ResolveKindAndId(tKind, tLid, sfModKey, coreModKey, outModKey)),
+                        Modifier = modifier,
+                        Reaction = ParseCombatReaction(reactStr),
+                    });
+                }
+            }
+            mod.Factions.Add(fact);
+        }
+    }
+
+    private static Npc BuildHumanNpcFromSpec(
+        JsonElement nEl,
+        IReadOnlyDictionary<uint, INpcGetter> sfNpcsById,
+        IReadOnlyDictionary<uint, INpcGetter> raiderNpcsById,
+        IStarfieldModGetter? raiderTemplateMod,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        IReadOnlySet<uint> ownFactionIds,
+        HashSet<uint> ownNpcIds,
+        Dictionary<string, uint> formIds)
+    {
+        var humanRaceKey = new FormKey(sfModKey, SfHumanRaceLocalId);
+        uint nid = ParseLocalId(nEl, "local_id");
+        ReserveId(usedIds, nid, "NPC_");
+        string nedid = nEl.GetProperty("edid").GetString() ?? throw new RefusalException("npc.edid missing");
+        string srcKind = nEl.GetProperty("template_source").GetString() ?? "";
+        uint tplId = ParseLocalId(nEl, "template_id");
+
+        INpcGetter tpl;
+        if (srcKind == "raider_esm")
+        {
+            if (raiderTemplateMod == null)
+                throw new RefusalException($"NPC {nedid} requires --raider-template-esm");
+            if (!raiderNpcsById.TryGetValue(tplId, out tpl!))
+                throw new RefusalException($"Raider template NPC 0x{tplId:X6} not found in {raiderTemplateMod.ModKey}");
+        }
+        else if (srcKind == "starfield_human")
+        {
+            if (!sfNpcsById.TryGetValue(tplId, out tpl!))
+                throw new RefusalException($"Starfield human template NPC 0x{tplId:X6} not found");
+        }
+        else
+        {
+            throw new RefusalException($"Unsupported NPC template_source '{srcKind}' for {nedid}");
+        }
+
+        if (tpl.Race.FormKey != humanRaceKey)
+            throw new RefusalException($"Refusing non-human template race {tpl.Race.FormKey} for {nedid}");
+
+        var npc = (Npc)tpl.Duplicate(new FormKey(outModKey, nid));
+        npc.EditorID = nedid;
+        if (nEl.TryGetProperty("full_name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
+        {
+            npc.Name = nameEl.GetString();
+            npc.ShortName = null;
+            npc.LongName = null;
+        }
+        if (nEl.TryGetProperty("short_name", out var shEl))
+            npc.ShortName = shEl.ValueKind == JsonValueKind.String ? shEl.GetString() : null;
+        if (nEl.TryGetProperty("long_name", out var lnEl))
+            npc.LongName = lnEl.ValueKind == JsonValueKind.String ? lnEl.GetString() : null;
+        npc.Race.SetTo(humanRaceKey);
+        npc.VirtualMachineAdapter = null;
+        npc.DefaultTemplate.Clear();
+        npc.TemplateActors = null;
+        npc.UseTemplateActors = 0;
+        npc.CrimeFaction.Clear();
+
+        var flags = (npc.Flags | Npc.Flag.AutoCalcStats) & ~Npc.Flag.Respawn;
+        if (nEl.TryGetProperty("female", out var femEl) && femEl.ValueKind == JsonValueKind.True)
+            flags |= Npc.Flag.Female;
+        else if (nEl.TryGetProperty("female", out femEl) && femEl.ValueKind == JsonValueKind.False)
+            flags &= ~Npc.Flag.Female;
+        if (nEl.TryGetProperty("essential", out var essEl))
+            flags = essEl.GetBoolean() ? (flags | Npc.Flag.Essential) : (flags & ~Npc.Flag.Essential);
+        if (nEl.TryGetProperty("protected", out var protEl))
+            flags = protEl.GetBoolean() ? (flags | Npc.Flag.Protected) : (flags & ~Npc.Flag.Protected);
+        if (nEl.TryGetProperty("unique", out var uniqEl))
+            flags = uniqEl.GetBoolean() ? (flags | Npc.Flag.Unique) : (flags & ~Npc.Flag.Unique);
+        npc.Flags = flags;
+
+        if (nEl.TryGetProperty("level", out var lvlEl) && lvlEl.ValueKind == JsonValueKind.Number)
+        {
+            short lv = checked((short)lvlEl.GetInt32());
+            npc.Level = new NpcLevel { Level = lv };
+            npc.CalcMinLevel = lv;
+            npc.CalcMaxLevel = lv;
+        }
+
+        if (nEl.TryGetProperty("aggression", out var aggEl) && aggEl.ValueKind == JsonValueKind.String)
+            npc.Aggression = ParseAggression(aggEl.GetString()!);
+        if (nEl.TryGetProperty("confidence", out var confEl) && confEl.ValueKind == JsonValueKind.String)
+            npc.Confidence = ParseConfidence(confEl.GetString()!);
+        if (nEl.TryGetProperty("energy_level", out var engEl) && engEl.ValueKind == JsonValueKind.Number)
+            npc.EnergyLevel = checked((byte)engEl.GetInt32());
+        if (nEl.TryGetProperty("assistance", out var astEl) && astEl.ValueKind == JsonValueKind.String)
+            npc.Assistance = ParseAssistance(astEl.GetString()!);
+
+        if (nEl.TryGetProperty("combat_style", out var csEl) && csEl.ValueKind == JsonValueKind.Object)
+        {
+            string csKind = csEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+            npc.CombatStyle.SetTo(ResolveKindAndId(csKind, ParseLocalId(csEl, "local_id"), sfModKey, coreModKey, outModKey));
+        }
+
+        if (nEl.TryGetProperty("default_outfit", out var doEl) && doEl.ValueKind == JsonValueKind.Object)
+        {
+            string doKind = doEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+            var doFk = ResolveKindAndId(doKind, ParseLocalId(doEl, "local_id"), sfModKey, coreModKey, outModKey);
+            npc.DefaultOutfit.SetTo(doFk);
+            if (!nEl.TryGetProperty("space_outfit", out _))
+                npc.SpaceOutfit.SetTo(doFk);
+        }
+        if (nEl.TryGetProperty("space_outfit", out var soEl))
+        {
+            if (soEl.ValueKind == JsonValueKind.Null)
+                npc.SpaceOutfit.Clear();
+            else if (soEl.ValueKind == JsonValueKind.Object)
+            {
+                string soKind = soEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                npc.SpaceOutfit.SetTo(ResolveKindAndId(soKind, ParseLocalId(soEl, "local_id"), sfModKey, coreModKey, outModKey));
+            }
+        }
+
+        if (nEl.TryGetProperty("factions", out var facsEl) && facsEl.ValueKind == JsonValueKind.Array)
+        {
+            npc.Factions.Clear();
+            foreach (var fEl in facsEl.EnumerateArray())
+            {
+                string fKind = fEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                uint fLid = ParseLocalId(fEl, "local_id");
+                if (fKind == "own" && !ownFactionIds.Contains(fLid))
+                    throw new RefusalException($"NPC {nedid} references unknown own FACT 0x{fLid:X6}");
+                sbyte rank = fEl.TryGetProperty("rank", out var rEl) && rEl.ValueKind == JsonValueKind.Number
+                    ? checked((sbyte)rEl.GetInt32())
+                    : (sbyte)0;
+                npc.Factions.Add(new RankPlacement
+                {
+                    Faction = new FormLink<IFactionGetter>(ResolveKindAndId(fKind, fLid, sfModKey, coreModKey, outModKey)),
+                    Rank = rank,
+                });
+            }
+        }
+        else
+        {
+            npc.Factions.RemoveAll(f => f.Faction.FormKey.ModKey != sfModKey);
+        }
+
+        if (nEl.TryGetProperty("packages", out var pkgsEl) && pkgsEl.ValueKind == JsonValueKind.Array)
+        {
+            npc.Packages.Clear();
+            foreach (var pEl in pkgsEl.EnumerateArray())
+            {
+                string pKind = pEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                uint pLid = ParseLocalId(pEl, "local_id");
+                npc.Packages.Add(new FormLink<IPackageGetter>(ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey)));
+            }
+        }
+        else
+        {
+            npc.Packages.RemoveAll(pk => pk.FormKey.ModKey != sfModKey);
+        }
+
+        if (nEl.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+        {
+            npc.Items ??= new ExtendedList<ContainerEntry>();
+            npc.Items.Clear();
+            foreach (var itEl in itemsEl.EnumerateArray())
+            {
+                string iKind = itEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                uint iLid = ParseLocalId(itEl, "local_id");
+                int cnt = itEl.TryGetProperty("count", out var cEl) && cEl.ValueKind == JsonValueKind.Number
+                    ? cEl.GetInt32()
+                    : 1;
+                npc.Items.Add(new ContainerEntry
+                {
+                    Item = new ContainerItem
+                    {
+                        Item = new FormLink<IItemGetter>(ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey)),
+                        Count = cnt,
+                    },
+                });
+            }
+        }
+        else if (npc.Items != null)
+        {
+            npc.Items.RemoveAll(it => it.Item.Item.FormKey.ModKey != sfModKey);
+        }
+
+        if (npc.Properties != null)
+            npc.Properties.RemoveAll(p => p.ActorValue.FormKey.ModKey != sfModKey && p.ActorValue.FormKey.ModKey != outModKey);
+        if (nEl.TryGetProperty("properties", out var propsEl) && propsEl.ValueKind == JsonValueKind.Array)
+        {
+            npc.Properties ??= new ExtendedList<ObjectProperty>();
+            foreach (var pEl in propsEl.EnumerateArray())
+            {
+                string pKind = pEl.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+                    ? kEl.GetString()!
+                    : "starfield";
+                uint pLid = ParseLocalId(pEl, "local_id");
+                float pVal = ReadFinite(pEl, "value");
+                var avKey = ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey);
+                var existing = npc.Properties.FirstOrDefault(p => p.ActorValue.FormKey == avKey);
+                if (existing != null)
+                {
+                    existing.Value = pVal;
+                }
+                else
+                {
+                    npc.Properties.Add(new ObjectProperty
+                    {
+                        ActorValue = new FormLink<IActorValueInformationGetter>(avKey),
+                        Value = pVal,
+                    });
+                }
+            }
+        }
+
+        ownNpcIds.Add(nid);
+        formIds[$"NPC_:{nedid}"] = nid;
+        return npc;
+    }
+
+    private static (int stages, int objectives, int aliases, int npcs, int actors, int logConditions) BuildQuestFromSpec(
         StarfieldMod mod,
         IStarfieldModGetter sf,
         IStarfieldModGetter? raiderTemplateMod,
@@ -559,13 +974,16 @@ public static class ActOneBuilder
         ModKey outModKey,
         string questSpecPath,
         HashSet<uint> usedIds,
+        HashSet<uint> ownFactionIds,
+        HashSet<uint> ownNpcIds,
         Dictionary<string, uint> formIds)
     {
         var release = StarfieldRelease.Starfield;
         using var doc = JsonDocument.Parse(File.ReadAllText(questSpecPath));
         var root = doc.RootElement;
+        var ownGlobalIds = new HashSet<uint>();
 
-        // 1. Start-gate GLOB
+        // 1. Start-gate GLOB + optional extra_globals
         if (root.TryGetProperty("start_gate_glob", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
         {
             uint gid = ParseLocalId(gEl, "local_id");
@@ -578,7 +996,30 @@ public static class ActOneBuilder
                 Data = gval,
             };
             mod.Globals.Add(glob);
+            ownGlobalIds.Add(gid);
             formIds[$"GLOB:{gedid}"] = gid;
+        }
+        if (root.TryGetProperty("extra_globals", out var exGlobsEl) && exGlobsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var egEl in exGlobsEl.EnumerateArray())
+            {
+                uint gid = ParseLocalId(egEl, "local_id");
+                ReserveId(usedIds, gid, "ExtraGLOB");
+                string gedid = egEl.GetProperty("edid").GetString() ?? throw new RefusalException("extra_globals[].edid missing");
+                float gval = ReadFinite(egEl, "value");
+                var glob = new Global(new FormKey(outModKey, gid), release)
+                {
+                    EditorID = gedid,
+                    Data = gval,
+                };
+                mod.Globals.Add(glob);
+                ownGlobalIds.Add(gid);
+                formIds[$"GLOB:{gedid}"] = gid;
+            }
+        }
+        if (root.TryGetProperty("factions", out var qFactsEl) && qFactsEl.ValueKind == JsonValueKind.Array)
+        {
+            BuildFactionsFromArray(mod, qFactsEl, sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, formIds);
         }
 
         // 2. Holding interior CELL
@@ -603,71 +1044,16 @@ public static class ActOneBuilder
         var raiderNpcsById = raiderTemplateMod != null
             ? raiderTemplateMod.Npcs.ToDictionary(n => n.FormKey.ID)
             : new Dictionary<uint, INpcGetter>();
-        var humanRaceKey = new FormKey(sfModKey, SfHumanRaceLocalId);
 
         int npcCount = 0;
         if (root.TryGetProperty("npcs", out var npcsEl) && npcsEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var nEl in npcsEl.EnumerateArray())
             {
-                uint nid = ParseLocalId(nEl, "local_id");
-                ReserveId(usedIds, nid, "NPC_");
-                string nedid = nEl.GetProperty("edid").GetString() ?? throw new RefusalException("npc.edid missing");
-                string srcKind = nEl.GetProperty("template_source").GetString() ?? "";
-                uint tplId = ParseLocalId(nEl, "template_id");
-
-                INpcGetter tpl;
-                if (srcKind == "raider_esm")
-                {
-                    if (raiderTemplateMod == null)
-                        throw new RefusalException($"NPC {nedid} requires --raider-template-esm");
-                    if (!raiderNpcsById.TryGetValue(tplId, out tpl!))
-                        throw new RefusalException($"Raider template NPC 0x{tplId:X6} not found in {raiderTemplateMod.ModKey}");
-                }
-                else if (srcKind == "starfield_human")
-                {
-                    if (!sfNpcsById.TryGetValue(tplId, out tpl!))
-                        throw new RefusalException($"Starfield human template NPC 0x{tplId:X6} not found");
-                }
-                else
-                {
-                    throw new RefusalException($"Unsupported NPC template_source '{srcKind}' for {nedid}");
-                }
-
-                if (tpl.Race.FormKey != humanRaceKey)
-                    throw new RefusalException($"Refusing non-human template race {tpl.Race.FormKey} for {nedid}");
-
-                var npc = (Npc)tpl.Duplicate(new FormKey(outModKey, nid));
-                npc.EditorID = nedid;
-                if (nEl.TryGetProperty("full_name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
-                    npc.Name = nameEl.GetString();
-                npc.Race.SetTo(humanRaceKey);
-                npc.VirtualMachineAdapter = null;
-                npc.DefaultTemplate.Clear();
-                npc.TemplateActors = null;
-                npc.CrimeFaction.Clear();
-
-                var flags = (npc.Flags | Npc.Flag.AutoCalcStats) & ~Npc.Flag.Respawn;
-                if (nEl.TryGetProperty("female", out var femEl) && femEl.ValueKind == JsonValueKind.True)
-                    flags |= Npc.Flag.Female;
-                else if (nEl.TryGetProperty("female", out femEl) && femEl.ValueKind == JsonValueKind.False)
-                    flags &= ~Npc.Flag.Female;
-                if (nEl.TryGetProperty("essential", out var essEl))
-                    flags = essEl.GetBoolean() ? (flags | Npc.Flag.Essential) : (flags & ~Npc.Flag.Essential);
-                if (nEl.TryGetProperty("protected", out var protEl))
-                    flags = protEl.GetBoolean() ? (flags | Npc.Flag.Protected) : (flags & ~Npc.Flag.Protected);
-                if (nEl.TryGetProperty("unique", out var uniqEl))
-                    flags = uniqEl.GetBoolean() ? (flags | Npc.Flag.Unique) : (flags & ~Npc.Flag.Unique);
-                npc.Flags = flags;
-
-                // Strip any non-Starfield references to keep strictly 2 masters.
-                if (npc.Items != null)
-                    npc.Items.RemoveAll(it => it.Item.Item.FormKey.ModKey != sfModKey);
-                npc.Factions.RemoveAll(f => f.Faction.FormKey.ModKey != sfModKey);
-                npc.Packages.RemoveAll(pk => pk.FormKey.ModKey != sfModKey);
-
+                var npc = BuildHumanNpcFromSpec(
+                    nEl, sfNpcsById, raiderNpcsById, raiderTemplateMod,
+                    sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, ownNpcIds, formIds);
                 mod.Npcs.Add(npc);
-                formIds[$"NPC_:{nedid}"] = nid;
                 npcCount++;
             }
         }
@@ -754,8 +1140,9 @@ public static class ActOneBuilder
         };
         quest.QuestType.SetTo(new FormKey(sfModKey, SfQuestTypeSideLocalId));
 
-        // Stages + QSDT log entries
+        // Stages + QSDT log entries (+ optional CTDA conditions)
         int stageCount = 0;
+        int logCondCount = 0;
         foreach (var sEl in qEl.GetProperty("stages").EnumerateArray())
         {
             ushort stIdx = (ushort)sEl.GetProperty("index").GetInt32();
@@ -776,6 +1163,15 @@ public static class ActOneBuilder
                         var txt = ltEl.GetString();
                         if (!string.IsNullOrEmpty(txt))
                             le.Entry = txt;
+                    }
+                    if (leEl.TryGetProperty("conditions", out var condsEl) && condsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var cEl in condsEl.EnumerateArray())
+                        {
+                            le.Conditions.Add(BuildConditionFromSpec(
+                                cEl, quest.FormKey, sfModKey, coreModKey, outModKey, ownGlobalIds));
+                            logCondCount++;
+                        }
                     }
                     st.LogEntries.Add(le);
                     addedLog = true;
@@ -900,7 +1296,7 @@ public static class ActOneBuilder
 
         mod.Quests.Add(quest);
         formIds[$"QUST:{qedid}"] = qid;
-        return (stageCount, objCount, aliasCount, npcCount, actorCount);
+        return (stageCount, objCount, aliasCount, npcCount, actorCount, logCondCount);
     }
 
     private static FormKey ParsePropertyFormKey(string raw, ModKey sfModKey, ModKey coreModKey, ModKey outModKey)
@@ -1183,7 +1579,30 @@ public static class ActOneBuilder
             var b10Tmlm = b10.TerminalMenus.ToDictionary(x => x.FormKey.ID);
             var b10Scol = b10.StaticCollections.ToDictionary(x => x.FormKey.ID);
 
-            int totalCells = 0, totalCopiedBases = 0, totalCopiedRefs = 0, totalLightBases = 0, totalLightRefs = 0, totalExtDoors = 0;
+            int totalCells = 0, totalCopiedBases = 0, totalCopiedRefs = 0, totalLightBases = 0, totalLightRefs = 0, totalExtDoors = 0, totalIntActors = 0;
+            var ownFactionIds = new HashSet<uint>();
+            var ownNpcIds = new HashSet<uint>();
+            var ownPlacedRefIds = new HashSet<uint>();
+            var sfNpcsById = sf.Npcs.ToDictionary(n => n.FormKey.ID);
+            var raiderNpcsById = raiderMod != null
+                ? raiderMod.Npcs.ToDictionary(n => n.FormKey.ID)
+                : new Dictionary<uint, INpcGetter>();
+
+            // Optional custom Factions (FACT) and human actor templates (NPC_) for interior actors
+            if (root.TryGetProperty("factions", out var facsEl) && facsEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildFactionsFromArray(mod, facsEl, sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, formIds);
+            }
+            if (root.TryGetProperty("actor_templates", out var actTplsEl) && actTplsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var nEl in actTplsEl.EnumerateArray())
+                {
+                    var npc = BuildHumanNpcFromSpec(
+                        nEl, sfNpcsById, raiderNpcsById, raiderMod,
+                        sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, ownNpcIds, formIds);
+                    mod.Npcs.Add(npc);
+                }
+            }
 
             // Optional custom MusicTracks (MUST) and MusicTypes (MUSC) allocated from spec
             var ownMusicTypes = new HashSet<uint>();
@@ -1536,6 +1955,7 @@ public static class ActOneBuilder
 
                     if (persistent) cell.Persistent.Add(obj);
                     else cell.Temporary.Add(obj);
+                    ownPlacedRefIds.Add(rid);
                     totalCopiedRefs++;
                 }
 
@@ -1575,6 +1995,7 @@ public static class ActOneBuilder
                             obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
                         if (persistent) cell.Persistent.Add(obj);
                         else cell.Temporary.Add(obj);
+                        ownPlacedRefIds.Add(rid);
                         totalCopiedRefs++;
                     }
                 }
@@ -1624,7 +2045,77 @@ public static class ActOneBuilder
 
                     if (persistent) cell.Persistent.Add(obj);
                     else cell.Temporary.Add(obj);
+                    ownPlacedRefIds.Add(rid);
                     totalLightRefs++;
+                }
+
+                // Optional interior placed actors (PlacedNpc / ACHR — strictly authored HumanRace templates)
+                if (cEl.TryGetProperty("interior_actors", out var iaEl) && iaEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var aEl in iaEl.EnumerateArray())
+                    {
+                        uint aid = ParseLocalId(aEl, "new_local_id");
+                        ReserveId(usedIds, aid, "InteriorACHR");
+                        uint npcLocal = ParseLocalId(aEl, "npc_local_id");
+                        if (!ownNpcIds.Contains(npcLocal))
+                            throw new RefusalException($"Interior ACHR 0x{aid:X6} references unknown or unauthored NPC_ 0x{npcLocal:X6}");
+                        string aedid = aEl.TryGetProperty("edid", out var aeEl) ? (aeEl.GetString() ?? "") : "";
+                        bool persistent = aEl.TryGetProperty("persistent", out var pEl) && pEl.GetBoolean();
+                        bool disabled = aEl.TryGetProperty("disabled", out var dEl) && dEl.GetBoolean();
+                        bool startsDead = aEl.TryGetProperty("starts_dead", out var sdEl) && sdEl.GetBoolean();
+                        uint carriedFlags = aEl.TryGetProperty("carried_flags", out var cfEl) && cfEl.ValueKind == JsonValueKind.Number
+                            ? cfEl.GetUInt32()
+                            : 0u;
+                        if ((carriedFlags & ~(0x200u | 0x400u | 0x800u)) != 0)
+                            throw new RefusalException($"Interior ACHR 0x{aid:X6} disallowed carried_flags 0x{carriedFlags:X}");
+                        float scale = aEl.TryGetProperty("scale", out var scEl) && scEl.ValueKind == JsonValueKind.Number
+                            ? scEl.GetSingle()
+                            : 1.0f;
+                        if (!float.IsFinite(scale) || scale <= 0f)
+                            throw new RefusalException($"Interior ACHR 0x{aid:X6} invalid scale {scale}");
+
+                        var achr = new PlacedNpc(new FormKey(outModKey, aid), release)
+                        {
+                            EditorID = string.IsNullOrEmpty(aedid) ? null : aedid,
+                            Base = new FormLink<INpcGetter>(new FormKey(outModKey, npcLocal)),
+                            Position = ReadVec3(aEl.GetProperty("pos"), $"interior actor 0x{aid:X6} pos"),
+                            Rotation = ReadVec3(aEl.GetProperty("rot"), $"interior actor 0x{aid:X6} rot"),
+                        };
+                        if (Math.Abs(scale - 1.0f) > 1e-4f)
+                            achr.Scale = scale;
+                        int rawFlags = unchecked((int)carriedFlags);
+                        if (startsDead) rawFlags |= 0x200;
+                        if (persistent) rawFlags |= 0x400;
+                        if (disabled) rawFlags |= 0x800;
+                        achr.MajorRecordFlagsRaw = rawFlags;
+
+                        if (aEl.TryGetProperty("level_mod", out var lmEl) && lmEl.ValueKind == JsonValueKind.Number)
+                            achr.LevelModifier = (Level)lmEl.GetInt32();
+
+                        if (aEl.TryGetProperty("enable_parent", out var epEl) && epEl.ValueKind == JsonValueKind.Object)
+                        {
+                            string pKind = epEl.TryGetProperty("parent_kind", out var pkEl) && pkEl.ValueKind == JsonValueKind.String
+                                ? pkEl.GetString()!
+                                : "own";
+                            uint pLid = ParseLocalId(epEl, "parent_local_id");
+                            if (pKind == "own" && !ownPlacedRefIds.Contains(pLid))
+                                throw new RefusalException($"Interior ACHR 0x{aid:X6} enable_parent references unknown own REFR 0x{pLid:X6}");
+                            uint epFlags = epEl.TryGetProperty("flags", out var epfEl) && epfEl.ValueKind == JsonValueKind.Number
+                                ? epfEl.GetUInt32()
+                                : 0u;
+                            var ep = new EnableParent
+                            {
+                                Flags = (EnableParent.Flag)epFlags,
+                            };
+                            ep.Reference.SetTo(ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey));
+                            achr.EnableParent = ep;
+                        }
+
+                        if (persistent) cell.Persistent.Add(achr);
+                        else cell.Temporary.Add(achr);
+                        formIds[$"ACHR:{(string.IsNullOrEmpty(aedid) ? aid.ToString("X6") : aedid)}"] = aid;
+                        totalIntActors++;
+                    }
                 }
 
                 // Exterior doors placed into core persistent TopCell
@@ -1671,11 +2162,11 @@ public static class ActOneBuilder
 
             // 2. Optional quest spec (Pass 2)
             bool hasQuest = false;
-            int qStages = 0, qObjs = 0, qAliases = 0, qNpcs = 0, qActors = 0;
+            int qStages = 0, qObjs = 0, qAliases = 0, qNpcs = 0, qActors = 0, qLogConds = 0;
             if (!string.IsNullOrEmpty(questSpecPath))
             {
-                (qStages, qObjs, qAliases, qNpcs, qActors) = BuildQuestFromSpec(
-                    mod, sf, raiderMod, sfModKey, coreModKey, outModKey, questSpecPath, usedIds, formIds);
+                (qStages, qObjs, qAliases, qNpcs, qActors, qLogConds) = BuildQuestFromSpec(
+                    mod, sf, raiderMod, sfModKey, coreModKey, outModKey, questSpecPath, usedIds, ownFactionIds, ownNpcIds, formIds);
                 hasQuest = true;
             }
 
@@ -1730,7 +2221,9 @@ public static class ActOneBuilder
                 qObjs,
                 qAliases,
                 qNpcs,
-                qActors);
+                qActors,
+                totalIntActors,
+                qLogConds);
         }
         finally
         {
@@ -1818,10 +2311,22 @@ public static class ActOneSelfTest
         var sfMod = new StarfieldMod(sfKey, release);
         sfMod.ModHeader.Flags |= StarfieldModHeader.HeaderFlag.Master;
         sfMod.Races.Add(new Race(new FormKey(sfKey, 0x00347Du), release) { EditorID = "SynthHumanRace" });
+        sfMod.ActorValueInformation.Add(new ActorValueInformation(new FormKey(sfKey, 0x000810u), release) { EditorID = "SynthAvPrimary" });
+        sfMod.ActorValueInformation.Add(new ActorValueInformation(new FormKey(sfKey, 0x000811u), release) { EditorID = "SynthAvFlag" });
         sfMod.Npcs.Add(new Npc(new FormKey(sfKey, 0x01169Cu), release)
         {
             EditorID = "SynthHumanNpc",
+            ShortName = "SynthDonorShort",
+            LongName = "SynthDonorLong",
             Race = new FormLink<IRaceGetter>(new FormKey(sfKey, 0x00347Du)),
+            Properties = new ExtendedList<ObjectProperty>
+            {
+                new ObjectProperty
+                {
+                    ActorValue = new FormLink<IActorValueInformationGetter>(new FormKey(sfKey, 0x000810u)),
+                    Value = 0.0f,
+                },
+            },
         });
         sfMod.LightingTemplates.Add(new LightingTemplate(new FormKey(sfKey, 0x06BCF8u), release)
         {
@@ -1838,6 +2343,7 @@ public static class ActOneSelfTest
         sfMod.Doors.Add(new Door(new FormKey(sfKey, 0x044A68u), release) { EditorID = "SynthInvisDoor", Flags = Door.Flag.Hidden });
         sfMod.Doors.Add(new Door(new FormKey(sfKey, 0x01ED77u), release) { EditorID = "SynthAutoDoor", Flags = Door.Flag.Automatic });
         sfMod.AcousticSpaces.Add(new AcousticSpace(new FormKey(sfKey, 0x000950u), release) { EditorID = "SynthCaveAspc" });
+        sfMod.Factions.Add(new Faction(new FormKey(sfKey, 0x01C21Cu), release) { EditorID = "SynthPlayerFaction" });
         sfMod.ModHeader.Stats.NextFormID = 0x130000u;
         var sfPath = Path.Combine(dir, sfKey.FileName);
         sfMod.BeginWrite.ToPath(sfPath).WithNoLoadOrder().Write();
@@ -1914,6 +2420,42 @@ public static class ActOneSelfTest
                     ducking_db = 0.0f,
                     fade_duration = 4.0f,
                     track_local_ids = new[] { "0x050002" },
+                },
+            },
+            factions = new[]
+            {
+                new
+                {
+                    local_id = "0x027001",
+                    edid = "SynthHostileFaction",
+                    name = "Synth Hostiles",
+                    relations = new[]
+                    {
+                        new { target_kind = "starfield", target_local_id = "0x01C21C", reaction = "enemy", modifier = 0 },
+                        new { target_kind = "own", target_local_id = "0x027001", reaction = "ally", modifier = 0 },
+                    },
+                },
+            },
+            actor_templates = new[]
+            {
+                new
+                {
+                    local_id = "0x027010",
+                    edid = "SynthHostileHuman",
+                    full_name = "Synth Guard",
+                    template_source = "starfield_human",
+                    template_id = "0x01169C",
+                    female = false,
+                    aggression = "aggressive",
+                    confidence = "brave",
+                    energy_level = 50,
+                    assistance = "helps_allies",
+                    factions = new[] { new { kind = "own", local_id = "0x027001", rank = 0 } },
+                    properties = new[]
+                    {
+                        new { kind = "starfield", local_id = "0x000810", value = 65.0f },
+                        new { kind = "starfield", local_id = "0x000811", value = 1.0f },
+                    },
                 },
             },
             cells = new[]
@@ -2018,6 +2560,28 @@ public static class ActOneSelfTest
                             new_local_id = "0x021002", base_kind = "core", base_local_id = "0x001001",
                             persistent = false, pos = new[] { 2.0f, 3.0f, 0.5f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.25f,
                         },
+                        new
+                        {
+                            new_local_id = "0x027080", base_kind = "starfield", base_local_id = "0x00003B",
+                            persistent = true, disabled = false, edid = "SynthEnableParent",
+                            pos = new[] { 0.0f, 0.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.0f,
+                        },
+                    },
+                    interior_actors = new object[]
+                    {
+                        new
+                        {
+                            new_local_id = "0x027100", edid = "SynthGuardRef", npc_local_id = "0x027010",
+                            persistent = false, disabled = false, starts_dead = false, level_mod = 1,
+                            pos = new[] { 3.0f, 4.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 1.5f },
+                            enable_parent = new { parent_kind = "own", parent_local_id = "0x027080", flags = 0u },
+                        },
+                        new
+                        {
+                            new_local_id = "0x027101", edid = "SynthCorpseRef", npc_local_id = "0x027010",
+                            persistent = false, disabled = false, starts_dead = true,
+                            pos = new[] { -2.0f, 1.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f },
+                        },
                     },
                     exterior_doors = new[]
                     {
@@ -2049,6 +2613,10 @@ public static class ActOneSelfTest
         var questSpec = new
         {
             start_gate_glob = new { local_id = "0x010001", edid = "SynthGate", value = 0.0f },
+            extra_globals = new[]
+            {
+                new { local_id = "0x010090", edid = "SynthIntroFlag", value = 0.0f },
+            },
             holding_cell = new { local_id = "0x010010", edid = "SynthHold", full_name = "Synth Hold" },
             npcs = new[]
             {
@@ -2065,10 +2633,27 @@ public static class ActOneSelfTest
             quest = new
             {
                 local_id = "0x010002", edid = "SynthQuest", full_name = "Synth Quest", priority = 50, script_name = "SynthQuestScript",
-                stages = new[]
+                stages = new object[]
                 {
                     new { index = 10, stage_flags = 0, log_entries = new[] { new { flags = 0, text = "Start" } } },
-                    new { index = 100, stage_flags = 0, log_entries = new[] { new { flags = 1, text = "Done" } } },
+                    new
+                    {
+                        index = 100,
+                        stage_flags = 0,
+                        log_entries = new object[]
+                        {
+                            new
+                            {
+                                flags = 1,
+                                text = "Done",
+                                conditions = new object[]
+                                {
+                                    new { function = "GetStageDone", stage = 10, @operator = "==", value = 1.0f, or = true },
+                                    new { function = "GetGlobalValue", global_kind = "own", global_local_id = "0x010090", @operator = "==", value = 0.0f, or = false },
+                                },
+                            },
+                        },
+                    },
                 },
                 objectives = new[]
                 {
@@ -2097,8 +2682,9 @@ public static class ActOneSelfTest
         File.WriteAllText(qSpecPath, JsonSerializer.Serialize(questSpec));
 
         var res = ActOneBuilder.Build(sfPath, corePath, b10Path, iSpecPath, qSpecPath, null, outPath, fidsPath);
-        if (res.InteriorCellCount != 1 || res.CopiedBaseCount != 2 || res.CopiedRefCount != 3 || res.LightRefCount != 1
-            || res.ExteriorDoorCount != 1 || !res.HasQuest || res.QuestStageCount != 2 || res.QuestObjectiveCount != 1 || res.QuestAliasCount != 3)
+        if (res.InteriorCellCount != 1 || res.CopiedBaseCount != 2 || res.CopiedRefCount != 4 || res.LightRefCount != 1
+            || res.ExteriorDoorCount != 1 || res.InteriorActorCount != 2 || res.QuestLogConditionCount != 2
+            || !res.HasQuest || res.QuestStageCount != 2 || res.QuestObjectiveCount != 1 || res.QuestAliasCount != 3)
         {
             throw new RefusalException($"Unexpected selftest summary: {res}");
         }
@@ -2132,8 +2718,29 @@ public static class ActOneSelfTest
             throw new RefusalException("Selftest quest must not be StartGameEnabled");
         if (q.Stages.Count != 2 || q.Objectives.Count != 1 || q.Aliases!.Count != 3)
             throw new RefusalException("Selftest quest stages/objectives/aliases mismatch");
+        var st100Conds = q.Stages.Single(s => s.Index == 100).LogEntries.Single().Conditions;
+        if (st100Conds.Count != 2 || !st100Conds[0].Flags.HasFlag(Condition.Flag.OR) || st100Conds[1].Flags.HasFlag(Condition.Flag.OR))
+            throw new RefusalException("Selftest quest log CTDA count/OR flag mismatch");
+        var intActors = builtIntCell.Temporary.OfType<IPlacedNpcGetter>().ToList();
+        if (intActors.Count != 2)
+            throw new RefusalException($"Selftest interior ACHR count {intActors.Count} != 2");
+        var guardRef = intActors.Single(a => a.FormKey.ID == 0x027100u);
+        var corpseRef = intActors.Single(a => a.FormKey.ID == 0x027101u);
+        if (guardRef.EnableParent == null || guardRef.EnableParent.Reference.FormKey != new FormKey(built.ModKey, 0x027080u))
+            throw new RefusalException("Selftest interior actor EnableParent check failed");
+        if ((corpseRef.MajorRecordFlagsRaw & 0x200) == 0)
+            throw new RefusalException("Selftest interior corpse StartsDead flag check failed");
+        if (built.Factions.Count != 1 || built.Factions.Single().Relations.Count != 2)
+            throw new RefusalException("Selftest FACT relations check failed");
+        var builtHostileNpc = built.Npcs.Single(n => n.FormKey.ID == 0x027010u);
+        if (builtHostileNpc.ShortName != null || builtHostileNpc.LongName != null)
+            throw new RefusalException("Selftest NPC_ stale ShortName/LongName was not cleared");
+        var p0 = builtHostileNpc.Properties?.FirstOrDefault(p => p.ActorValue.FormKey == new FormKey(sfKey, 0x000810u));
+        var p1 = builtHostileNpc.Properties?.FirstOrDefault(p => p.ActorValue.FormKey == new FormKey(sfKey, 0x000811u));
+        if (p0 == null || Math.Abs(p0.Value - 65.0f) > 1e-4f || p1 == null || Math.Abs(p1.Value - 1.0f) > 1e-4f)
+            throw new RefusalException("Selftest NPC_ PRPS properties check failed");
 
-        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, quest_aliases={res.QuestAliasCount}");
+        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, int_actors={res.InteriorActorCount}, log_ctdas={res.QuestLogConditionCount}, quest_aliases={res.QuestAliasCount}");
         return 0;
     }
 }
