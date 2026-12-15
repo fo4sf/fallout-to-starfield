@@ -2353,7 +2353,6 @@ static class Mission
     /// rig, clip folders, sub-graphs, ZNAM bones), with the template's FO4SF_HandyBodyPartData copied in as
     /// FO4SF_CodsworthBodyPartData (0x81A). The race's default skin stays the Mini Bot's (Codsworth wears his own skin).
     /// Refuses when any link into the template plugin is left, so the template never becomes a master.</summary>
-    public const int Bpd2PartTypeAt = 5;                      // a part's type: byte 5 of its BPD2
     public static readonly string[] CodsworthOwnPartNodes = { "com" };   // ours, not in Fallout 4's record: type kept
 
     public static string PartKey(string? node) => (node ?? "").Replace('|', '_').Trim().ToLowerInvariant();
@@ -2375,8 +2374,7 @@ static class Mission
         return table;
     }
 
-    public static byte? PartTypeOf(SF.IBodyPartGetter part) =>
-        part.BPD2 is { } raw && raw.Length > Bpd2PartTypeAt ? raw[Bpd2PartTypeAt] : null;
+    public static byte PartTypeOf(SF.IBodyPartGetter part) => (byte)part.Type;   // BPD2 byte 5 in the record
 
     /// <summary>fix3b: each part's type from the table, by node name. Refuses a table row with no part and a part
     /// (other than ours) with no row. Fallout 4's own table, so the head is the eye stalk and no two parts share a type.</summary>
@@ -2392,11 +2390,9 @@ static class Mission
                     throw new Refusal($"--codsworth-bptd: body part {part.PartNode} has no row in the table");
                 continue;
             }
-            if (part.BPD2 is not { } old || old.Length <= Bpd2PartTypeAt)
-                throw new Refusal($"--codsworth-bptd: body part {part.PartNode} has no BPD2 to carry a type");
-            var raw = old.ToArray();
-            raw[Bpd2PartTypeAt] = type;
-            part.BPD2 = new MemorySlice<byte>(raw);
+            if (!Enum.IsDefined(typeof(SF.BodyPart.PartType), (int)type))
+                throw new Refusal($"--codsworth-bptd: part type {type} of {part.PartNode} is not one Starfield names");
+            part.Type = (SF.BodyPart.PartType)type;
             seen.Add(key);
         }
         var missing = table.Keys.Where(k => !seen.Contains(k)).OrderBy(k => k).ToList();
@@ -2682,7 +2678,7 @@ static class Mission
                              $"fix3b: body part {k} of {CodsworthBptdEdid} does not carry the table's part type");
                     Need(got.All(g => table.ContainsKey(g.Key) || CodsworthOwnPartNodes.Contains(g.Key)),
                          $"fix3b: {CodsworthBptdEdid} has a part the table does not name");
-                    Need(got.All(g => g.Type is not null) && got.Select(g => g.Type).Distinct().Count() == got.Count,
+                    Need(got.Select(g => g.Type).Distinct().Count() == got.Count,
                          $"fix3b: two parts of {CodsworthBptdEdid} share a part type");
                     Need(got.Count(g => g.Type == 1) == 1 && !got.Any(g => g.Key == "chest" && g.Type == 1),
                          $"fix3b: {CodsworthBptdEdid} needs exactly one head part, and it is not the chest");

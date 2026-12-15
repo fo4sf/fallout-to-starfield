@@ -98,7 +98,7 @@ class MissionBuilderOption(unittest.TestCase):
         self.assertIn("CodsworthBptdId = 0x81A", cs)
         self.assertIn('CodsworthBptdEdid = "FO4SF_CodsworthBodyPartData"', cs)
         self.assertIn(f'HandyRaceEdid = "{mm.HANDY_RACE_EDID}"', cs)
-        self.assertIn("codsRace = HandyCodsworthRace(codsworthHandy, mod, baseBotRace);", cs)
+        self.assertIn("codsRace = HandyCodsworthRace(codsworthHandy, mod, baseBotRace, codsworthBptd);", cs)   # fix3b
         self.assertIn("links into the template left after the copy", cs)
         self.assertIn("--codsworth-race-framing cannot be used together with --codsworth-handy", cs)
         self.assertIn("refusal verified: --codsworth-race-framing with --codsworth-handy", cs)
