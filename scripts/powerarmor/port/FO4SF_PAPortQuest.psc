@@ -143,6 +143,12 @@ int ROOF_STATIC_TRIES = 5
 float PRESS1_LOCK_S = 3.4
 float PRESS1_SAFETY_S = 16.0
 float PRESS2_LOCK_S = 7.1
+; Fallout 4, 13 Dec run: press 2 to "controls all on" 8.3 s (n=2312). Ours frees at PRESS2_LOCK_S; this is the bound.
+float PRESS2_FREE_S = 8.3
+; Not from Fallout 4: OUR OWN work to put the suit on (black screen, pieces, race, dials), measured in the
+; Starfield run of 14 Dec 2026 at 2.7 s and 3.1 s. It used to start AFTER the 7.1 s (suit seen 10.5 to 11 s after
+; press 2). It now starts this long BEFORE the end of the 7.1 s, and the screen comes back no earlier than 7.1 s.
+float PRESS2_OWN_WORK_S = 3.0
 ; Not from Fallout 4 (leaving the suit is not in the run): our own number. Where the frame is left: EXIT_FRAME_AHEAD.
 float REENTRY_HOLD_S = 2.0
 ; Not from Fallout 4: a second, separate release for both presses. The 1 s check frees the controls when a press
@@ -152,6 +158,7 @@ float PRESS_BACKSTOP_S = 20.0
 int TIMER_PRESS1 = 3
 int TIMER_PRESS1_SAFETY = 4
 int TIMER_PRESS2 = 5
+int TIMER_PRESS2_WORK = 8
 
 ObjectReference RoofFrameRef = None
 bool RoofFramePlaced = false
@@ -1024,6 +1031,13 @@ Function Step40AddOnlyFallbackEnter(Actor p)
     endif
     HudHandOffEnter(p, "addonly_enter")
     SyncTracking(p)
+    if PressPhase == 2
+        ; Started early by the press (PA-13): the screen does not come back before Fallout 4's own 7.1 s.
+        float holdLeft = PressStartedAt + PRESS2_LOCK_S - Utility.GetCurrentRealTime()
+        if holdLeft > 0.0 && holdLeft <= PRESS2_LOCK_S
+            Utility.Wait(holdLeft)
+        endif
+    endif
     Game.FadeOutGame(false, true, 0.0, 0.35, false)
     TransitionBusy = false
     StartTimer(RECORD_WINDOW_S, TIMER_STOP_RECORD)
@@ -1198,6 +1212,7 @@ Function ReleasePress(string why)
     CancelTimer(TIMER_PRESS1)
     CancelTimer(TIMER_PRESS1_SAFETY)
     CancelTimer(TIMER_PRESS2)
+    CancelTimer(TIMER_PRESS2_WORK)
     if PressLayer != None
         PressLayer.Reset()
         PressLayer.Delete()
@@ -1249,6 +1264,9 @@ Function HandleFramePress(ObjectReference frame)
         Trace("press_ignored reason=in_suit_or_busy inpa=" + InSuit)
         return
     endif
+    ; Fallout 4's 3.4 s and 7.1 s count from the press. Our own calls below take time before a timer can be
+    ; started (0.7 s in the 14 Dec run), so the clock is read here and each timer is given what is left (PA-14).
+    float pressAt = Utility.GetCurrentRealTime()
     ; From here the player's charge number is THIS frame's core (fix2): another frame's core does not count.
     UseFrame(p, frame, "press")
     if GetOwnAv(p, FusionChargeAvId) <= 0.0
@@ -1260,7 +1278,7 @@ Function HandleFramePress(ObjectReference frame)
         endif
         PressPhase = 1
         PressFrameRef = frame
-        PressStartedAt = Utility.GetCurrentRealTime()
+        PressStartedAt = pressAt
         p.RemoveItem(coreItem, 1, true)
         SetOwnAv(p, FusionChargeAvId, 100.0)
         SetFrameCharge(frame, 100.0, "core_in")
@@ -1274,7 +1292,11 @@ Function HandleFramePress(ObjectReference frame)
             PressLayer.DisablePlayerControls(true, true, true, false, false, true, true, false, true, true, false)
             PressLayer.EnableJumping(false)
         endif
-        StartTimer(PRESS1_LOCK_S, TIMER_PRESS1)
+        float left1 = PRESS1_LOCK_S - (Utility.GetCurrentRealTime() - pressAt)
+        if left1 < 0.1 || left1 > PRESS1_LOCK_S
+            left1 = 0.1
+        endif
+        StartTimer(left1, TIMER_PRESS1)
         StartTimer(PRESS1_SAFETY_S, TIMER_PRESS1_SAFETY)
         Trace("press1 core_in frame=" + Id(frame) + " core=" + Id(coreItem) + " lock_s=" + PRESS1_LOCK_S + " safety_s=" + PRESS1_SAFETY_S)
         NotifyMission("OnPowerArmorCoreInserted")
@@ -1282,21 +1304,54 @@ Function HandleFramePress(ObjectReference frame)
     endif
     PressPhase = 2
     PressFrameRef = frame
-    PressStartedAt = Utility.GetCurrentRealTime()
+    PressStartedAt = pressAt
     PressLayer = InputEnableLayer.Create()
     if PressLayer != None
         PressLayer.DisablePlayerControls(true, false, true, false, false, true, false, false, false, false, false)
     endif
-    StartTimer(PRESS2_LOCK_S, TIMER_PRESS2)
+    float spent2 = Utility.GetCurrentRealTime() - pressAt
+    if spent2 < 0.0 || spent2 > PRESS2_LOCK_S
+        spent2 = 0.0
+    endif
+    float left2 = PRESS2_LOCK_S - spent2
+    if left2 < 0.1
+        left2 = 0.1
+    endif
+    ; Our own suit-on work starts PRESS2_OWN_WORK_S before the end of Fallout 4's 7.1 s (PA-13). TIMER_PRESS2
+    ; stays the end of the lock and does the whole entry itself if the early timer was lost.
+    float work2 = left2 - PRESS2_OWN_WORK_S
+    if work2 >= 0.1
+        StartTimer(work2, TIMER_PRESS2_WORK)
+    endif
+    StartTimer(left2, TIMER_PRESS2)
     Trace("press2 entering frame=" + Id(frame) + " lock_s=" + PRESS2_LOCK_S + " charge=" + GetOwnAv(p, FusionChargeAvId))
     NotifyMission("OnPowerArmorEntering")
+EndFunction
+
+Function StartPress2Work()
+    {The early timer of press 2 (PA-13): our own suit-on work, begun inside Fallout 4's 7.1 s so that the suit is
+     on when they end. The controls stay as press 2 set them; TIMER_PRESS2 frees them at 7.1 s as before.}
+    Actor p = Game.GetPlayer()
+    ObjectReference frame = PressFrameRef
+    if PressPhase != 2 || p == None || frame == None || InSuit || TransitionBusy
+        return
+    endif
+    Trace("press2 work_start frame=" + Id(frame) + " after_s=" + (Utility.GetCurrentRealTime() - PressStartedAt) + " own_work_s=" + PRESS2_OWN_WORK_S)
+    PendingEnterFrame = frame
+    Step40AddOnlyFallbackEnter(p)
+    Trace("press2 entered=" + InSuit + " frame=" + Id(frame) + " early=true")
+    if InSuit
+        NotifyMission("OnPowerArmorEntered")
+    endif
 EndFunction
 
 Function FinishPress2()
     Actor p = Game.GetPlayer()
     ObjectReference frame = PressFrameRef
+    ; The early timer has done the entry, or is in it: the end of the lock only frees the controls.
+    bool early = InSuit || TransitionBusy
     ReleasePress("press2_done")
-    if p == None || frame == None || InSuit
+    if early || p == None || frame == None || InSuit
         return
     endif
     PendingEnterFrame = frame
@@ -1545,6 +1600,10 @@ Event OnTimer(int aiTimerID)
             else
                 ReleasePress("press1_done")
             endif
+        endif
+    elseif aiTimerID == TIMER_PRESS2_WORK
+        if PressPhase == 2
+            StartPress2Work()
         endif
     elseif aiTimerID == TIMER_PRESS2
         if PressPhase == 2
