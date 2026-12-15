@@ -4,7 +4,7 @@
 // a master-flagged Starfield plugin overriding only the requested interior CELL.
 //
 // Usage:
-//   MuseumLight build --starfield <Starfield.esm> --port <PortMaster.esm> --spec <spec.json> --out <out.esm> [--formids <map.json>]
+//   MuseumLight build --starfield <Starfield.esm> --port <PortMaster.esm> --spec <spec.json> --out <out.esm> [--formids <map.json>] [--use-donor-imgs] [--lumen-scale <float>]
 //   MuseumLight --selftest [--work-dir <dir>]
 using System.Drawing;
 using System.Globalization;
@@ -161,10 +161,15 @@ public static class BethReflPatcher
         return floatOffsets;
     }
 
-    public static byte[] PatchFloats(ReadOnlySpan<byte> originalRefl, IReadOnlyDictionary<string, float> patches)
+    public static (byte[] Patched, List<string> Applied, List<string> PreservedFromDonor) PatchFloatsAllowlisted(
+        ReadOnlySpan<byte> originalRefl,
+        IReadOnlyDictionary<string, float> patches,
+        IReadOnlySet<string> allowedPaths)
     {
         var copy = originalRefl.ToArray();
-        if (patches.Count == 0) return copy;
+        var applied = new List<string>();
+        var preserved = new List<string>();
+        if (patches.Count == 0) return (copy, applied, preserved);
 
         var offsets = IndexFloatFieldOffsets(copy);
         foreach (var (fieldPath, val) in patches)
@@ -173,9 +178,15 @@ public static class BethReflPatcher
                 throw new RefusalException($"Non-finite float patch value for {fieldPath}");
             if (!offsets.TryGetValue(fieldPath, out int absOff))
                 throw new RefusalException($"REFL float field not found: {fieldPath}");
+            if (!allowedPaths.Contains(fieldPath))
+            {
+                preserved.Add(fieldPath);
+                continue;
+            }
             BitConverter.TryWriteBytes(copy.AsSpan(absOff, 4), val);
+            applied.Add(fieldPath);
         }
-        return copy;
+        return (copy, applied, preserved);
     }
 }
 
@@ -183,11 +194,24 @@ public static class MuseumLightBuilder
 {
     private const uint AllowedRefCarriedFlags = 0x100u | 0x10000u | 0x20000u;
 
+    // Only safe photographic/cinematic and bloom-scale fields may be modified in a cloned IMGS REFL.
+    // All other REFL bytes (including SunAndSky and Cinematic.TintColorValue) remain byte-identical to the donor.
+    public static readonly IReadOnlySet<string> AllowedImgsReflPatchPaths = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "TESImageSpace.Settings.Cinematic.Saturation.Value",
+        "TESImageSpace.Settings.Cinematic.Brightness.Value",
+        "TESImageSpace.Settings.Cinematic.Contrast.Value",
+        "TESImageSpace.Settings.Bloom.BloomScale.Value",
+    };
+
     public sealed record BuildResult(
         string OutputPath,
         long SizeBytes,
         FormKey LgtmFormKey,
         FormKey ImgsFormKey,
+        bool UsedDonorImgs,
+        float LumenScale,
+        int PreservedReflPatchCount,
         FormKey TargetCellFormKey,
         int LightBaseCount,
         int LightRefCount,
@@ -195,6 +219,23 @@ public static class MuseumLightBuilder
         int TemporaryRefCount,
         int DisabledRefCount,
         int XespWiredCount);
+
+    public static uint ScaleLumens(uint baseLumens, float lumenScale)
+    {
+        if (!float.IsFinite(lumenScale) || lumenScale <= 0f)
+            throw new RefusalException($"Invalid --lumen-scale '{lumenScale}': must be a finite positive float");
+        if (baseLumens == 0u || lumenScale == 1.0f)
+            return baseLumens;
+        double scaled = baseLumens * (double)lumenScale;
+        if (!double.IsFinite(scaled) || scaled > uint.MaxValue)
+            throw new RefusalException($"Scaled lumens overflow for base={baseLumens}, scale={lumenScale}");
+        double rounded = Math.Round(scaled, MidpointRounding.AwayFromZero);
+        if (rounded < 1.0)
+            return 1u;
+        if (rounded > uint.MaxValue)
+            throw new RefusalException($"Scaled lumens overflow for base={baseLumens}, scale={lumenScale}");
+        return (uint)rounded;
+    }
 
     public static uint ParseHexU32(string s)
     {
@@ -252,11 +293,20 @@ public static class MuseumLightBuilder
         return c;
     }
 
-    public static BuildResult Build(string sfPath, string portPath, string specPath, string outPath, string? formIdsOutPath = null)
+    public static BuildResult Build(
+        string sfPath,
+        string portPath,
+        string specPath,
+        string outPath,
+        string? formIdsOutPath = null,
+        bool useDonorImgs = false,
+        float lumenScale = 1.0f)
     {
         if (!File.Exists(sfPath)) throw new RefusalException($"Starfield master not found: {sfPath}");
         if (!File.Exists(portPath)) throw new RefusalException($"Port master not found: {portPath}");
         if (!File.Exists(specPath)) throw new RefusalException($"Spec file not found: {specPath}");
+        if (!float.IsFinite(lumenScale) || lumenScale <= 0f)
+            throw new RefusalException($"Invalid --lumen-scale '{lumenScale}': must be a finite positive float");
 
         using var specDoc = JsonDocument.Parse(File.ReadAllText(specPath));
         var root = specDoc.RootElement;
@@ -341,27 +391,42 @@ public static class MuseumLightBuilder
         mod.LightingTemplates.Add(lgtm);
 
         // 2. ImageSpace (IMGS)
+        // Always reserve the 0x801 FormID slot so LIGH and REFR FormIDs stay invariant across A/B variants.
         var isSpec = root.GetProperty("image_space");
         uint isDonorId = ParseHexU32(isSpec.GetProperty("donor_formid").GetString()!);
         var isDonor = sf.ImageSpaces.FirstOrDefault(x => x.FormKey.ID == isDonorId)
             ?? throw new RefusalException($"Donor IMGS 0x{isDonorId:X6} not found in {sfModKey}");
 
-        var imgs = (ImageSpace)isDonor.Duplicate(Alloc());
-        imgs.EditorID = isSpec.GetProperty("edid").GetString()
-            ?? throw new RefusalException("image_space.edid missing");
-        if (isSpec.TryGetProperty("refl_float_patches", out var patchesEl) && patchesEl.ValueKind == JsonValueKind.Object)
+        var imgsSlotKey = Alloc();
+        FormKey targetImgsKey;
+        int preservedReflCount = 0;
+        if (useDonorImgs)
         {
-            var patchDict = new Dictionary<string, float>(StringComparer.Ordinal);
-            foreach (var prop in patchesEl.EnumerateObject())
-                patchDict[prop.Name] = prop.Value.GetSingle();
-            if (patchDict.Count > 0)
-            {
-                if (imgs.Reflection is not { } reflSlice)
-                    throw new RefusalException($"Donor IMGS 0x{isDonorId:X6} has no REFL subrecord");
-                imgs.Reflection = new MemorySlice<byte>(BethReflPatcher.PatchFloats(reflSlice.Span, patchDict));
-            }
+            targetImgsKey = isDonor.FormKey;
         }
-        mod.ImageSpaces.Add(imgs);
+        else
+        {
+            var imgs = (ImageSpace)isDonor.Duplicate(imgsSlotKey);
+            imgs.EditorID = isSpec.GetProperty("edid").GetString()
+                ?? throw new RefusalException("image_space.edid missing");
+            if (isSpec.TryGetProperty("refl_float_patches", out var patchesEl) && patchesEl.ValueKind == JsonValueKind.Object)
+            {
+                var patchDict = new Dictionary<string, float>(StringComparer.Ordinal);
+                foreach (var prop in patchesEl.EnumerateObject())
+                    patchDict[prop.Name] = prop.Value.GetSingle();
+                if (patchDict.Count > 0)
+                {
+                    if (imgs.Reflection is not { } reflSlice)
+                        throw new RefusalException($"Donor IMGS 0x{isDonorId:X6} has no REFL subrecord");
+                    var (patched, _, preserved) = BethReflPatcher.PatchFloatsAllowlisted(
+                        reflSlice.Span, patchDict, AllowedImgsReflPatchPaths);
+                    imgs.Reflection = new MemorySlice<byte>(patched);
+                    preservedReflCount = preserved.Count;
+                }
+            }
+            mod.ImageSpaces.Add(imgs);
+            targetImgsKey = imgs.FormKey;
+        }
 
         // 3. Light bases (LIGH)
         var sfLightsById = sf.Lights.ToDictionary(l => l.FormKey.ID);
@@ -399,13 +464,13 @@ public static class MuseumLightBuilder
             rec.FlickerIntensityAmplitude = fl[1].GetSingle();
             rec.FlickerMovementAmplitude = fl[2].GetSingle();
             rec.FlickerEffect = (Light.FlickerEffectOption)b.GetProperty("flicker_effect").GetInt32();
-            rec.PbrLuminousPowerLm = b.GetProperty("lumens").GetUInt32();
+            rec.PbrLuminousPowerLm = ScaleLumens(b.GetProperty("lumens").GetUInt32(), lumenScale);
             rec.MajorRecordFlagsRaw = b.GetProperty("random_anim_start").GetBoolean() ? 0x10000 : 0;
             rec.Components.RemoveAll(c => c is ObjectWindowFilterComponent);
             mod.Lights.Add(rec);
             lightByEdid[sfEdid] = rec;
             if (b.TryGetProperty("fo4_formid", out var f4b) && f4b.GetString() is string f4bStr)
-                baseFormIdMap[f4bStr] = $"0x{rec.FormKey.ID:06X}";
+                baseFormIdMap[f4bStr] = $"0x{rec.FormKey.ID:X6}";
         }
 
         // 4. Locate & override ONLY the target interior CELL from port master
@@ -444,7 +509,7 @@ public static class MuseumLightBuilder
 
         var cell = CellHeaderOnly(srcCell);
         cell.LightingTemplate.SetTo(lgtm.FormKey);
-        cell.ImageSpace.SetTo(imgs.FormKey);
+        cell.ImageSpace.SetTo(targetImgsKey);
         cell.Lighting = new CellLighting
         {
             AmbientColor = ReadRgba(cellSpec.GetProperty("ambient")),
@@ -592,7 +657,7 @@ public static class MuseumLightBuilder
 
             if (persistent) { cell.Persistent.Add(obj); nPers++; }
             else { cell.Temporary.Add(obj); nTemp++; }
-            refFormIdMap[srcId] = $"0x{obj.FormKey.ID:06X}";
+            refFormIdMap[srcId] = $"0x{obj.FormKey.ID:X6}";
         }
 
         var cellBlock = new CellBlock { BlockNumber = blkNum, GroupType = GroupTypeEnum.InteriorCellBlock };
@@ -617,9 +682,12 @@ public static class MuseumLightBuilder
             var mapOut = new Dictionary<string, object>
             {
                 ["plugin"] = pluginName,
-                ["lgtm"] = $"0x{lgtm.FormKey.ID:06X}",
-                ["imgs"] = $"0x{imgs.FormKey.ID:06X}",
-                ["target_cell"] = $"0x{targetCellKey.ID:06X}:{portModKey.FileName}",
+                ["lgtm"] = $"0x{lgtm.FormKey.ID:X6}",
+                ["imgs"] = useDonorImgs ? $"0x{targetImgsKey.ID:X6}:{sfModKey.FileName}" : $"0x{targetImgsKey.ID:X6}",
+                ["use_donor_imgs"] = useDonorImgs,
+                ["lumen_scale"] = lumenScale,
+                ["preserved_refl_patches"] = preservedReflCount,
+                ["target_cell"] = $"0x{targetCellKey.ID:X6}:{portModKey.FileName}",
                 ["light_bases"] = baseFormIdMap,
                 ["light_refs"] = refFormIdMap,
             };
@@ -630,7 +698,10 @@ public static class MuseumLightBuilder
             outPath,
             new FileInfo(outPath).Length,
             lgtm.FormKey,
-            imgs.FormKey,
+            targetImgsKey,
+            useDonorImgs,
+            lumenScale,
+            preservedReflCount,
             targetCellKey,
             lightByEdid.Count,
             lightRefElements.Count,
@@ -654,11 +725,14 @@ public static class MuseumLightSelfTest
 
     private static byte[] MakeSyntheticImageSpaceRefl()
     {
-        // Minimal valid BETH v8 REFL matching TESImageSpace -> Settings -> Cinematic.Brightness.Value
+        // Minimal valid BETH v8 REFL covering SunAndSky, Bloom, and Cinematic (including TintColorValue).
         var names = new[]
         {
-            "TESImageSpace", "Settings", "ImageSpaceSettings", "Cinematic", "CinematicSettings",
-            "Brightness", "FloatValue", "Op", "Value", "BlendAmount",
+            "TESImageSpace", "Settings", "ImageSpaceSettings",
+            "SunAndSky", "SunAndSkySettings", "SkyLightingMultiplier",
+            "Bloom", "BloomSettings", "BloomScale",
+            "Cinematic", "CinematicSettings", "Saturation", "Brightness", "Contrast", "TintColorValue",
+            "FloatValue", "ColorValue", "Vec4", "Op", "Value", "BlendAmount", "x", "y", "z", "w",
         };
         var strOff = new Dictionary<string, int>();
         var strt = new List<byte>();
@@ -684,26 +758,64 @@ public static class MuseumLightSelfTest
             return PackChunk("CLAS", b);
         }
 
+        var cVec4 = MakeClas("Vec4",
+            ("x", unchecked((int)0xFFFFFF11u)),
+            ("y", unchecked((int)0xFFFFFF11u)),
+            ("z", unchecked((int)0xFFFFFF11u)),
+            ("w", unchecked((int)0xFFFFFF11u)));
         var cFloat = MakeClas("FloatValue",
             ("Op", unchecked((int)0xFFFFFF02u)),
             ("Value", unchecked((int)0xFFFFFF11u)),
             ("BlendAmount", unchecked((int)0xFFFFFF11u)));
-        var cCin = MakeClas("CinematicSettings", ("Brightness", strOff["FloatValue"]));
-        var cSet = MakeClas("ImageSpaceSettings", ("Cinematic", strOff["CinematicSettings"]));
+        var cColor = MakeClas("ColorValue",
+            ("Op", unchecked((int)0xFFFFFF02u)),
+            ("Value", strOff["Vec4"]),
+            ("BlendAmount", unchecked((int)0xFFFFFF11u)));
+        var cSun = MakeClas("SunAndSkySettings", ("SkyLightingMultiplier", strOff["FloatValue"]));
+        var cBloom = MakeClas("BloomSettings", ("BloomScale", strOff["FloatValue"]));
+        var cCin = MakeClas("CinematicSettings",
+            ("Saturation", strOff["FloatValue"]),
+            ("Brightness", strOff["FloatValue"]),
+            ("Contrast", strOff["FloatValue"]),
+            ("TintColorValue", strOff["ColorValue"]));
+        var cSet = MakeClas("ImageSpaceSettings",
+            ("SunAndSky", strOff["SunAndSkySettings"]),
+            ("Bloom", strOff["BloomSettings"]),
+            ("Cinematic", strOff["CinematicSettings"]));
         var cRoot = MakeClas("TESImageSpace", ("Settings", strOff["ImageSpaceSettings"]));
 
         var opBytes = Encoding.ASCII.GetBytes("Replace\0");
         var objt = new List<byte>();
+        void WriteFloatVal(float val, float blend)
+        {
+            objt.AddRange(BitConverter.GetBytes((ushort)opBytes.Length));
+            objt.AddRange(opBytes);
+            objt.AddRange(BitConverter.GetBytes(val));
+            objt.AddRange(BitConverter.GetBytes(blend));
+        }
+        void WriteColorVal(float x, float y, float z, float w, float blend)
+        {
+            objt.AddRange(BitConverter.GetBytes((ushort)opBytes.Length));
+            objt.AddRange(opBytes);
+            objt.AddRange(BitConverter.GetBytes(x));
+            objt.AddRange(BitConverter.GetBytes(y));
+            objt.AddRange(BitConverter.GetBytes(z));
+            objt.AddRange(BitConverter.GetBytes(w));
+            objt.AddRange(BitConverter.GetBytes(blend));
+        }
+
         objt.AddRange(BitConverter.GetBytes((uint)strOff["TESImageSpace"]));
-        objt.AddRange(BitConverter.GetBytes((ushort)opBytes.Length));
-        objt.AddRange(opBytes);
-        objt.AddRange(BitConverter.GetBytes(1.0f));
-        objt.AddRange(BitConverter.GetBytes(1.0f));
+        WriteFloatVal(1.0f, 0.0f);                           // SunAndSky.SkyLightingMultiplier
+        WriteFloatVal(1.0f, 1.0f);                           // Bloom.BloomScale
+        WriteFloatVal(1.0f, 1.0f);                           // Cinematic.Saturation
+        WriteFloatVal(1.0f, 1.0f);                           // Cinematic.Brightness
+        WriteFloatVal(1.0f, 1.0f);                           // Cinematic.Contrast
+        WriteColorVal(0.501961f, 0.501961f, 0.501961f, 0.0f, 1.0f); // Cinematic.TintColorValue
 
         var chunks = new[]
         {
             PackChunk("STRT", strt.ToArray()),
-            cFloat, cCin, cSet, cRoot,
+            cVec4, cFloat, cColor, cSun, cBloom, cCin, cSet, cRoot,
             PackChunk("OBJT", objt.ToArray()),
         };
         var all = new List<byte>();
@@ -717,8 +829,24 @@ public static class MuseumLightSelfTest
 
     public static int Run(string? workDir)
     {
+        bool ownTemp = workDir == null;
         var dir = workDir ?? Path.Combine(Path.GetTempPath(), $"museum_light_selftest_{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
+        try
+        {
+            return RunInDir(dir);
+        }
+        finally
+        {
+            if (ownTemp && Directory.Exists(dir))
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static int RunInDir(string dir)
+    {
         var release = StarfieldRelease.Starfield;
 
         // 1. Write synthetic Starfield.esm master
@@ -857,6 +985,9 @@ public static class MuseumLightSelfTest
                 refl_float_patches = new Dictionary<string, float>
                 {
                     ["TESImageSpace.Settings.Cinematic.Brightness.Value"] = 1.25f,
+                    ["TESImageSpace.Settings.Bloom.BloomScale.Value"] = 0.25f,
+                    ["TESImageSpace.Settings.SunAndSky.SkyLightingMultiplier.Value"] = 0.0f,
+                    ["TESImageSpace.Settings.Cinematic.TintColorValue.Value.x"] = 1.0f,
                 },
             },
             cell_override = new
@@ -958,9 +1089,16 @@ public static class MuseumLightSelfTest
         if (check.Lights.Count != 2) throw new Exception("Expected 2 LIGH");
 
         var chkIs = check.ImageSpaces.First();
-        var offsets = BethReflPatcher.IndexFloatFieldOffsets(chkIs.Reflection!.Value.ToArray());
-        float patchedBri = BitConverter.ToSingle(chkIs.Reflection.Value.Span.Slice(offsets["TESImageSpace.Settings.Cinematic.Brightness.Value"], 4));
+        var reflBytes = chkIs.Reflection!.Value.ToArray();
+        var offsets = BethReflPatcher.IndexFloatFieldOffsets(reflBytes);
+        float patchedBri = BitConverter.ToSingle(reflBytes.AsSpan(offsets["TESImageSpace.Settings.Cinematic.Brightness.Value"], 4));
+        float patchedBloom = BitConverter.ToSingle(reflBytes.AsSpan(offsets["TESImageSpace.Settings.Bloom.BloomScale.Value"], 4));
+        float preservedSky = BitConverter.ToSingle(reflBytes.AsSpan(offsets["TESImageSpace.Settings.SunAndSky.SkyLightingMultiplier.Value"], 4));
+        float preservedTintX = BitConverter.ToSingle(reflBytes.AsSpan(offsets["TESImageSpace.Settings.Cinematic.TintColorValue.Value.x"], 4));
         if (Math.Abs(patchedBri - 1.25f) > 1e-5f) throw new Exception($"Brightness mismatch: {patchedBri}");
+        if (Math.Abs(patchedBloom - 0.25f) > 1e-5f) throw new Exception($"BloomScale mismatch: {patchedBloom}");
+        if (Math.Abs(preservedSky - 1.0f) > 1e-5f) throw new Exception($"SunAndSky not preserved: {preservedSky}");
+        if (Math.Abs(preservedTintX - 0.501961f) > 1e-5f) throw new Exception($"TintColorValue.x not preserved: {preservedTintX}");
 
         var chkCell = check.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(s => s.Cells).Single();
         if (chkCell.FormKey != new FormKey(portKey, 0x802)) throw new Exception($"Wrong cell override key {chkCell.FormKey}");
@@ -968,7 +1106,39 @@ public static class MuseumLightSelfTest
         if (chkCell.Lighting?.AmbientColor.R != 20 || chkCell.Lighting.Unknown1 != 0x7FE) throw new Exception("Cell XCLL mismatch");
         if (chkCell.Persistent.Count != 1 || chkCell.Temporary.Count != 2) throw new Exception("Placed ref bucket counts wrong");
 
-        Console.WriteLine($"SELFTEST PASS: wrote {res.SizeBytes} B ({res.LightBaseCount} LIGH, {res.LightRefCount} REFR, XESP={res.XespWiredCount}, patched IMGS Brightness={patchedBri})");
+        // Verify --use-donor-imgs variant
+        var donorOutPath = Path.Combine(dir, "SynthDonorImgsOut.esm");
+        var donorRes = MuseumLightBuilder.Build(sfPath, portPath, specPath, donorOutPath, useDonorImgs: true, lumenScale: 1.0f);
+        using (var chkDonor = StarfieldMod.CreateFromBinaryOverlay(
+            donorOutPath, release, new BinaryReadParameters { MasterFlagsLookup = MuseumLightBuilder.MasterStyles(sfKey, portKey) }))
+        {
+            if (chkDonor.ImageSpaces.Count != 0) throw new Exception("Expected 0 IMGS with --use-donor-imgs");
+            var dc = chkDonor.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(s => s.Cells).Single();
+            if (dc.ImageSpace.FormKey != donorIs.FormKey) throw new Exception($"Expected donor IMGS {donorIs.FormKey}, got {dc.ImageSpace.FormKey}");
+            var donorLightIds = chkDonor.Lights.Select(l => l.FormKey.ID).OrderBy(x => x).ToArray();
+            var baseLightIds = check.Lights.Select(l => l.FormKey.ID).OrderBy(x => x).ToArray();
+            if (!donorLightIds.SequenceEqual(baseLightIds))
+                throw new Exception("Donor-IMGS variant shifted LIGH FormIDs");
+            var donorRefIds = dc.Persistent.Concat(dc.Temporary).Select(r => r.FormKey.ID).OrderBy(x => x).ToArray();
+            var baseRefIds = chkCell.Persistent.Concat(chkCell.Temporary).Select(r => r.FormKey.ID).OrderBy(x => x).ToArray();
+            if (!donorRefIds.SequenceEqual(baseRefIds))
+                throw new Exception("Donor-IMGS variant shifted REFR FormIDs");
+            if (chkDonor.Lights.First(l => l.EditorID == "Synth_LightOmni").PbrLuminousPowerLm != 4200u)
+                throw new Exception("Donor-IMGS variant altered omni lumens");
+        }
+
+        // Verify --lumen-scale 0.25 variant
+        var scaledOutPath = Path.Combine(dir, "SynthScaledOut.esm");
+        var scaledRes = MuseumLightBuilder.Build(sfPath, portPath, specPath, scaledOutPath, useDonorImgs: false, lumenScale: 0.25f);
+        using (var chkScaled = StarfieldMod.CreateFromBinaryOverlay(
+            scaledOutPath, release, new BinaryReadParameters { MasterFlagsLookup = MuseumLightBuilder.MasterStyles(sfKey, portKey) }))
+        {
+            var omniLm = chkScaled.Lights.First(l => l.EditorID == "Synth_LightOmni").PbrLuminousPowerLm;
+            var spotLm = chkScaled.Lights.First(l => l.EditorID == "Synth_LightSpot").PbrLuminousPowerLm;
+            if (omniLm != 1050u || spotLm != 2250u) throw new Exception($"Scaled lumens mismatch: omni={omniLm}, spot={spotLm}");
+        }
+
+        Console.WriteLine($"SELFTEST PASS: wrote {res.SizeBytes} B ({res.LightBaseCount} LIGH, {res.LightRefCount} REFR, XESP={res.XespWiredCount}, Brightness={patchedBri}, Bloom={patchedBloom}, SkyPreserved={preservedSky}, donorImgs={donorRes.UsedDonorImgs}, scaled0p25={scaledRes.LumenScale})");
         return 0;
     }
 }
@@ -979,35 +1149,58 @@ public static class MuseumLightCli
     {
         try
         {
+            static string RequireValue(string[] a, ref int idx)
+            {
+                if (idx + 1 >= a.Length)
+                    throw new RefusalException($"Missing value for {a[idx]}");
+                return a[++idx];
+            }
+
             if (args.Length > 0 && args[0] == "--selftest")
             {
                 string? wd = null;
                 for (int i = 1; i < args.Length; i++)
-                    if (args[i] == "--work-dir" && i + 1 < args.Length) wd = args[++i];
+                {
+                    if (args[i] == "--work-dir") wd = RequireValue(args, ref i);
+                    else throw new RefusalException($"Unknown --selftest argument: {args[i]}");
+                }
                 return MuseumLightSelfTest.Run(wd);
             }
 
             if (args.Length > 0 && args[0] == "build")
             {
                 string? sf = null, port = null, spec = null, outPath = null, formIds = null;
+                bool useDonorImgs = false;
+                bool seenLumenScale = false;
+                float lumenScale = 1.0f;
                 for (int i = 1; i < args.Length; i++)
                 {
-                    if (args[i] == "--starfield" && i + 1 < args.Length) sf = args[++i];
-                    else if (args[i] == "--port" && i + 1 < args.Length) port = args[++i];
-                    else if (args[i] == "--spec" && i + 1 < args.Length) spec = args[++i];
-                    else if (args[i] == "--out" && i + 1 < args.Length) outPath = args[++i];
-                    else if (args[i] == "--formids" && i + 1 < args.Length) formIds = args[++i];
+                    if (args[i] == "--starfield") sf = RequireValue(args, ref i);
+                    else if (args[i] == "--port") port = RequireValue(args, ref i);
+                    else if (args[i] == "--spec") spec = RequireValue(args, ref i);
+                    else if (args[i] == "--out") outPath = RequireValue(args, ref i);
+                    else if (args[i] == "--formids") formIds = RequireValue(args, ref i);
+                    else if (args[i] == "--use-donor-imgs") useDonorImgs = true;
+                    else if (args[i] == "--lumen-scale")
+                    {
+                        if (seenLumenScale)
+                            throw new RefusalException("Duplicate --lumen-scale argument");
+                        string rawScale = RequireValue(args, ref i);
+                        if (!float.TryParse(rawScale, NumberStyles.Float, CultureInfo.InvariantCulture, out lumenScale) || !float.IsFinite(lumenScale) || lumenScale <= 0f)
+                            throw new RefusalException($"Invalid --lumen-scale '{rawScale}': must be a finite positive float");
+                        seenLumenScale = true;
+                    }
                     else throw new RefusalException($"Unknown argument: {args[i]}");
                 }
                 if (sf == null || port == null || spec == null || outPath == null)
                     throw new RefusalException("Required: build --starfield <path> --port <path> --spec <json> --out <esm>");
 
-                var r = MuseumLightBuilder.Build(sf, port, spec, outPath, formIds);
-                Console.WriteLine($"OK wrote {r.OutputPath} ({r.SizeBytes:N0} B): LGTM={r.LgtmFormKey}, IMGS={r.ImgsFormKey}, CELL={r.TargetCellFormKey}, LIGH={r.LightBaseCount}, REFR={r.LightRefCount} (pers={r.PersistentRefCount}, temp={r.TemporaryRefCount}, disabled={r.DisabledRefCount}, xesp={r.XespWiredCount})");
+                var r = MuseumLightBuilder.Build(sf, port, spec, outPath, formIds, useDonorImgs, lumenScale);
+                Console.WriteLine($"OK wrote {r.OutputPath} ({r.SizeBytes:N0} B): LGTM={r.LgtmFormKey}, IMGS={r.ImgsFormKey} (donor={r.UsedDonorImgs}, preservedRefl={r.PreservedReflPatchCount}), lumenScale={r.LumenScale.ToString(CultureInfo.InvariantCulture)}, CELL={r.TargetCellFormKey}, LIGH={r.LightBaseCount}, REFR={r.LightRefCount} (pers={r.PersistentRefCount}, temp={r.TemporaryRefCount}, disabled={r.DisabledRefCount}, xesp={r.XespWiredCount})");
                 return 0;
             }
 
-            Console.Error.WriteLine("Usage: MuseumLight build --starfield <esm> --port <esm> --spec <json> --out <esm> [--formids <json>] | MuseumLight --selftest [--work-dir <dir>]");
+            Console.Error.WriteLine("Usage: MuseumLight build --starfield <esm> --port <esm> --spec <json> --out <esm> [--formids <json>] [--use-donor-imgs] [--lumen-scale <float>] | MuseumLight --selftest [--work-dir <dir>]");
             return 2;
         }
         catch (RefusalException ex)
