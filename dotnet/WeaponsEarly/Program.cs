@@ -102,6 +102,7 @@ public static class WeaponsEarlyWriter
     {
         [JsonPropertyName("edid_out")] public string EdidOut { get; set; } = "";
         [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+        [JsonPropertyName("full_name")] public string? FullName { get; set; }
     }
 
     public sealed class AmmoSpec
@@ -170,6 +171,20 @@ public static class WeaponsEarlyWriter
         [JsonPropertyName("gravity")] public float Gravity { get; set; } = 1.0f;
     }
 
+    public sealed class DefaultOmodRefSpec
+    {
+        [JsonPropertyName("edid_out")] public string EdidOut { get; set; } = "";
+    }
+
+    public sealed class OwnedZoomSpec
+    {
+        [JsonPropertyName("edid_out")] public string EdidOut { get; set; } = "";
+        [JsonPropertyName("donor_zoom_form_id")] public string DonorZoomFormId { get; set; } = "";
+        [JsonPropertyName("camera_offset")] public float[] CameraOffset { get; set; } = Array.Empty<float>();
+        [JsonPropertyName("fov_mult")] public float FovMult { get; set; } = 0f;
+        [JsonPropertyName("overlay")] public byte Overlay { get; set; } = 0;
+    }
+
     public sealed class WeaponSpec
     {
         [JsonPropertyName("config_key")] public string ConfigKey { get; set; } = "";
@@ -183,9 +198,11 @@ public static class WeaponsEarlyWriter
         [JsonPropertyName("ammo_edid_out")] public string AmmoEdidOut { get; set; } = "";
         [JsonPropertyName("ma_keyword_edid")] public string MaKeywordEdid { get; set; } = "";
         [JsonPropertyName("attach_point_edids")] public List<string> AttachPointEdids { get; set; } = new();
+        [JsonPropertyName("default_omods")] public List<DefaultOmodRefSpec>? DefaultOmods { get; set; }
         [JsonPropertyName("base_dnam")] public BaseDnamSpec BaseDnam { get; set; } = new();
         [JsonPropertyName("effective")] public EffectiveStats Effective { get; set; } = new();
         [JsonPropertyName("aim_override")] public AimOverrideSpec? AimOverride { get; set; }
+        [JsonPropertyName("owned_zoom")] public OwnedZoomSpec? OwnedZoom { get; set; }
         [JsonPropertyName("charge")] public ChargeSpec? Charge { get; set; }
         [JsonPropertyName("explosion")] public ExplSpec? Explosion { get; set; }
         [JsonPropertyName("projectile")] public ProjSpec? Projectile { get; set; }
@@ -352,6 +369,46 @@ public static class WeaponsEarlyWriter
 
     static string NormModel(string? p) => (p ?? string.Empty).Trim().Replace('/', '\\').TrimStart('\\');
 
+    static string DeriveAttachPointDisplayName(string edid)
+    {
+        var idx = edid.IndexOf("_ap_", StringComparison.OrdinalIgnoreCase);
+        var suffix = idx >= 0
+            ? edid[(idx + 4)..]
+            : (edid.StartsWith("ap_", StringComparison.OrdinalIgnoreCase) ? edid[3..] : edid);
+        foreach (var prefix in new[] { "gun_", "melee_", "weapon_" })
+        {
+            if (suffix.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                suffix = suffix[prefix.Length..];
+                break;
+            }
+        }
+        return suffix.ToLowerInvariant() switch
+        {
+            "receiver" => "Receiver",
+            "capacitor" => "Capacitor",
+            "barrel" => "Barrel",
+            "grip" => "Grip and Stock",
+            "stock" => "Stock",
+            "muzzle" => "Muzzle",
+            "mag" or "magazine" => "Magazine",
+            "scope" or "optic" => "Optic",
+            "sights" => "Sights",
+            "casing" => "Casing",
+            "meleemod" => "Upgrade",
+            "meleelogo" => "Logo",
+            "material" => "Material",
+            "universaloffset_range" => "Range Offset",
+            "flashfar" => "Muzzle Flash (Far)",
+            "flashmid" => "Muzzle Flash (Mid)",
+            "flashshort" => "Muzzle Flash (Short)",
+            _ => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(suffix.Replace('_', ' ').Trim()),
+        };
+    }
+
+    static string ExpectedAttachPointName(KeywordSpec ks) =>
+        !string.IsNullOrWhiteSpace(ks.FullName) ? ks.FullName.Trim() : DeriveAttachPointDisplayName(ks.EdidOut);
+
     public static int Build(string sfPath, string specPath, string outDir)
     {
         RefuseUnsafeOutDir(outDir);
@@ -401,7 +458,7 @@ public static class WeaponsEarlyWriter
         uint nextId = 0x000800;
         FormKey Own() => new(PluginKey, nextId++);
 
-        // 1. Keywords (ap_* and ma_*)
+        // 1. Keywords (ap_* typed as AttachPoint with FULL slot title; ma_* untyped with no FULL)
         var kwMap = new Dictionary<string, FormKey>(StringComparer.OrdinalIgnoreCase);
         foreach (var ks in spec.Keywords)
         {
@@ -410,6 +467,11 @@ public static class WeaponsEarlyWriter
             {
                 EditorID = ks.EdidOut,
             };
+            if (string.Equals(ks.Kind, "ap", StringComparison.OrdinalIgnoreCase))
+            {
+                kw.Type = Keyword.TypeEnum.AttachPoint;
+                kw.Name = ExpectedAttachPointName(ks);
+            }
             mod.Keywords.Add(kw);
             kwMap[ks.EdidOut] = fk;
         }
@@ -481,6 +543,7 @@ public static class WeaponsEarlyWriter
 
         // 4. Weapons
         var weapMap = new Dictionary<string, FormKey>(StringComparer.OrdinalIgnoreCase);
+        var weapObjMap = new Dictionary<string, Weapon>(StringComparer.OrdinalIgnoreCase);
         foreach (var ws in spec.Weapons)
         {
             if (!sfWeapsByEdid.TryGetValue(ws.SfDonorEdid, out var donorWeap))
@@ -497,11 +560,20 @@ public static class WeaponsEarlyWriter
             w.InstanceNaming.SetToNull();
             w.EmbeddedWeaponMod.SetToNull();
 
-            w.AttachParentSlots = new ExtendedList<IFormLinkGetter<IKeywordGetter>>();
-            foreach (var apEd in ws.AttachPointEdids)
+            if (ws.AttachPointEdids.Count == 0)
             {
-                if (kwMap.TryGetValue(apEd, out var apFk))
-                    w.AttachParentSlots.Add(apFk);
+                w.AttachParentSlots = null;
+            }
+            else
+            {
+                w.AttachParentSlots = new ExtendedList<IFormLinkGetter<IKeywordGetter>>();
+                foreach (var apEd in ws.AttachPointEdids)
+                {
+                    if (kwMap.TryGetValue(apEd, out var apFk))
+                        w.AttachParentSlots.Add(apFk);
+                }
+                if (w.AttachParentSlots.Count == 0)
+                    w.AttachParentSlots = null;
             }
 
             if (!string.IsNullOrEmpty(ws.AmmoEdidOut) && ammoMap.TryGetValue(ws.AmmoEdidOut, out var ammoFk))
@@ -613,10 +685,12 @@ public static class WeaponsEarlyWriter
 
             mod.Weapons.Add(w);
             weapMap[ws.EdidOut] = wfk;
+            weapObjMap[ws.EdidOut] = w;
         }
 
         // 5. WeaponModification (OMOD) attachments
         var omodMap = new Dictionary<string, FormKey>(StringComparer.OrdinalIgnoreCase);
+        var omodApMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var os in spec.Omods)
         {
             var ofk = Own();
@@ -658,6 +732,7 @@ public static class WeaponsEarlyWriter
 
             mod.ObjectModifications.Add(om);
             omodMap[os.EdidOut] = ofk;
+            omodApMap[os.EdidOut] = os.AttachPointEdid;
         }
 
         // 6. ConstructibleObject (COBJ) Weapons Workbench attachment recipes
@@ -748,6 +823,76 @@ public static class WeaponsEarlyWriter
             lvliMap[ls.EdidOut] = lfk;
         }
 
+        // 8. Post-LVLI finalization (FormID-invariant for Steps 1..7):
+        //    (a) Populate Default OBTS ObjectTemplate on every WEAP with non-empty APPR.
+        //    (b) Allocate plugin-owned iron-sight ZOOM records AFTER Step 7 so all prior FormIDs stay invariant.
+        foreach (var ws in spec.Weapons)
+        {
+            var w = weapObjMap[ws.EdidOut];
+            if (w.AttachParentSlots == null || w.AttachParentSlots.Count == 0)
+            {
+                w.ObjectTemplates = null;
+                continue;
+            }
+            var apSet = new HashSet<string>(ws.AttachPointEdids, StringComparer.OrdinalIgnoreCase);
+            var tpl = new ObjectTemplate<Weapon.Property>
+            {
+                Name = "Default",
+                Default = true,
+                IsEditorOnly = true,
+                AddonIndex = -1,
+            };
+            if (ws.DefaultOmods != null)
+            {
+                var seenOmods = new HashSet<FormKey>();
+                foreach (var dref in ws.DefaultOmods)
+                {
+                    if (string.IsNullOrWhiteSpace(dref.EdidOut)) continue;
+                    if (!omodMap.TryGetValue(dref.EdidOut, out var ofk))
+                        throw new Refusal($"WEAP {ws.EdidOut} default_omods references unknown OMOD '{dref.EdidOut}'");
+                    if (!omodApMap.TryGetValue(dref.EdidOut, out var oAp) || !apSet.Contains(oAp)) continue;
+                    if (!seenOmods.Add(ofk)) continue;
+                    tpl.Includes.Add(new ObjectTemplateInclude
+                    {
+                        Mod = new FormLink<IAObjectModificationGetter>(ofk),
+                        AttachPointIndex = 0,
+                        Optional = false,
+                        DontUseAll = true,
+                    });
+                }
+            }
+            w.ObjectTemplates = new ExtendedList<ObjectTemplate<Weapon.Property>> { tpl };
+        }
+
+        var sfZoomsByFk = sf.Zooms.ToDictionary(z => z.FormKey);
+        foreach (var ws in spec.Weapons)
+        {
+            if (ws.OwnedZoom == null) continue;
+            var oz = ws.OwnedZoom;
+            if (string.IsNullOrWhiteSpace(oz.EdidOut))
+                throw new Refusal($"WEAP {ws.EdidOut} owned_zoom missing edid_out");
+            if (oz.CameraOffset == null || oz.CameraOffset.Length != 3)
+                throw new Refusal($"WEAP {ws.EdidOut} owned_zoom requires 3-element camera_offset");
+            if (!float.IsFinite(oz.CameraOffset[0]) || !float.IsFinite(oz.CameraOffset[1]) ||
+                !float.IsFinite(oz.CameraOffset[2]) || !float.IsFinite(oz.FovMult))
+                throw new Refusal($"WEAP {ws.EdidOut} owned_zoom contains non-finite camera_offset or fov_mult");
+            var targetWeap = weapObjMap[ws.EdidOut];
+            if (oz.Overlay == 0 && (targetWeap.HasScope || targetWeap.NonPlayable))
+                throw new Refusal($"WEAP {ws.EdidOut} cannot attach iron-sight owned_zoom when HasScope={targetWeap.HasScope} or NonPlayable={targetWeap.NonPlayable}");
+            var donorZoomFk = new FormKey(SfEsm, ParseHexFormId(oz.DonorZoomFormId, $"{ws.EdidOut}.owned_zoom.donor_zoom_form_id"));
+            if (!sfZoomsByFk.TryGetValue(donorZoomFk, out var donorZoom))
+                throw new Refusal($"Starfield.esm missing donor ZOOM {donorZoomFk} for {ws.EdidOut}");
+            var zfk = Own();
+            var zm = (Zoom)donorZoom.Duplicate(zfk);
+            zm.EditorID = oz.EdidOut;
+            zm.ImagespaceModifier.SetToNull();
+            zm.CameraOffset = new P3Float(oz.CameraOffset[0], oz.CameraOffset[1], oz.CameraOffset[2]);
+            zm.FovMult = oz.FovMult;
+            zm.Overlay = (Zoom.OverlayType)oz.Overlay;
+            mod.Zooms.Add(zm);
+            targetWeap.AimDownSightTemplate.SetTo(zfk);
+        }
+
         mod.ModHeader.Stats.NextFormID = nextId;
         if (!mod.ModHeader.MasterReferences.Any(m => m.Master == SfEsm))
             mod.ModHeader.MasterReferences.Add(new MasterReference { Master = SfEsm });
@@ -766,7 +911,7 @@ public static class WeaponsEarlyWriter
         Console.WriteLine(
             $"wrote {outPath} ({new FileInfo(outPath).Length:N0} bytes): " +
             $"WEAP={mod.Weapons.Count}, AMMO={mod.Ammunitions.Count}, OMOD={mod.ObjectModifications.Count}, " +
-            $"COBJ={mod.ConstructibleObjects.Count}, LVLI={mod.LeveledItems.Count}, KYWD={mod.Keywords.Count}");
+            $"COBJ={mod.ConstructibleObjects.Count}, LVLI={mod.LeveledItems.Count}, KYWD={mod.Keywords.Count}, ZOOM={mod.Zooms.Count}");
         return 0;
     }
 
@@ -791,6 +936,8 @@ public static class WeaponsEarlyWriter
                 throw new Refusal($"foreign override record prohibited in FO4SFWeaponsEarly.esm: {rec.FormKey} ({rec.EditorID})");
         }
 
+        if (mod.Keywords.Count != spec.Keywords.Count)
+            throw new Refusal($"KYWD count mismatch: expected {spec.Keywords.Count}, got {mod.Keywords.Count}");
         if (mod.Ammunitions.Count != spec.Ammos.Count)
             throw new Refusal($"AMMO count mismatch: expected {spec.Ammos.Count}, got {mod.Ammunitions.Count}");
         if (mod.Weapons.Count != spec.Weapons.Count)
@@ -801,6 +948,31 @@ public static class WeaponsEarlyWriter
             throw new Refusal($"COBJ count mismatch: expected {spec.Cobjs.Count}, got {mod.ConstructibleObjects.Count}");
         if (mod.LeveledItems.Count != spec.Lvlis.Count)
             throw new Refusal($"LVLI count mismatch: expected {spec.Lvlis.Count}, got {mod.LeveledItems.Count}");
+        int wantZoomCount = spec.Weapons.Count(ws => ws.OwnedZoom != null);
+        if (mod.Zooms.Count != wantZoomCount)
+            throw new Refusal($"ZOOM count mismatch: expected {wantZoomCount}, got {mod.Zooms.Count}");
+
+        var kwsByEdid = mod.Keywords.ToDictionary(k => k.EditorID ?? "", StringComparer.OrdinalIgnoreCase);
+        foreach (var ks in spec.Keywords)
+        {
+            if (!kwsByEdid.TryGetValue(ks.EdidOut, out var kw))
+                throw new Refusal($"missing KYWD {ks.EdidOut}");
+            if (string.Equals(ks.Kind, "ap", StringComparison.OrdinalIgnoreCase))
+            {
+                var wantName = ExpectedAttachPointName(ks);
+                if (kw.Type != Keyword.TypeEnum.AttachPoint)
+                    throw new Refusal($"KYWD {ks.EdidOut} missing AttachPoint type (TNAM=2)");
+                if (!string.Equals(kw.Name?.String, wantName, StringComparison.Ordinal))
+                    throw new Refusal($"KYWD {ks.EdidOut} FULL '{kw.Name?.String ?? "<null>"}' != '{wantName}'");
+            }
+            else
+            {
+                if (kw.Type.HasValue)
+                    throw new Refusal($"ma KYWD {ks.EdidOut} must remain untyped, got {kw.Type}");
+                if (!string.IsNullOrEmpty(kw.Name?.String))
+                    throw new Refusal($"ma KYWD {ks.EdidOut} must not carry FULL '{kw.Name?.String}'");
+            }
+        }
 
         var ammosByEdid = mod.Ammunitions.ToDictionary(a => a.EditorID ?? "", StringComparer.OrdinalIgnoreCase);
         foreach (var aSpec in spec.Ammos)
@@ -812,6 +984,12 @@ public static class WeaponsEarlyWriter
             if (!string.Equals(NormModel(am.Model?.File?.GivenPath), NormModel(aSpec.Model), StringComparison.OrdinalIgnoreCase))
                 throw new Refusal($"AMMO {aSpec.EdidOut} model mismatch");
         }
+
+        var omodsByEdid = mod.ObjectModifications
+            .OfType<IWeaponModificationGetter>()
+            .ToDictionary(o => o.EditorID ?? "", StringComparer.OrdinalIgnoreCase);
+        var specOmodAp = spec.Omods.ToDictionary(o => o.EdidOut, o => o.AttachPointEdid, StringComparer.OrdinalIgnoreCase);
+        var zoomsByFk = mod.Zooms.ToDictionary(z => z.FormKey);
 
         var weapsByEdid = mod.Weapons.ToDictionary(w => w.EditorID ?? "", StringComparer.OrdinalIgnoreCase);
         foreach (var ws in spec.Weapons)
@@ -833,14 +1011,67 @@ public static class WeaponsEarlyWriter
             if (!string.Equals(NormModel(w.Model?.File?.GivenPath), NormModel(ws.Model), StringComparison.OrdinalIgnoreCase))
                 throw new Refusal($"WEAP {ws.EdidOut} model mismatch");
 
+            if (ws.AttachPointEdids.Count == 0)
+            {
+                if (w.AttachParentSlots != null)
+                    throw new Refusal($"WEAP {ws.EdidOut} has bogus APPR subrecord (count={w.AttachParentSlots.Count}) when AttachPointEdids is empty");
+                if (w.ObjectTemplates != null && w.ObjectTemplates.Count > 0)
+                    throw new Refusal($"WEAP {ws.EdidOut} must not carry OBTS when AttachPointEdids is empty");
+            }
+            else
+            {
+                if (w.AttachParentSlots == null || w.AttachParentSlots.Count == 0)
+                    throw new Refusal($"WEAP {ws.EdidOut} missing APPR attach points");
+                var defTpl = w.ObjectTemplates?.FirstOrDefault(t => t.Default);
+                if (defTpl == null)
+                    throw new Refusal($"WEAP {ws.EdidOut} missing Default OBTS ObjectTemplate");
+                var apSet = new HashSet<string>(ws.AttachPointEdids, StringComparer.OrdinalIgnoreCase);
+                var wantDefaultFks = new HashSet<FormKey>();
+                if (ws.DefaultOmods != null)
+                {
+                    foreach (var dref in ws.DefaultOmods)
+                    {
+                        if (string.IsNullOrWhiteSpace(dref.EdidOut)) continue;
+                        if (!omodsByEdid.TryGetValue(dref.EdidOut, out var om))
+                            throw new Refusal($"WEAP {ws.EdidOut} default_omods references unknown OMOD '{dref.EdidOut}'");
+                        if (specOmodAp.TryGetValue(dref.EdidOut, out var oAp) && apSet.Contains(oAp))
+                            wantDefaultFks.Add(om.FormKey);
+                    }
+                }
+                var gotDefaultFks = defTpl.Includes.Select(i => i.Mod.FormKey).ToHashSet();
+                foreach (var wantFk in wantDefaultFks)
+                {
+                    if (!gotDefaultFks.Contains(wantFk))
+                        throw new Refusal($"WEAP {ws.EdidOut} Default OBTS missing required OMOD {wantFk}");
+                }
+            }
+
+            if (ws.OwnedZoom != null)
+            {
+                var oz = ws.OwnedZoom;
+                var zfk = w.AimDownSightTemplate.FormKey;
+                if (zfk.ModKey != PluginKey || !zoomsByFk.TryGetValue(zfk, out var zm))
+                    throw new Refusal($"WEAP {ws.EdidOut} AimDownSightTemplate {zfk} is not an owned ZOOM");
+                if (!string.Equals(zm.EditorID, oz.EdidOut, StringComparison.Ordinal))
+                    throw new Refusal($"WEAP {ws.EdidOut} owned ZOOM EDID '{zm.EditorID}' != '{oz.EdidOut}'");
+                if (!zm.ImagespaceModifier.IsNull)
+                    throw new Refusal($"WEAP {ws.EdidOut} owned ZOOM has non-null ImagespaceModifier");
+                if (Math.Abs(zm.FovMult - oz.FovMult) > 1e-4f || zm.Overlay != (Zoom.OverlayType)oz.Overlay)
+                    throw new Refusal($"WEAP {ws.EdidOut} owned ZOOM FovMult/Overlay mismatch ({zm.FovMult}/{zm.Overlay})");
+                if (Math.Abs(zm.CameraOffset.X - oz.CameraOffset[0]) > 1e-4f ||
+                    Math.Abs(zm.CameraOffset.Y - oz.CameraOffset[1]) > 1e-4f ||
+                    Math.Abs(zm.CameraOffset.Z - oz.CameraOffset[2]) > 1e-4f)
+                    throw new Refusal($"WEAP {ws.EdidOut} owned ZOOM CameraOffset {zm.CameraOffset} mismatch");
+            }
+            else if (ws.AimOverride != null && !string.IsNullOrWhiteSpace(ws.AimOverride.ZoomFormId))
+            {
+                var wantZoom = new FormKey(SfEsm, ParseHexFormId(ws.AimOverride.ZoomFormId, $"{ws.EdidOut}.aim_override.zoom_form_id"));
+                if (w.AimDownSightTemplate.FormKey != wantZoom)
+                    throw new Refusal($"WEAP {ws.EdidOut} ZOOM mismatch ({w.AimDownSightTemplate.FormKey} vs {wantZoom})");
+            }
+
             if (ws.AimOverride != null)
             {
-                if (!string.IsNullOrWhiteSpace(ws.AimOverride.ZoomFormId))
-                {
-                    var wantZoom = new FormKey(SfEsm, ParseHexFormId(ws.AimOverride.ZoomFormId, $"{ws.EdidOut}.aim_override.zoom_form_id"));
-                    if (w.AimDownSightTemplate.FormKey != wantZoom)
-                        throw new Refusal($"WEAP {ws.EdidOut} ZOOM mismatch ({w.AimDownSightTemplate.FormKey} vs {wantZoom})");
-                }
                 if (!string.IsNullOrWhiteSpace(ws.AimOverride.AmdlFormId))
                 {
                     var wantAmdl = new FormKey(SfEsm, ParseHexFormId(ws.AimOverride.AmdlFormId, $"{ws.EdidOut}.aim_override.amdl_form_id"));
@@ -864,9 +1095,6 @@ public static class WeaponsEarlyWriter
             }
         }
 
-        var omodsByEdid = mod.ObjectModifications
-            .OfType<IWeaponModificationGetter>()
-            .ToDictionary(o => o.EditorID ?? "", StringComparer.OrdinalIgnoreCase);
         foreach (var os in spec.Omods)
         {
             if (!omodsByEdid.TryGetValue(os.EdidOut, out var om))
@@ -891,7 +1119,7 @@ public static class WeaponsEarlyWriter
 
         Console.WriteLine(
             $"FO4SFWeaponsEarly.esm check: ok (WEAP={mod.Weapons.Count}, AMMO={mod.Ammunitions.Count}, " +
-            $"OMOD={mod.ObjectModifications.Count}, COBJ={mod.ConstructibleObjects.Count}, LVLI={mod.LeveledItems.Count})");
+            $"OMOD={mod.ObjectModifications.Count}, COBJ={mod.ConstructibleObjects.Count}, LVLI={mod.LeveledItems.Count}, ZOOM={mod.Zooms.Count})");
         return 0;
     }
 
@@ -914,6 +1142,13 @@ public static class WeaponsEarlyWriter
         sf.Explosions.Add(new Explosion(new FormKey(SfEsm, 0x0E574F), StarfieldRelease.Starfield) { EditorID = "FragGrenadeExplosion" });
         sf.Projectiles.Add(new Projectile(new FormKey(SfEsm, 0x0E574E), StarfieldRelease.Starfield) { EditorID = "FragGrenadeProjectile" });
         sf.Ammunitions.Add(new Ammunition(new FormKey(SfEsm, 0x2B5598), StarfieldRelease.Starfield) { EditorID = "Ammo45Caliber" });
+        sf.Zooms.Add(new Zoom(new FormKey(SfEsm, 0x001954DA), StarfieldRelease.Starfield)
+        {
+            EditorID = "ZM_SynDonor_IronSights",
+            CameraOffset = new P3Float(0f, 0f, 0.03f),
+            FovMult = 0f,
+            Overlay = Zoom.OverlayType.Default,
+        });
         var donorWeap = new Weapon(new FormKey(SfEsm, 0x24561C), StarfieldRelease.Starfield)
         {
             EditorID = "XM2311",
@@ -930,7 +1165,7 @@ public static class WeaponsEarlyWriter
             Keywords = new List<KeywordSpec>
             {
                 new() { EdidOut = "FO4_WE_ma_TestRifle", Kind = "ma" },
-                new() { EdidOut = "FO4_WE_ap_gun_receiver", Kind = "ap" },
+                new() { EdidOut = "FO4_WE_ap_gun_receiver", Kind = "ap", FullName = "Receiver" },
             },
             Ammos = new List<AmmoSpec>
             {
@@ -950,13 +1185,33 @@ public static class WeaponsEarlyWriter
                     AmmoEdidOut = "FO4_WE_AmmoTest",
                     MaKeywordEdid = "FO4_WE_ma_TestRifle",
                     AttachPointEdids = new List<string> { "FO4_WE_ap_gun_receiver" },
+                    DefaultOmods = new List<DefaultOmodRefSpec> { new() { EdidOut = "FO4_WE_mod_TestReceiver_Base" } },
                     Effective = new EffectiveStats { PhysicalDamage = 15f, Capacity = 2, Weight = 3.2f, Value = 40, AttackDelaySec = 0.5f, ApCost = 25f, MinRangeM = 10f, MaxRangeM = 30f },
                     AimOverride = new AimOverrideSpec { ZoomFormId = "0x001954DA", AmdlFormId = "0x001954D9", HasScope = false, SightedTransitionSec = 0.26f },
+                    OwnedZoom = new OwnedZoomSpec { EdidOut = "FO4_WE_ZM_TestRifle", DonorZoomFormId = "0x001954DA", CameraOffset = new[] { 0f, 0f, -0.015f }, FovMult = 0f, Overlay = 0 },
                     Charge = new ChargeSpec { FullPowerSec = 0.85f, MinPowerPerShot = 0.30f, CritBonus = 2.0f, HoldInput = true, ChargingAttack = true },
+                },
+                new()
+                {
+                    ConfigKey = "testthrown",
+                    EdidOut = "FO4_WE_TestThrown",
+                    DisplayName = "Test Thrown",
+                    Model = @"fo4sf\weapons\test\thrown.nif",
+                    SfDonorEdid = "XM2311",
+                    SfImpactKind = "explosive",
+                    AttachPointEdids = new List<string>(),
+                    Effective = new EffectiveStats { PhysicalDamage = 1f, Capacity = 0, Weight = 0.5f, Value = 10, AttackDelaySec = 0.5f, ApCost = 10f, MinRangeM = 5f, MaxRangeM = 20f },
                 }
             },
             Omods = new List<OmodSpec>
             {
+                new()
+                {
+                    EdidOut = "FO4_WE_mod_TestReceiver_Base",
+                    FullName = "Standard Receiver",
+                    AttachPointEdid = "FO4_WE_ap_gun_receiver",
+                    TargetMaEdids = new List<string> { "FO4_WE_ma_TestRifle" },
+                },
                 new()
                 {
                     EdidOut = "FO4_WE_mod_TestReceiver_Plus1",
@@ -986,6 +1241,15 @@ public static class WeaponsEarlyWriter
         var builtEsm = Path.Combine(outDir, "FO4SFWeaponsEarly.esm");
         Check(builtEsm, sfPath, specPath);
 
+        // Verify Step 8 ZOOM is allocated strictly AFTER Step 7 LVLI (FormID invariance)
+        using (var checkMod = OpenMod(builtEsm))
+        {
+            var maxLvliId = checkMod.LeveledItems.Max(l => l.FormKey.ID);
+            var minZoomId = checkMod.Zooms.Min(z => z.FormKey.ID);
+            if (minZoomId <= maxLvliId)
+                throw new Refusal($"owned ZOOM FormID 0x{minZoomId:X} was not allocated after LVLI 0x{maxLvliId:X}");
+        }
+
         // Byte-identical determinism check
         var outDir2 = Path.Combine(scratchDir, "built2");
         Build(sfPath, specPath, outDir2);
@@ -999,7 +1263,12 @@ public static class WeaponsEarlyWriter
             ("HasScope regression", m => m.Weapons.First().HasScope = true),
             ("wrong capacity", m => m.Weapons.First().AmmoCapacity = 3),
             ("cleared charge flag", m => m.Weapons.First().ChargingAttack = false),
-            ("cleared omod capacity prop", m => m.ObjectModifications.Records.OfType<WeaponModification>().First().Properties.Clear()),
+            ("cleared omod capacity prop", m => m.ObjectModifications.Records.OfType<WeaponModification>().Last().Properties.Clear()),
+            ("untyped ap keyword", m => m.Keywords.First(k => k.EditorID == "FO4_WE_ap_gun_receiver").Type = null),
+            ("missing default obts", m => m.Weapons.First().ObjectTemplates = null),
+            ("bogus empty appr", m => m.Weapons.First(w => w.EditorID == "FO4_WE_TestThrown").AttachParentSlots = new ExtendedList<IFormLinkGetter<IKeywordGetter>>()),
+            ("wrong zoom camZ", m => m.Zooms.First().CameraOffset = new P3Float(0f, 0f, 0.03f)),
+            ("nonzero zoom overlay", m => m.Zooms.First().Overlay = Zoom.OverlayType.MilDot),
         })
         {
             var styles = new Cache<IModMasterStyledGetter, ModKey>(x => x.ModKey);

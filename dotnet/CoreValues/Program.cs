@@ -31,8 +31,8 @@
 //     0x8B0..0x8D6 Rows 6-20 AMMO, EXPL, PROJ, Laser Ash / Plasma Goo (GooPile01 / CritPlasma / CritLaser), WEAP
 //
 // usage:
-//   CoreValues build <Starfield.esm> <out dir> [--json <core_values.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
-//   CoreValues check <FO4SFCoreValues.esm> <Starfield.esm> [--json <core_values.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
+//   CoreValues build <Starfield.esm> <out dir> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
+//   CoreValues check <FO4SFCoreValues.esm> <Starfield.esm> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
 //   CoreValues fixture <out dir>
 //   CoreValues selftest <scratch dir>
 
@@ -49,6 +49,7 @@ try
 {
     var rest = args.ToList();
     string? jsonPath = null;
+    string? sightZoomsPath = null;
     int radsRule = 0;
     int hardcore = 0;
     int testMode = 0;
@@ -76,6 +77,7 @@ try
     }
 
     OptStr("--json", ref jsonPath);
+    OptStr("--sight-zooms", ref sightZoomsPath);
     OptInt("--default-rads-rule", ref radsRule);
     OptInt("--default-hardcore", ref hardcore);
     OptInt("--test-mode", ref testMode);
@@ -83,7 +85,7 @@ try
     OptInt("--fo4-10mm", ref fo410mm);
     OptInt("--fo4-p5-weapons", ref fo4P5Weapons);
     OptInt("--fo4-arsenal", ref fo4Arsenal);
-    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal);
+    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal, sightZoomsPath);
 
     if (rest.Count == 3 && rest[0] == "build") return CoreValuesWriter.Build(rest[1], rest[2], opts);
     if (rest.Count == 3 && rest[0] == "check") return CoreValuesWriter.Check(rest[1], rest[2], opts);
@@ -103,7 +105,9 @@ return 2;
 public static class CoreValuesWriter
 {
     public class Refusal(string m) : Exception(m);
-    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1);
+    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1, string? SightZoomsPath = null);
+    public record SightZoomSpec(uint Id, string Edid, uint WeaponId, uint DonorZoomId, P3Float CameraOffset, float FovMult, byte Overlay);
+    public const uint MinOwnedZoomId = 0x0008E0;
     public record RecordSpec(
         uint Id, string Type, string Edid, string Name, string Abbr, string Desc,
         float Default, float Min, float Max, string[] Flags, string[] Items, string Effect, bool Constant = false);
@@ -569,6 +573,51 @@ public static class CoreValuesWriter
         throw new Refusal("cannot locate src/fo4sf/core/core_values.json; pass --json <path>");
     }
 
+    static uint ParseHexId(string text, string label)
+    {
+        var s = text.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
+        if (!uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint val))
+            throw new Refusal($"invalid hex FormID '{text}' in {label}");
+        return val;
+    }
+
+    public static List<SightZoomSpec> LoadSightZooms(string? path)
+    {
+        var list = new List<SightZoomSpec>();
+        if (string.IsNullOrWhiteSpace(path)) return list;
+        if (!File.Exists(path)) throw new Refusal($"missing sight-zooms json: {path}");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        if (!doc.RootElement.TryGetProperty("zooms", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            throw new Refusal($"sight-zooms json missing 'zooms' array: {path}");
+        var seenIds = new HashSet<uint>();
+        var seenEdids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenWeaps = new HashSet<uint>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            uint id = ParseHexId(el.GetProperty("id").GetString()!, "zooms[].id");
+            if (id < MinOwnedZoomId)
+                throw new Refusal($"owned ZOOM FormID 0x{id:X6} must be >= 0x{MinOwnedZoomId:X6} to avoid collisions");
+            string edid = el.GetProperty("edid").GetString() ?? "";
+            if (string.IsNullOrWhiteSpace(edid)) throw new Refusal($"owned ZOOM 0x{id:X6} missing edid");
+            uint weapId = ParseHexId(el.GetProperty("weapon_id").GetString()!, $"{edid}.weapon_id");
+            uint donorId = ParseHexId(el.GetProperty("donor_zoom_id").GetString()!, $"{edid}.donor_zoom_id");
+            var camEl = el.GetProperty("camera_offset");
+            if (camEl.ValueKind != JsonValueKind.Array || camEl.GetArrayLength() != 3)
+                throw new Refusal($"owned ZOOM {edid} camera_offset must be 3 floats");
+            var cam = new P3Float(camEl[0].GetSingle(), camEl[1].GetSingle(), camEl[2].GetSingle());
+            float fov = el.TryGetProperty("fov_mult", out var fEl) ? fEl.GetSingle() : 0f;
+            if (!float.IsFinite(cam.X) || !float.IsFinite(cam.Y) || !float.IsFinite(cam.Z) || !float.IsFinite(fov))
+                throw new Refusal($"owned ZOOM {edid} contains non-finite camera_offset or fov_mult");
+            byte ovl = el.TryGetProperty("overlay", out var oEl) ? oEl.GetByte() : (byte)0;
+            if (!seenIds.Add(id)) throw new Refusal($"duplicate owned ZOOM FormID 0x{id:X6}");
+            if (!seenEdids.Add(edid)) throw new Refusal($"duplicate owned ZOOM EditorID '{edid}'");
+            if (!seenWeaps.Add(weapId)) throw new Refusal($"duplicate weapon_id 0x{weapId:X6} in sight-zooms");
+            list.Add(new SightZoomSpec(id, edid, weapId, donorId, cam, fov, ovl));
+        }
+        return list;
+    }
+
     public static (ModKey PluginKey, uint NextFormId, List<RecordSpec> Specs) LoadSchema(string jsonPath)
     {
         if (!File.Exists(jsonPath)) throw new Refusal($"missing schema json: {jsonPath}");
@@ -936,7 +985,7 @@ public static class CoreValuesWriter
                 };
                 weap.Model = new Model { File = Fo410mmPistolModel, LightLayer = 1 };
                 weap.FirstPersonModel = new FirstPersonModel { File = Fo410mmPistolModel, LightLayer = 1 };
-                weap.AttachParentSlots?.Clear();
+                weap.AttachParentSlots = null;
                 weap.ObjectTemplates?.Clear();
                 weap.ObjectTemplates = null;
                 weap.InstanceNaming.SetToNull();
@@ -989,7 +1038,7 @@ public static class CoreValuesWriter
                     };
                     baton.Model = new Model { File = Fo4WeapBatonModel, LightLayer = 1 };
                     baton.FirstPersonModel = new FirstPersonModel { File = Fo4WeapBatonModel, LightLayer = 1 };
-                    baton.AttachParentSlots?.Clear();
+                    baton.AttachParentSlots = null;
                     baton.ObjectTemplates?.Clear();
                     baton.ObjectTemplates = null;
                     baton.InstanceNaming.SetToNull();
@@ -1058,7 +1107,7 @@ public static class CoreValuesWriter
                         };
                         lm.Model = new Model { File = Fo4WeapLaserMusketModel, LightLayer = 1 };
                         lm.FirstPersonModel = new FirstPersonModel { File = Fo4WeapLaserMusketModel, LightLayer = 1 };
-                        lm.AttachParentSlots?.Clear();
+                        lm.AttachParentSlots = null;
                         lm.ObjectTemplates?.Clear();
                         lm.ObjectTemplates = null;
                         lm.InstanceNaming.SetToNull();
@@ -1133,7 +1182,7 @@ public static class CoreValuesWriter
                     };
                     mg.Model = new Model { File = Fo4WeapMinigunModel, LightLayer = 1 };
                     mg.FirstPersonModel = new FirstPersonModel { File = Fo4WeapMinigunModel, LightLayer = 1 };
-                    mg.AttachParentSlots?.Clear();
+                    mg.AttachParentSlots = null;
                     mg.ObjectTemplates?.Clear();
                     mg.ObjectTemplates = null;
                     mg.InstanceNaming.SetToNull();
@@ -1292,7 +1341,7 @@ public static class CoreValuesWriter
                                 w.Model = null;
                                 w.FirstPersonModel = null;
                             }
-                            w.AttachParentSlots?.Clear();
+                            w.AttachParentSlots = null;
                             w.ObjectTemplates?.Clear();
                             w.ObjectTemplates = null;
                             w.InstanceNaming.SetToNull();
@@ -1333,6 +1382,35 @@ public static class CoreValuesWriter
             }
         }
 
+        // Pass 5 (C2 — FormID-invariant trailing owned iron-sight ZOOMs >= 0x0008E0)
+        var sightZooms = LoadSightZooms(opts.SightZoomsPath);
+        if (sightZooms.Count > 0)
+        {
+            var sfZoomsByFk = sf.Zooms.ToDictionary(z => z.FormKey);
+            var modWeapsById = mod.Weapons.ToDictionary(w => w.FormKey.ID);
+            foreach (var zs in sightZooms)
+            {
+                if (!modWeapsById.TryGetValue(zs.WeaponId, out var targetWeap))
+                    throw new Refusal($"sight-zooms target WEAP 0x{zs.WeaponId:X6} ({zs.Edid}) not present in built CoreValues");
+                if (zs.Overlay == 0 && (targetWeap.HasScope || targetWeap.NonPlayable || targetWeap.MajorFlags.HasFlag(Weapon.MajorFlag.NonPlayable)))
+                    throw new Refusal($"sight-zooms target WEAP 0x{zs.WeaponId:X6} ({zs.Edid}) is scoped or non-playable");
+                var donorFk = new FormKey(SfEsm, zs.DonorZoomId);
+                if (!sfZoomsByFk.TryGetValue(donorFk, out var donorZoom))
+                    throw new Refusal($"Starfield.esm missing donor ZOOM {donorFk} for {zs.Edid}");
+                var zfk = new FormKey(pluginKey, zs.Id);
+                var zm = (Zoom)donorZoom.Duplicate(zfk);
+                zm.EditorID = zs.Edid;
+                zm.ImagespaceModifier.SetToNull();
+                zm.CameraOffset = zs.CameraOffset;
+                zm.FovMult = zs.FovMult;
+                zm.Overlay = (Zoom.OverlayType)zs.Overlay;
+                mod.Zooms.Add(zm);
+                targetWeap.AimDownSightTemplate.SetTo(zfk);
+                if (zs.Id + 1 > effectiveNextId)
+                    effectiveNextId = zs.Id + 1;
+            }
+        }
+
         mod.ModHeader.Stats.NextFormID = effectiveNextId;
         if (!mod.ModHeader.MasterReferences.Any(m => m.Master == SfEsm))
             mod.ModHeader.MasterReferences.Add(new MasterReference { Master = SfEsm });
@@ -1344,7 +1422,8 @@ public static class CoreValuesWriter
                           $"{mod.Keywords.Count} KYWD, {mod.FormLists.Count} FLST, " +
                           $"{mod.MagicEffects.Count} MGEF, {mod.Ingestibles.Count} ALCH" +
                           (clmtOverrides > 0 || atmoOverrides > 0 ? $", {clmtOverrides} CLMT, {atmoOverrides} ATMO" : "") +
-                          (fo410mmBuilt > 0 ? $", {mod.Ammunitions.Count} AMMO, {mod.Weapons.Count} WEAP" : ""));
+                          (fo410mmBuilt > 0 ? $", {mod.Ammunitions.Count} AMMO, {mod.Weapons.Count} WEAP" : "") +
+                          (mod.Zooms.Count > 0 ? $", {mod.Zooms.Count} ZOOM" : ""));
         return 0;
     }
 
@@ -1370,11 +1449,15 @@ public static class CoreValuesWriter
                           sf.Ammunitions.ContainsKey(DonorAmmo45Key)) ? 1 : 0;
         int expectP5 = (expect10mm == 1 && opts.Fo4P5Weapons != 0 && HasP5DonorSet(sf)) ? 1 : 0;
         int expectArsenal = (expectP5 == 1 && opts.Fo4Arsenal != 0 && HasArsenalDonorSet(sf)) ? 1 : 0;
+        var sightZooms = LoadSightZooms(opts.SightZoomsPath);
+        var zoomByWeapId = sightZooms.ToDictionary(z => z.WeaponId);
         int wantAmmoCount = expect10mm + (expectP5 == 1 ? 3 : 0) + (expectArsenal == 1 ? ArsenalAmmoSpecs.Length : 0);
         int wantWeapCount = expect10mm + (expectP5 == 1 ? 4 : 0) + (expectArsenal == 1 ? ArsenalWeapSpecs.Length : 0);
         uint wantNextId = expectArsenal == 1
             ? Fo4WeapGaussRifleId + 1
             : (expectP5 == 1 ? Fo4WeapMinigunId + 1 : (expect10mm == 1 ? Fo410mmPistolId + 1 : nextId));
+        if (sightZooms.Count > 0)
+            wantNextId = Math.Max(wantNextId, sightZooms.Max(z => z.Id) + 1);
         Need(plug.ModHeader.Stats.NextFormID == wantNextId, $"NextFormID 0x{plug.ModHeader.Stats.NextFormID:X} != 0x{wantNextId:X}");
 
         var sfClimates = sf.Climates.ToDictionary(c => c.FormKey);
@@ -1475,6 +1558,8 @@ public static class CoreValuesWriter
         Need(plug.Spells.Count == expectArsenal * 2, $"SPEL count {plug.Spells.Count} != {expectArsenal * 2}");
         Need(plug.Ammunitions.Count == wantAmmoCount, $"AMMO count {plug.Ammunitions.Count} != {wantAmmoCount}");
         Need(plug.Weapons.Count == wantWeapCount, $"WEAP count {plug.Weapons.Count} != {wantWeapCount}");
+        Need(plug.Zooms.Count == sightZooms.Count, $"ZOOM count {plug.Zooms.Count} != {sightZooms.Count}");
+        Need(plug.Weapons.All(w => w.AttachParentSlots == null), "WEAP has non-null AttachParentSlots (bogus APPR subrecord)");
         if (expect10mm == 1)
         {
             var ammoFk = new FormKey(pluginKey, Fo4Ammo10mmId);
@@ -1500,7 +1585,7 @@ public static class CoreValuesWriter
                  weap.AmmoType.FormKey == ammoFk &&
                  weap.ImpactDataSet.FormKey == IpdsBulletKey &&
                  !weap.NonPlayable &&
-                 (weap.AttachParentSlots?.Count ?? 0) == 0 &&
+                 weap.AttachParentSlots == null &&
                  (weap.ObjectTemplates?.Count ?? 0) == 0 &&
                  string.Equals(NormModelPath(weap.Model?.File?.GivenPath), Fo410mmPistolModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(weap.FirstPersonModel?.File?.GivenPath), Fo410mmPistolModel, StringComparison.OrdinalIgnoreCase) &&
@@ -1530,7 +1615,7 @@ public static class CoreValuesWriter
                  baton.ImpactDataSet.FormKey == IpdsMeleeBashSmallKey &&
                  baton.AmmoCapacity == 0 &&
                  !baton.NonPlayable &&
-                 (baton.AttachParentSlots?.Count ?? 0) == 0 &&
+                 baton.AttachParentSlots == null &&
                  (baton.ObjectTemplates?.Count ?? 0) == 0 &&
                  string.Equals(NormModelPath(baton.Model?.File?.GivenPath), Fo4WeapBatonModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(baton.FirstPersonModel?.File?.GivenPath), Fo4WeapBatonModel, StringComparison.OrdinalIgnoreCase) &&
@@ -1562,6 +1647,9 @@ public static class CoreValuesWriter
                  $"AMMO 0x{Fo4AmmoCompFusionCellId:X} ({Fo4AmmoCompFusionCellEdid}) mismatch");
 
             var lm = plug.Weapons.FirstOrDefault(w => w.FormKey == lmFk);
+            var wantLmZoomFk = zoomByWeapId.TryGetValue(Fo4WeapLaserMusketId, out var lmZoomSpec)
+                ? new FormKey(pluginKey, lmZoomSpec.Id)
+                : ZoomInflictorRifleIronSightsKey;
             Need(lm != null &&
                  string.Equals(lm.EditorID, Fo4WeapLaserMusketEdid, StringComparison.Ordinal) &&
                  lm.Name?.String == "Laser Musket" &&
@@ -1576,11 +1664,11 @@ public static class CoreValuesWriter
                  lm.CriticalHitSpell.FormKey == wantCritLaserFk &&
                  lm.CritEffectOnDeathOnly &&
                  !lm.NonPlayable &&
-                 (lm.AttachParentSlots?.Count ?? 0) == 0 &&
+                 lm.AttachParentSlots == null &&
                  (lm.ObjectTemplates?.Count ?? 0) == 0 &&
                  string.Equals(NormModelPath(lm.Model?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(lm.FirstPersonModel?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
-                 lm.AimDownSightTemplate.FormKey == ZoomInflictorRifleIronSightsKey &&
+                 lm.AimDownSightTemplate.FormKey == wantLmZoomFk &&
                  lm.AimModel.FormKey == AmdlInflictorRifleSaKey &&
                  !lm.HasScope &&
                  MathF.Abs(lm.SightedTransitionSeconds - Fo4LaserMusketSightedTransitionSec) < 1e-4f &&
@@ -1634,7 +1722,7 @@ public static class CoreValuesWriter
                  mg.AmmoType.FormKey == a5Fk &&
                  mg.ImpactDataSet.FormKey == IpdsBulletKey &&
                  !mg.NonPlayable &&
-                 (mg.AttachParentSlots?.Count ?? 0) == 0 &&
+                 mg.AttachParentSlots == null &&
                  (mg.ObjectTemplates?.Count ?? 0) == 0 &&
                  string.Equals(NormModelPath(mg.Model?.File?.GivenPath), Fo4WeapMinigunModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(mg.FirstPersonModel?.File?.GivenPath), Fo4WeapMinigunModel, StringComparison.OrdinalIgnoreCase) &&
@@ -1722,11 +1810,30 @@ public static class CoreValuesWriter
                      (ws.CritSpellId == 0 || (w.CriticalHitSpell.FormKey == new FormKey(pluginKey, ws.CritSpellId) && w.CritEffectOnDeathOnly)) &&
                      (ws.OverrideProjId == 0 || w.OverrideProjectile.FormKey == new FormKey(pluginKey, ws.OverrideProjId)) &&
                      (w.NonPlayable || w.MajorFlags.HasFlag(Weapon.MajorFlag.NonPlayable)) == ws.NonPlayable &&
-                     (w.AttachParentSlots?.Count ?? 0) == 0 &&
+                     w.AttachParentSlots == null &&
                      (w.ObjectTemplates?.Count ?? 0) == 0 &&
                      modelOk,
                      $"WEAP 0x{ws.Id:X} ({ws.Edid}) mismatch");
             }
+        }
+
+        foreach (var zs in sightZooms)
+        {
+            var zfk = new FormKey(pluginKey, zs.Id);
+            var z = plug.Zooms.FirstOrDefault(x => x.FormKey == zfk);
+            var targetW = plug.Weapons.FirstOrDefault(w => w.FormKey.ID == zs.WeaponId);
+            Need(z != null &&
+                 string.Equals(z.EditorID, zs.Edid, StringComparison.Ordinal) &&
+                 z.ImagespaceModifier.IsNull &&
+                 MathF.Abs(z.FovMult - zs.FovMult) < 1e-4f &&
+                 (byte)z.Overlay == zs.Overlay &&
+                 MathF.Abs(z.CameraOffset.X - zs.CameraOffset.X) < 1e-4f &&
+                 MathF.Abs(z.CameraOffset.Y - zs.CameraOffset.Y) < 1e-4f &&
+                 MathF.Abs(z.CameraOffset.Z - zs.CameraOffset.Z) < 1e-4f &&
+                 targetW != null &&
+                 targetW.AimDownSightTemplate.FormKey == zfk &&
+                 !targetW.HasScope,
+                 $"ZOOM 0x{zs.Id:X6} ({zs.Edid}) -> WEAP 0x{zs.WeaponId:X6} mismatch");
         }
 
         if (problems.Count > 0)
@@ -1740,7 +1847,8 @@ public static class CoreValuesWriter
                               ? $", {plug.Ammunitions.Count} AMMO, {plug.Weapons.Count} WEAP, " +
                                 $"{plug.MiscItems.Count} MISC, {plug.Explosions.Count} EXPL, {plug.Projectiles.Count} PROJ, " +
                                 $"{plug.Activators.Count} ACTI, {plug.Spells.Count} SPEL"
-                              : "") + ")");
+                              : "") +
+                          (plug.Zooms.Count > 0 ? $", {plug.Zooms.Count} ZOOM" : "") + ")");
         return 0;
     }
 
@@ -1946,6 +2054,7 @@ public static class CoreValuesWriter
             ("wrong BaseDamage", m => m.Weapons.First().AttackDamage = 36f),
             ("wrong AmmoCapacity", m => m.Weapons.First().AmmoCapacity = 9),
             ("unstripped FirstPersonModel dummy", m => m.Weapons.First().FirstPersonModel = new FirstPersonModel { File = @"Weapons\Bullpup\BullpupDummyReceiver.nif" }),
+            ("bogus empty APPR", m => m.Weapons.First().AttachParentSlots = new ExtendedList<IFormLinkGetter<IKeywordGetter>>()),
             ("leftover ObjectTemplates", m => m.Weapons.First().ObjectTemplates = new ExtendedList<ObjectTemplate<Weapon.Property>> { new ObjectTemplate<Weapon.Property>() }),
         })
         {
@@ -2178,6 +2287,120 @@ public static class CoreValuesWriter
             try { Check(Path.Combine(tDir, "FO4SFCoreValues.esm"), arsSfPath, arsOnOpts); }
             catch (Refusal) { rejected = true; }
             if (!rejected) throw new Refusal($"Check accepted tampered Arsenal record ({label})");
+        }
+
+        // Pass 5 (C2 — FormID-invariant trailing owned iron-sight ZOOMs >= 0x0008E0) selftest
+        var szFixDir = Path.Combine(scratchDir, "sight_zooms_fixture");
+        var szSf = StarfieldMod.CreateFromBinary(arsSfPath, Release, new BinaryReadParameters
+        {
+            MasterFlagsLookup = new Cache<IModMasterStyledGetter, ModKey>(x => x.ModKey) { new KeyedMasterStyle(SfEsm, MasterStyle.Full) }
+        });
+        var donorZmPistol = new Zoom(new FormKey(SfEsm, 0x0019A60D), Release)
+        {
+            EditorID = "ZM_XM2311_IronSights",
+            FovMult = 0f,
+            Overlay = 0,
+            CameraOffset = new P3Float(0f, 0f, 0.0115f),
+        };
+        donorZmPistol.ImagespaceModifier.SetTo(new FormKey(SfEsm, 0x00001234));
+        var donorZmRifle = new Zoom(ZoomInflictorRifleIronSightsKey, Release)
+        {
+            EditorID = "ZM_InflictorRifle_IronSights",
+            FovMult = 0f,
+            Overlay = 0,
+            CameraOffset = new P3Float(0f, 0f, 0.0300f),
+        };
+        donorZmRifle.ImagespaceModifier.SetTo(new FormKey(SfEsm, 0x00001234));
+        szSf.Zooms.Add(donorZmPistol);
+        szSf.Zooms.Add(donorZmRifle);
+        WriteMod(szSf, SfEsm, szFixDir);
+        var szSfPath = Path.Combine(szFixDir, "Starfield.esm");
+
+        var szJsonPath = Path.Combine(scratchDir, "sight_zooms.json");
+        File.WriteAllText(szJsonPath, """
+            {
+              "zooms": [
+                {
+                  "id": "0008E0",
+                  "edid": "FO4_CV_ZM_10mmPistol_IronSights",
+                  "weapon_id": "000899",
+                  "donor_zoom_id": "0019A60D",
+                  "camera_offset": [0.0, 0.0, -0.0305],
+                  "fov_mult": 0.0,
+                  "overlay": 0
+                },
+                {
+                  "id": "0008E1",
+                  "edid": "FO4_CV_ZM_LaserMusket_IronSights",
+                  "weapon_id": "00089D",
+                  "donor_zoom_id": "001954DA",
+                  "camera_offset": [0.0, 0.0, -0.0127],
+                  "fov_mult": 0.0,
+                  "overlay": 0
+                }
+              ]
+            }
+            """);
+
+        var szOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath);
+        var outSz = Path.Combine(scratchDir, "sight_zooms_on");
+        var outSz2 = Path.Combine(scratchDir, "sight_zooms_on2");
+        Build(szSfPath, outSz, szOpts);
+        var plugSz = Path.Combine(outSz, "FO4SFCoreValues.esm");
+        Check(plugSz, szSfPath, szOpts);
+        Build(szSfPath, outSz2, szOpts);
+        if (!File.ReadAllBytes(plugSz).SequenceEqual(File.ReadAllBytes(Path.Combine(outSz2, "FO4SFCoreValues.esm"))))
+            throw new Refusal("FO4SFCoreValues.esm --sight-zooms build is not byte-identical");
+
+        // FormID invariance check: existing WEAP/AMMO/GLOB IDs identical to arsOn build
+        using (var baseArs = OpenMod(plugArsOn))
+        using (var withSz = OpenMod(plugSz))
+        {
+            var baseWeaps = baseArs.Weapons.Select(w => (w.FormKey.ID, w.EditorID)).ToList();
+            var szWeaps = withSz.Weapons.Select(w => (w.FormKey.ID, w.EditorID)).ToList();
+            if (!baseWeaps.SequenceEqual(szWeaps))
+                throw new Refusal("sight-zooms shifted existing WEAP FormIDs");
+            var baseAmmos = baseArs.Ammunitions.Select(a => (a.FormKey.ID, a.EditorID)).ToList();
+            var szAmmos = withSz.Ammunitions.Select(a => (a.FormKey.ID, a.EditorID)).ToList();
+            if (!baseAmmos.SequenceEqual(szAmmos))
+                throw new Refusal("sight-zooms shifted existing AMMO FormIDs");
+        }
+
+        // Negative: Check without --sight-zooms must reject owned ZOOMs
+        rejected = false;
+        try { Check(plugSz, szSfPath, arsOnOpts); }
+        catch (Refusal) { rejected = true; }
+        if (!rejected) throw new Refusal("Check accepted owned ZOOMs when --sight-zooms was omitted");
+
+        // Negative: colliding FormID < 0x0008E0 must refuse
+        var badIdJson = Path.Combine(scratchDir, "sight_zooms_bad_id.json");
+        File.WriteAllText(badIdJson, """{"zooms":[{"id":"0008D0","edid":"FO4_CV_ZM_Bad","weapon_id":"000899","donor_zoom_id":"0019A60D","camera_offset":[0,0,0]}]}""");
+        rejected = false;
+        try { Build(szSfPath, Path.Combine(scratchDir, "sight_zooms_bad_id_out"), new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, badIdJson)); }
+        catch (Refusal) { rejected = true; }
+        if (!rejected) throw new Refusal("Build accepted colliding owned ZOOM FormID < 0x0008E0");
+
+        foreach (var (label, mutateSz) in new (string, Action<StarfieldMod>)[]
+        {
+            ("wrong CameraOffset Z", m => m.Zooms.First(z => z.FormKey.ID == 0x0008E1).CameraOffset = new P3Float(0f, 0f, 0.03f)),
+            ("nonzero FovMult", m => m.Zooms.First(z => z.FormKey.ID == 0x0008E1).FovMult = 2.0f),
+            ("nonzero Overlay", m => m.Zooms.First(z => z.FormKey.ID == 0x0008E1).Overlay = (Zoom.OverlayType)1),
+            ("non-null IMAD", m => m.Zooms.First(z => z.FormKey.ID == 0x0008E1).ImagespaceModifier.SetTo(new FormKey(SfEsm, 0x00001234))),
+            ("detached WEAP ZOOM link", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).AimDownSightTemplate.SetTo(ZoomInflictorRifleIronSightsKey)),
+            ("bogus empty APPR on musket", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).AttachParentSlots = new ExtendedList<IFormLinkGetter<IKeywordGetter>>()),
+        })
+        {
+            var tMod = StarfieldMod.CreateFromBinary(plugSz, Release, new BinaryReadParameters
+            {
+                MasterFlagsLookup = new Cache<IModMasterStyledGetter, ModKey>(x => x.ModKey) { new KeyedMasterStyle(SfEsm, MasterStyle.Full) }
+            });
+            mutateSz(tMod);
+            var tDir = Path.Combine(scratchDir, "sz_tamper_" + label.Replace(' ', '_'));
+            WriteMod(tMod, ModKey.FromFileName("FO4SFCoreValues.esm"), tDir);
+            rejected = false;
+            try { Check(Path.Combine(tDir, "FO4SFCoreValues.esm"), szSfPath, szOpts); }
+            catch (Refusal) { rejected = true; }
+            if (!rejected) throw new Refusal($"Check accepted tampered sight-zoom record ({label})");
         }
 
         Console.WriteLine("CoreValues selftest: ok");
