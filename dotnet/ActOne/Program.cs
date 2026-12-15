@@ -428,11 +428,13 @@ public static class ActOneBuilder
     private static void CopyBaseRecord(
         StarfieldMod mod,
         ModKey sfModKey,
+        ModKey b10ModKey,
         ModKey outModKey,
         string sig,
         uint b10LocalId,
         uint newLocalId,
         string newEdid,
+        IReadOnlyDictionary<uint, uint> b10ToOwnBaseMap,
         Dictionary<uint, IStaticGetter> b10Statics,
         Dictionary<uint, IActivatorGetter> b10Activators,
         Dictionary<uint, IContainerGetter> b10Containers,
@@ -509,6 +511,13 @@ public static class ActOneBuilder
                 var te = (Terminal)teSrc.Duplicate(fk);
                 te.EditorID = newEdid;
                 te.VirtualMachineAdapter = null;
+                if (!te.Menu.IsNull && te.Menu.FormKey.ModKey == b10ModKey)
+                {
+                    if (b10ToOwnBaseMap.TryGetValue(te.Menu.FormKey.ID, out uint mappedTmlmId))
+                        te.Menu.SetTo(new FormKey(outModKey, mappedTmlmId));
+                    else
+                        throw new RefusalException($"Source TERM 0x{b10LocalId:X6} references uncopied TMLM 0x{te.Menu.FormKey.ID:X6}");
+                }
                 mod.Terminals.Add(te);
                 break;
             case "TMLM":
@@ -1115,6 +1124,16 @@ public static class ActOneBuilder
             // Index source port collections once
             var sfLightsById = sf.Lights.ToDictionary(l => l.FormKey.ID);
             var sfDoorsById = sf.Doors.ToDictionary(d => d.FormKey.ID);
+            var sfAcousticSpacesById = sf.AcousticSpaces.ToDictionary(a => a.FormKey.ID);
+            var corePlaceableIds = new HashSet<uint>();
+            foreach (var x in core.Statics) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.Activators) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.Containers) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.Doors) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.Furniture) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.MiscItems) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.MoveableStatics) corePlaceableIds.Add(x.FormKey.ID);
+            foreach (var x in core.StaticCollections) corePlaceableIds.Add(x.FormKey.ID);
             var b10CellsById = IndexInteriorCells(b10);
             var b10Statics = b10.Statics.ToDictionary(x => x.FormKey.ID);
             var b10Activators = b10.Activators.ToDictionary(x => x.FormKey.ID);
@@ -1139,7 +1158,7 @@ public static class ActOneBuilder
                 if (!b10CellsById.TryGetValue(b10CellId, out var srcCell))
                     throw new RefusalException($"Source interior CELL 0x{b10CellId:X6} not found in {b10Path}");
 
-                // Location
+                // Location (carries encounter-zone level band & flags in Starfield LCTN DATA)
                 var locEl = cEl.GetProperty("location");
                 uint locId = ParseLocalId(locEl, "local_id");
                 ReserveId(usedIds, locId, "LCTN");
@@ -1149,6 +1168,21 @@ public static class ActOneBuilder
                     EditorID = locEdid,
                     Name = locEl.TryGetProperty("name", out var lnEl) ? lnEl.GetString() : locEdid,
                 };
+                if ((locEl.TryGetProperty("encounter_zone", out var ezEl) && ezEl.ValueKind == JsonValueKind.Object)
+                    || (cEl.TryGetProperty("encounter_zone", out ezEl) && ezEl.ValueKind == JsonValueKind.Object))
+                {
+                    sbyte rank = ezEl.TryGetProperty("rank", out var rkEl) ? checked((sbyte)rkEl.GetInt32()) : (sbyte)0;
+                    sbyte minLv = ezEl.TryGetProperty("min_level", out var mnEl) ? checked((sbyte)mnEl.GetInt32()) : (sbyte)0;
+                    byte rawFlags = ezEl.TryGetProperty("flags", out var flEl) ? checked((byte)flEl.GetUInt32()) : (byte)0;
+                    sbyte maxLv = ezEl.TryGetProperty("max_level", out var mxEl) ? checked((sbyte)mxEl.GetInt32()) : (sbyte)0;
+                    loc.Owner = new LocationOwnerData
+                    {
+                        FactionRank = rank,
+                        EncounterMinLevel = minLv,
+                        EncounterFlags = (LocationOwnerData.EncounterFlag)rawFlags,
+                        EncounterMaxLevel = maxLv,
+                    };
+                }
                 mod.Locations.Add(loc);
                 formIds[$"LCTN:{locEdid}"] = locId;
 
@@ -1197,7 +1231,11 @@ public static class ActOneBuilder
                     totalLightBases++;
                 }
 
-                // Copied source base records
+                // Copied source base records (pre-index b10 -> own FormID map so TERM.Menu remaps cleanly)
+                var cellB10ToOwnMap = new Dictionary<uint, uint>();
+                foreach (var cbEl in cEl.GetProperty("copied_bases").EnumerateArray())
+                    cellB10ToOwnMap[ParseLocalId(cbEl, "b10_local_id")] = ParseLocalId(cbEl, "new_local_id");
+
                 foreach (var cbEl in cEl.GetProperty("copied_bases").EnumerateArray())
                 {
                     uint b10BaseId = ParseLocalId(cbEl, "b10_local_id");
@@ -1206,7 +1244,8 @@ public static class ActOneBuilder
                     string sig = cbEl.GetProperty("sig").GetString()!;
                     string newEdid = cbEl.GetProperty("new_edid").GetString()!;
                     CopyBaseRecord(
-                        mod, sfModKey, outModKey, sig, b10BaseId, newBaseId, newEdid,
+                        mod, sfModKey, b10.ModKey, outModKey, sig, b10BaseId, newBaseId, newEdid,
+                        cellB10ToOwnMap,
                         b10Statics, b10Activators, b10Containers, b10Doors, b10Furniture,
                         b10Misc, b10Mstt, b10Terms, b10Tmlm, b10Scol);
                     formIds[$"{sig}:{newEdid}"] = newBaseId;
@@ -1244,7 +1283,21 @@ public static class ActOneBuilder
                 cell.Location.SetTo(loc.FormKey);
                 cell.LightingTemplate.SetTo(lgtm.FormKey);
                 cell.ImageSpace.SetTo(imgs.FormKey);
-                cell.AcousticSpace.Clear();
+                uint? aspcId = null;
+                if (cEl.TryGetProperty("acoustic_space", out var asEl) && asEl.ValueKind == JsonValueKind.Object)
+                    aspcId = TryParseLocalId(asEl, "local_id");
+                else
+                    aspcId = TryParseLocalId(cEl, "acoustic_space_local_id");
+                if (aspcId.HasValue)
+                {
+                    if (!sfAcousticSpacesById.ContainsKey(aspcId.Value))
+                        throw new RefusalException($"AcousticSpace 0x{aspcId.Value:X6} not found in {sfModKey}");
+                    cell.AcousticSpace.SetTo(new FormKey(sfModKey, aspcId.Value));
+                }
+                else
+                {
+                    cell.AcousticSpace.Clear();
+                }
                 cell.Music.Clear();
                 cell.Water.Clear();
 
@@ -1310,7 +1363,7 @@ public static class ActOneBuilder
                     totalCopiedRefs++;
                 }
 
-                // Extra interior refs (e.g. autoload doors not present in b10)
+                // Extra interior refs (e.g. autoload doors and terrain-core static prop recoveries)
                 if (cEl.TryGetProperty("extra_interior_refs", out var exEl) && exEl.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var xrEl in exEl.EnumerateArray())
@@ -1319,9 +1372,17 @@ public static class ActOneBuilder
                         ReserveId(usedIds, rid, "ExtraREFR");
                         string bkind = xrEl.GetProperty("base_kind").GetString()!;
                         uint blocal = ParseLocalId(xrEl, "base_local_id");
+                        if (bkind == "core" && !corePlaceableIds.Contains(blocal))
+                            throw new RefusalException($"Extra ref 0x{rid:X6} core base 0x{blocal:X6} not found in {coreModKey}");
                         var baseFk = ResolveKindAndId(bkind, blocal, sfModKey, coreModKey, outModKey);
                         bool persistent = xrEl.GetProperty("persistent").GetBoolean();
+                        bool disabled = xrEl.TryGetProperty("disabled", out var disEl) && disEl.GetBoolean();
                         string edid = xrEl.TryGetProperty("edid", out var eEl) ? (eEl.GetString() ?? "") : "";
+                        float scale = xrEl.TryGetProperty("scale", out var scEl) && scEl.ValueKind == JsonValueKind.Number
+                            ? scEl.GetSingle()
+                            : 1.0f;
+                        if (!float.IsFinite(scale) || scale <= 0f)
+                            throw new RefusalException($"Extra ref 0x{rid:X6} invalid scale {scale}");
                         var obj = new PlacedObject(new FormKey(outModKey, rid), release)
                         {
                             EditorID = string.IsNullOrEmpty(edid) ? null : edid,
@@ -1329,7 +1390,9 @@ public static class ActOneBuilder
                             Position = ReadVec3(xrEl.GetProperty("pos"), $"extra ref 0x{rid:X6} pos"),
                             Rotation = ReadVec3(xrEl.GetProperty("rot"), $"extra ref 0x{rid:X6} rot"),
                         };
+                        if (Math.Abs(scale - 1.0f) > 1e-4f) obj.Scale = scale;
                         if (persistent) obj.MajorRecordFlagsRaw |= 0x400;
+                        if (disabled) obj.MajorRecordFlagsRaw |= 0x800;
                         if (xrEl.TryGetProperty("xtel", out var xtEl) && xtEl.ValueKind == JsonValueKind.Object)
                             ApplyTeleport(obj, xtEl, outModKey);
                         if (persistent) cell.Persistent.Add(obj);
@@ -1594,14 +1657,16 @@ public static class ActOneSelfTest
         sfMod.Lights.Add(new Light(new FormKey(sfKey, 0x12A74Bu), release) { EditorID = "SynthOmni", Radius = 2f });
         sfMod.Doors.Add(new Door(new FormKey(sfKey, 0x044A68u), release) { EditorID = "SynthInvisDoor", Flags = Door.Flag.Hidden });
         sfMod.Doors.Add(new Door(new FormKey(sfKey, 0x01ED77u), release) { EditorID = "SynthAutoDoor", Flags = Door.Flag.Automatic });
+        sfMod.AcousticSpaces.Add(new AcousticSpace(new FormKey(sfKey, 0x000950u), release) { EditorID = "SynthCaveAspc" });
         sfMod.ModHeader.Stats.NextFormID = 0x130000u;
         var sfPath = Path.Combine(dir, sfKey.FileName);
         sfMod.BeginWrite.ToPath(sfPath).WithNoLoadOrder().Write();
 
-        // 2. Synthetic Core master with WRLD 0x000803 and TopCell 0x001805
+        // 2. Synthetic Core master with WRLD 0x000803, TopCell 0x001805, and a reusable core STAT
         var coreKey = ModKey.FromNameAndExtension("SynthCore.esm");
         var coreMod = new StarfieldMod(coreKey, release);
         coreMod.ModHeader.Flags |= StarfieldModHeader.HeaderFlag.Master;
+        coreMod.Statics.Add(new Static(new FormKey(coreKey, 0x001001u), release) { EditorID = "SynthCoreProp" });
         var wrld = new Worldspace(new FormKey(coreKey, 0x000803u), release)
         {
             EditorID = "SynthWorld",
@@ -1656,7 +1721,14 @@ public static class ActOneSelfTest
                     new_cell_edid = "Synth_IntCell",
                     new_cell_name = "Synth Interior",
                     b10_cell_local_id = "0x000910",
-                    location = new { local_id = "0x020006", edid = "SynthLoc", name = "Synth Loc" },
+                    acoustic_space = new { kind = "starfield", local_id = "0x000950" },
+                    location = new
+                    {
+                        local_id = "0x020006",
+                        edid = "SynthLoc",
+                        name = "Synth Loc",
+                        encounter_zone = new { rank = 0, min_level = 4, flags = 0u, max_level = 9 },
+                    },
                     lighting_template = new
                     {
                         local_id = "0x020002", edid = "SynthLGTM", donor_formid = "0x06BCF8",
@@ -1735,7 +1807,14 @@ public static class ActOneSelfTest
                             xtel = new { target_local_id = "0x020005", pos = new[] { 10.0f, 20.0f, 1.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, flags = 0u },
                         },
                     },
-                    extra_interior_refs = Array.Empty<object>(),
+                    extra_interior_refs = new object[]
+                    {
+                        new
+                        {
+                            new_local_id = "0x021002", base_kind = "core", base_local_id = "0x001001",
+                            persistent = false, pos = new[] { 2.0f, 3.0f, 0.5f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.25f,
+                        },
+                    },
                     exterior_doors = new[]
                     {
                         new
@@ -1805,18 +1884,27 @@ public static class ActOneSelfTest
         File.WriteAllText(qSpecPath, JsonSerializer.Serialize(questSpec));
 
         var res = ActOneBuilder.Build(sfPath, corePath, b10Path, iSpecPath, qSpecPath, null, outPath, fidsPath);
-        if (res.InteriorCellCount != 1 || res.CopiedBaseCount != 2 || res.CopiedRefCount != 2 || res.LightRefCount != 1
+        if (res.InteriorCellCount != 1 || res.CopiedBaseCount != 2 || res.CopiedRefCount != 3 || res.LightRefCount != 1
             || res.ExteriorDoorCount != 1 || !res.HasQuest || res.QuestStageCount != 2 || res.QuestObjectiveCount != 1 || res.QuestAliasCount != 3)
         {
             throw new RefusalException($"Unexpected selftest summary: {res}");
         }
 
-        // Read back and verify T1 + XTEL + quest flags
+        // Read back and verify T1 + XTEL + LCTN Owner + XCAS + Core prop scale + quest flags
         using var built = StarfieldMod.CreateFromBinaryOverlay(
             outPath, release, new BinaryReadParameters { MasterFlagsLookup = ActOneBuilder.MasterStyles(sfKey, coreKey) });
         var w = built.Worldspaces.Single();
         if (w.SubCells.Count != 0 || w.TopCell == null || w.TopCell.Persistent.Count != 1)
             throw new RefusalException("Selftest T1 / TopCell check failed");
+        var builtLoc = built.Locations.Single();
+        if (builtLoc.Owner == null || builtLoc.Owner.EncounterMinLevel != 4 || builtLoc.Owner.EncounterMaxLevel != 9)
+            throw new RefusalException("Selftest LCTN encounter zone Owner data check failed");
+        var builtIntCell = built.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(s => s.Cells).Single(c => c.FormKey.ID == 0x020001u);
+        if (builtIntCell.AcousticSpace.FormKey != new FormKey(sfKey, 0x000950u) || !builtIntCell.Music.IsNull)
+            throw new RefusalException("Selftest CELL AcousticSpace / empty Music check failed");
+        var extraCoreRef = builtIntCell.Temporary.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x021002u);
+        if (extraCoreRef.Base.FormKey != new FormKey(coreKey, 0x001001u) || !extraCoreRef.Scale.HasValue || Math.Abs(extraCoreRef.Scale.Value - 1.25f) > 1e-4f)
+            throw new RefusalException("Selftest extra core ref base/scale check failed");
         var q = built.Quests.Single();
         if (q.Data!.Flags.HasFlag(Quest.Flag.StartGameEnabled))
             throw new RefusalException("Selftest quest must not be StartGameEnabled");

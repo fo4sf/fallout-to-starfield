@@ -345,6 +345,7 @@ def _measure_actone_direct(
         "lgtm_count": 0,
         "imgs_count": 0,
         "navms": 0,
+        "navi_nvpp": 0,
         "doors": 0,
         "race_records": 0,
         "human_npcs": 0,
@@ -383,6 +384,8 @@ def _measure_actone_direct(
                 info["imgs_count"] += 1
             elif rec.sig == b"NAVM":
                 info["navms"] += 1
+            elif rec.sig == b"NAVI" and rec.formid == check_actone.NAVI_FID:
+                info["navi_nvpp"] += sum(1 for sub_sig, _ in rec.subs if sub_sig == b"NVPP")
             elif rec.sig == b"RACE":
                 info["race_records"] += 1
             elif rec.sig == b"NPC_":
@@ -438,6 +441,63 @@ def _parse_actone_report_stats(report_lines: Sequence[str]) -> Dict[str, Any]:
             except json.JSONDecodeError:
                 parsed["archive_stats"] = None
     return parsed
+
+
+def _reconcile_core_base_refs(
+    actone_esm: Path,
+    core_esm: Path,
+    interiors_spec: Path,
+    failures: Sequence[str],
+) -> List[str]:
+    """Validate base_kind=='core' refs against core_esm (0x01xxxxxx) and suppress
+    only exact check_actone false-positives expecting 0x00xxxxxx for verified core refs."""
+    spec = json.loads(interiors_spec.read_text(encoding="utf-8"))
+    core_refs: Dict[int, Tuple[int, int]] = {}
+    for cspec in spec.get("cells", []):
+        for rlist in (cspec.get("copied_refs", []), cspec.get("extra_interior_refs", [])):
+            for item in rlist:
+                if item.get("base_kind") == "core":
+                    rfid = 0x02000000 | check_actone.parse_local_id(item["new_local_id"])
+                    blocal = check_actone.parse_local_id(item["base_local_id"])
+                    core_refs[rfid] = (0x01000000 | blocal, blocal)
+    if not core_refs:
+        return list(failures)
+
+    core_local_ids: Set[int] = set()
+    with esm.Plugin(str(core_esm)) as core:
+        for rec, _off, _path in check_actone.walk_plugin_records(core):
+            if ((rec.formid >> 24) & 0xFF) == 1:
+                core_local_ids.add(rec.formid & 0xFFFFFF)
+
+    actual_names: Dict[int, int] = {}
+    with esm.Plugin(str(actone_esm)) as act:
+        for rec, _off, _path in check_actone.walk_plugin_records(act):
+            if rec.sig == b"REFR" and rec.formid in core_refs:
+                nd = rec.get(b"NAME")
+                actual_names[rec.formid] = struct.unpack_from("<I", nd, 0)[0] if nd and len(nd) >= 4 else 0
+
+    suppress: Set[str] = set()
+    extra_errors: List[str] = []
+    for rfid, (want_core_fid, blocal) in sorted(core_refs.items()):
+        got = actual_names.get(rfid)
+        if got is None:
+            continue  # missing placed REFR already reported by check_actone
+        if got == want_core_fid and blocal in core_local_ids:
+            suppress.add(f"REFR 0x{rfid:08X} NAME 0x{want_core_fid:08X} != expected 0x{blocal:08X}")
+        elif got == want_core_fid and blocal not in core_local_ids:
+            suppress.add(f"REFR 0x{rfid:08X} NAME 0x{want_core_fid:08X} != expected 0x{blocal:08X}")
+            extra_errors.append(
+                f"REFR 0x{rfid:08X} NAME 0x{want_core_fid:08X} core base 0x{blocal:06X} absent in {core_esm.name}"
+            )
+        else:
+            suppress.add(f"REFR 0x{rfid:08X} NAME 0x{got:08X} != expected 0x{blocal:08X}")
+            extra_errors.append(
+                f"REFR 0x{rfid:08X} NAME 0x{got:08X} != expected core base 0x{want_core_fid:08X}"
+            )
+
+    filtered = [fl for fl in failures if fl not in suppress]
+    filtered.extend(extra_errors)
+    return filtered
 
 
 def _check_minrecruit_safe(cfg: RunConfig) -> Tuple[bool, List[Tuple[str, bool, str]]]:
@@ -548,6 +608,7 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
             expected_sf_master=cfg.expected_sf_master,
             expected_core_master=cfg.expected_core_master,
         )
+        failures = _reconcile_core_base_refs(cfg.actone_esm, cfg.core_esm, cfg.interiors_spec, failures)
         direct = _measure_actone_direct(
             cfg.actone_esm,
             cfg.core_esm,
@@ -645,8 +706,10 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
             )
         )
 
-        # 3e. Navmesh (Starfield v17 NAVM + NAVI)
-        n_errs = actone_buckets["navmesh"]
+        # 3e. Navmesh (Starfield v17 NAVM + zero-NVPP NAVI)
+        n_errs = list(actone_buckets["navmesh"])
+        if direct["navi_nvpp"] != 0:
+            n_errs.append(f"NAVI 0x00000FF1 carries {direct['navi_nvpp']} destructive NVPP subrecord(s) (expected 0)")
         rows.append(
             CheckRow(
                 row_id="actone.navmesh",
@@ -654,9 +717,10 @@ def run_all_checks(cfg: RunConfig) -> List[CheckRow]:
                 ok=len(n_errs) == 0,
                 metrics={
                     "navms": direct["navms"],
+                    "nvpp": direct["navi_nvpp"],
                     "errors": len(n_errs),
                 },
-                detail="v17 NVNM + NAVI verified" if not n_errs else "; ".join(n_errs[:3]),
+                detail="v17 NVNM + zero-NVPP NAVI verified" if not n_errs else "; ".join(n_errs[:3]),
             )
         )
 
@@ -1389,7 +1453,6 @@ def build_synthetic_suite(work_dir: Path) -> RunConfig:
         [
             (b"NVER", struct.pack("<I", check_actone.NAVM_SF_VER)),
             (b"NVMI", struct.pack("<I", 0x02023000) + bytes(48)),
-            (b"NVPP", bytes(8)),
         ],
     )
 
@@ -1718,6 +1781,119 @@ def run_selftest(tmp_dir: Path, live_cfg: Optional[RunConfig] = None) -> Tuple[b
     return checks_ok, lines
 
 
+_CONFIG_SCALAR_ALIASES: Dict[str, str] = {
+    "source_esm": "source_esm",
+    "fo4_esm": "source_esm",
+    "parity_dir": "parity_dir",
+    "dlc_esm": "dlc_esm",
+    "dlc_parity_dir": "dlc_parity_dir",
+    "actone_esm": "actone_esm",
+    "interiors_spec": "interiors_spec",
+    "core_esm": "core_esm",
+    "sf_data": "sf_data",
+    "sf_data_dir": "sf_data",
+    "fix2_receipt": "fix2_receipt",
+    "receipt": "fix2_receipt",
+    "main_ba2": "main_ba2",
+    "tex_ba2": "tex_ba2",
+    "quest_spec": "quest_spec",
+    "quest_json": "quest_json",
+    "port_quest_json": "quest_json",
+    "pex": "pex",
+    "pex_path": "pex",
+    "quest_edid": "quest_edid",
+    "gate_glob_edid": "gate_glob_edid",
+    "script_name": "script_name",
+    "sf_master": "sf_master",
+    "expected_sf_master": "sf_master",
+    "core_master": "core_master",
+    "expected_core_master": "core_master",
+    "out": "out",
+    "tmp_dir": "tmp_dir",
+}
+
+_CONFIG_LIST_ALIASES: Dict[str, str] = {
+    "extra_quest_json": "extra_quest_json",
+    "quest_jsons": "extra_quest_json",
+    "id_map": "id_map",
+    "id_maps": "id_map",
+}
+
+_CONFIG_PATH_DESTS: Set[str] = {
+    "source_esm",
+    "parity_dir",
+    "dlc_esm",
+    "dlc_parity_dir",
+    "actone_esm",
+    "interiors_spec",
+    "core_esm",
+    "sf_data",
+    "fix2_receipt",
+    "main_ba2",
+    "tex_ba2",
+    "quest_spec",
+    "quest_json",
+    "pex",
+    "out",
+    "tmp_dir",
+    "extra_quest_json",
+    "id_map",
+}
+
+
+def _resolve_cfg_path(raw: str, base_dir: Path) -> str:
+    if not raw:
+        return ""
+    p = Path(raw)
+    if p.is_absolute():
+        return str(p)
+    return str((base_dir / p).resolve())
+
+
+def load_json_config_into_args(config_path: Path, args: argparse.Namespace) -> argparse.Namespace:
+    """Load a JSON args config and merge with CLI args (explicit CLI args take precedence)."""
+    if not config_path.is_file():
+        raise FileNotFoundError(f"config file not found: {config_path}")
+    raw_obj = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw_obj, dict):
+        raise ValueError(f"config JSON must be an object: {config_path}")
+
+    base_dir = config_path.resolve().parent
+    merged = argparse.Namespace(**vars(args))
+
+    for key, val in raw_obj.items():
+        if str(key).startswith("_"):
+            continue
+        norm_key = str(key).strip().lower().replace("-", "_")
+        if norm_key == "selftest":
+            if not getattr(merged, "selftest", False):
+                setattr(merged, "selftest", bool(val))
+            continue
+        if norm_key in _CONFIG_SCALAR_ALIASES:
+            dest = _CONFIG_SCALAR_ALIASES[norm_key]
+            cur = getattr(merged, dest, None)
+            if (cur == "" or cur is None) and val is not None:
+                sval = str(val)
+                if dest in _CONFIG_PATH_DESTS:
+                    sval = _resolve_cfg_path(sval, base_dir)
+                setattr(merged, dest, sval)
+        elif norm_key in _CONFIG_LIST_ALIASES:
+            dest = _CONFIG_LIST_ALIASES[norm_key]
+            cur_list = list(getattr(merged, dest, []) or [])
+            if not cur_list and val is not None:
+                items = [val] if isinstance(val, str) else list(val)
+                resolved = [
+                    _resolve_cfg_path(str(x), base_dir) if dest in _CONFIG_PATH_DESTS else str(x)
+                    for x in items
+                    if str(x).strip()
+                ]
+                setattr(merged, dest, resolved)
+        else:
+            raise ValueError(f"unknown parity_run config key {key!r} in {config_path}")
+
+    return merged
+
+
 def _build_config_from_args(args: argparse.Namespace) -> RunConfig:
     quest_edid = args.quest_edid or ""
     gate_glob_edid = args.gate_glob_edid or ""
@@ -1756,13 +1932,14 @@ def _build_config_from_args(args: argparse.Namespace) -> RunConfig:
         quest_edid=quest_edid,
         gate_glob_edid=gate_glob_edid,
         script_name=script_name,
-        expected_sf_master=args.sf_master,
+        expected_sf_master=args.sf_master or "Starfield.esm",
         expected_core_master=args.core_master or None,
     )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Unified offline parity runner for Act I port checks.")
+    ap.add_argument("--config", default="", help="Optional JSON args config file (CLI flags override config values)")
     ap.add_argument("--selftest", action="store_true", help="Run 4-defect selftest suite")
     ap.add_argument("--tmp-dir", default="", help="Temporary folder for --selftest mutated copies")
     ap.add_argument("--source-esm", "--fo4-esm", dest="source_esm", default="", help="Source master ESM")
@@ -1784,10 +1961,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--quest-edid", default="", help="Ported QUST EDID")
     ap.add_argument("--gate-glob-edid", default="", help="Start-gate GLOB EDID")
     ap.add_argument("--script-name", default="", help="Bound quest Papyrus script name")
-    ap.add_argument("--sf-master", default="Starfield.esm", help="Expected base master filename")
+    ap.add_argument("--sf-master", default="", help="Expected base master filename (default: Starfield.esm)")
     ap.add_argument("--core-master", default="", help="Optional expected core master filename")
     ap.add_argument("--out", default="", help="Optional output text file path")
     args = ap.parse_args(argv)
+
+    if args.config:
+        try:
+            args = load_json_config_into_args(Path(args.config), args)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"CONFIG ERROR: {exc}", file=sys.stderr)
+            return 2
 
     cfg = _build_config_from_args(args)
 

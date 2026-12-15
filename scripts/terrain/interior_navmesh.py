@@ -507,19 +507,27 @@ def _build_navm_record(navm_fid: int, nvnm: navm.Nvnm) -> vmad_patch.Record:
 
 
 def _build_navi_record(nvmis: Sequence[navm.Nvmi]) -> vmad_patch.Record:
+    # Emit NVER + NVMI only (no NVPP subrecord) so loading after earlier plugins
+    # merges interior NVMI entries incrementally without overwriting prior path maps.
     subs: List[Tuple[bytes, bytes]] = [(b"NVER", struct.pack("<I", navm.SF_VERSION))]
     for item in nvmis:
         subs.append((b"NVMI", navm.write_nvmi(item)))
-    subs.append((b"NVPP", b"\x00" * 8))
     return _make_record(b"NAVI", NAVI_FID, 0, subs, NAVM_VERSION)
 
 
-def _merge_navi_record(base_navi: vmad_patch.Record, extra_nvmis: Sequence[navm.Nvmi]) -> vmad_patch.Record:
+def _merge_navi_record(
+    base_navi: vmad_patch.Record,
+    extra_nvmis: Sequence[navm.Nvmi],
+    *,
+    strip_nvpp: bool = False,
+) -> vmad_patch.Record:
     existing_ids: Set[int] = set()
     prefix: List[Tuple[bytes, bytes]] = []
     suffix: List[Tuple[bytes, bytes]] = []
     in_suffix = False
     for ss, sd in _iter_subrecords(_decompressed_body(base_navi)):
+        if strip_nvpp and ss == b"NVPP":
+            continue
         if not in_suffix and ss in (b"NVPP", b"NVSI"):
             in_suffix = True
         if in_suffix:
