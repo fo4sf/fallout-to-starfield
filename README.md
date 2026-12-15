@@ -324,7 +324,7 @@ data. Method: [docs/PLAN.md](docs/PLAN.md); risks and the experiments that answe
 | **Read** | Fallout 4's plugins, archives, meshes, materials, collision, terrain and navmesh, from the player's install | `src/fo4sf/` |
 | **Convert** | meshes, materials, Havok collision, terrain, navmeshes, and doors re-rigged with their own clips | `src/fo4sf/`, `scripts/terrain/`, `scripts/slice/` |
 | **Write records** | the Starfield plugins: terrain core, interiors, map markers, mission, new game, probes (built with Mutagen in .NET) | `dotnet/` |
-| **Script and hook** | Papyrus scripts for doors, the mission and probes; SFSE plugins for the border, the Pip-Boy menu and the combined core | `scripts/`, `sfse/` |
+| **Script and hook** | Papyrus scripts for doors, the mission and probes; five SFSE plugins (the border, the Pip-Boy menu, combat hotkeys, the script bridge, the save-side probe). The combined-core simulation is portable C++, not a plugin | `scripts/`, `sfse/` |
 | **Stage, deploy, roll back** | every build is staged with pinned hashes and installed or removed as a unit on the test PC | `scripts/deploy_starfield.py`, `scripts/testing/` |
 | **Test in game** | a runner starts Starfield through SFSE, drives the console, reads the game's log and judges each test | `scripts/game/`, [test sheet](docs/owner/in-game-test-sheet.md) |
 | **Launch** | a desktop launcher: detects both games, fixes the load order, updates itself, recovers an interrupted install, starts the game | `src/fo4sf/launcher/`, `scripts/launcher.py` |
@@ -354,6 +354,7 @@ transition (the owner, 7 Nov). Other Fallout regions need their own work and tes
 
 - `FO4SFBorder`: the border off in our world.
 - `FO4SFPipboyMenu`: our Pip-Boy menu.
+- `FO4SFCombat`: VATS and ammo hotkeys into the combat script.
 - `FOCCPing`: scripts call our plugin.
 - `FOCCSidecar`: a probe that keeps data beside saves.
 
