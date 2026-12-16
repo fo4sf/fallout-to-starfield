@@ -31,8 +31,8 @@
 //     0x8B0..0x8D6 Rows 6-20 AMMO, EXPL, PROJ, Laser Ash / Plasma Goo (GooPile01 / CritPlasma / CritLaser), WEAP
 //
 // usage:
-//   CoreValues build <Starfield.esm> <out dir> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
-//   CoreValues check <FO4SFCoreValues.esm> <Starfield.esm> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
+//   CoreValues build <Starfield.esm> <out dir> --crank-config <crank.json> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
+//   CoreValues check <FO4SFCoreValues.esm> <Starfield.esm> --crank-config <crank.json> [--json <core_values.json>] [--sight-zooms <zooms.json>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] [--commonwealth-weather 0|1] [--fo4-10mm 0|1] [--fo4-p5-weapons 0|1] [--fo4-arsenal 0|1]
 //   CoreValues fixture <out dir>
 //   CoreValues selftest <scratch dir>
 
@@ -50,6 +50,7 @@ try
     var rest = args.ToList();
     string? jsonPath = null;
     string? sightZoomsPath = null;
+    string? crankConfigPath = null;
     int radsRule = 0;
     int hardcore = 0;
     int testMode = 0;
@@ -57,7 +58,6 @@ try
     int fo410mm = 1;
     int fo4P5Weapons = 1;
     int fo4Arsenal = 1;
-    int reloadCharging = 0;
 
     void OptInt(string name, ref int into)
     {
@@ -79,6 +79,7 @@ try
 
     OptStr("--json", ref jsonPath);
     OptStr("--sight-zooms", ref sightZoomsPath);
+    OptStr("--crank-config", ref crankConfigPath);
     OptInt("--default-rads-rule", ref radsRule);
     OptInt("--default-hardcore", ref hardcore);
     OptInt("--test-mode", ref testMode);
@@ -86,8 +87,7 @@ try
     OptInt("--fo4-10mm", ref fo410mm);
     OptInt("--fo4-p5-weapons", ref fo4P5Weapons);
     OptInt("--fo4-arsenal", ref fo4Arsenal);
-    OptInt("--reload-charging", ref reloadCharging);
-    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal, sightZoomsPath, reloadCharging != 0);
+    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal, sightZoomsPath, crankConfigPath);
 
     if (rest.Count == 3 && rest[0] == "build") return CoreValuesWriter.Build(rest[1], rest[2], opts);
     if (rest.Count == 3 && rest[0] == "check") return CoreValuesWriter.Check(rest[1], rest[2], opts);
@@ -100,14 +100,14 @@ catch (CoreValuesWriter.Refusal r)
     return 1;
 }
 
-Console.Error.WriteLine("usage: CoreValues build <Starfield.esm> <out dir> [--json <path>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] | " +
-                        "check <plugin> <Starfield.esm> [same options] | fixture <out dir> | selftest <scratch dir>");
+Console.Error.WriteLine("usage: CoreValues build <Starfield.esm> <out dir> --crank-config <path> [--json <path>] [--sight-zooms <path>] [--default-rads-rule 0|1] [--default-hardcore 0|1] [--test-mode 0|1] | " +
+                        "check <plugin> <Starfield.esm> --crank-config <path> [same options] | fixture <out dir> | selftest <scratch dir>");
 return 2;
 
 public static class CoreValuesWriter
 {
     public class Refusal(string m) : Exception(m);
-    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1, string? SightZoomsPath = null, bool ReloadCharging = false);
+    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1, string? SightZoomsPath = null, string? CrankConfigPath = null);
     public record SightZoomSpec(uint Id, string Edid, uint WeaponId, uint DonorZoomId, P3Float CameraOffset, float FovMult, byte Overlay);
     public const uint MinOwnedZoomId = 0x0008E0;
     public record RecordSpec(
@@ -584,6 +584,31 @@ public static class CoreValuesWriter
         return val;
     }
 
+    public static bool LoadCrankConfig(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new Refusal("missing required --crank-config <json> option");
+        if (!File.Exists(path))
+            throw new Refusal($"missing crank-config json: {path}");
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(File.ReadAllText(path));
+        }
+        catch (JsonException ex)
+        {
+            throw new Refusal($"invalid crank-config json ({path}): {ex.Message}");
+        }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("reload_charging", out var rcEl) ||
+                (rcEl.ValueKind != JsonValueKind.True && rcEl.ValueKind != JsonValueKind.False))
+                throw new Refusal($"crank-config json missing required boolean 'reload_charging': {path}");
+            return rcEl.GetBoolean();
+        }
+    }
+
     public static List<SightZoomSpec> LoadSightZooms(string? path)
     {
         var list = new List<SightZoomSpec>();
@@ -736,6 +761,7 @@ public static class CoreValuesWriter
 
     public static int Build(string sfPath, string outDir, BuildOptions opts)
     {
+        bool reloadCharging = LoadCrankConfig(opts.CrankConfigPath);
         var (pluginKey, nextId, specs) = LoadSchema(opts.JsonPath);
         using var sf = OpenMod(sfPath);
         var healthHits = sf.ActorValueInformation.Where(a => string.Equals(a.EditorID, "Health", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -1146,11 +1172,9 @@ public static class CoreValuesWriter
                             lm.HasScope = false;
                             lm.SightedTransitionSeconds = Fo4LaserMusketSightedTransitionSec;
                         }
-                        if (opts.ReloadCharging)
-                        {
-                            lm.ReloadCharging = true;
+                        lm.ReloadCharging = reloadCharging;
+                        if (reloadCharging)
                             lm.ReloadSingle = false;
-                        }
                         return lm;
                     }
 
@@ -1436,6 +1460,7 @@ public static class CoreValuesWriter
 
     public static int Check(string pluginPath, string sfPath, BuildOptions opts)
     {
+        bool reloadCharging = LoadCrankConfig(opts.CrankConfigPath);
         var (pluginKey, nextId, specs) = LoadSchema(opts.JsonPath);
         if (!File.Exists(pluginPath)) throw new Refusal($"missing plugin: {pluginPath}");
         using var sf = OpenMod(sfPath);
@@ -1683,7 +1708,7 @@ public static class CoreValuesWriter
                  MathF.Abs(lm.ChargeMinPowerPerShot) < 1e-4f &&
                  !lm.ChargeHoldInput &&
                  !lm.ChargingAttack &&
-                 lm.ReloadCharging == opts.ReloadCharging &&
+                 lm.ReloadCharging == reloadCharging &&
                  !lm.ReloadSingle &&
                  (lm.Keywords?.Any(k => k.FormKey == AnimOrionKwKey) ?? false) &&
                  !(lm.Keywords?.Any(k => k.FormKey == ModAssocOrionKwKey) ?? false),
@@ -1706,7 +1731,7 @@ public static class CoreValuesWriter
                  (compLm.NonPlayable || compLm.MajorFlags.HasFlag(Weapon.MajorFlag.NonPlayable)) &&
                  string.Equals(NormModelPath(compLm.Model?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(compLm.FirstPersonModel?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
-                 compLm.ReloadCharging == opts.ReloadCharging &&
+                 compLm.ReloadCharging == reloadCharging &&
                  !compLm.ReloadSingle &&
                  !(compLm.Keywords?.Any(k => k.FormKey == ModAssocOrionKwKey) ?? false),
                  $"WEAP 0x{Fo4WeapCompPrestonLaserMusketId:X} ({Fo4WeapCompPrestonLaserMusketEdid}) mismatch");
@@ -1902,8 +1927,16 @@ public static class CoreValuesWriter
         Fixture(fixDir);
         var sfPath = Path.Combine(fixDir, "Starfield.esm");
         var jsonPath = DefaultJsonPath();
+        var crankFalsePath = Path.Combine(scratchDir, "crank_false.json");
+        var crankTruePath = Path.Combine(scratchDir, "crank_true.json");
+        var crankMissingKeyPath = Path.Combine(scratchDir, "crank_missing_key.json");
+        var crankBadTypePath = Path.Combine(scratchDir, "crank_bad_type.json");
+        File.WriteAllText(crankFalsePath, "{\"reload_charging\": false}");
+        File.WriteAllText(crankTruePath, "{\"reload_charging\": true}");
+        File.WriteAllText(crankMissingKeyPath, "{\"other_key\": true}");
+        File.WriteAllText(crankBadTypePath, "{\"reload_charging\": \"true\"}");
 
-        var defOpts = new BuildOptions(jsonPath, 0, 0, 0);
+        var defOpts = new BuildOptions(jsonPath, 0, 0, 0, CrankConfigPath: crankFalsePath);
         var outDef = Path.Combine(scratchDir, "default");
         Build(sfPath, outDef, defOpts);
         var plugDef = Path.Combine(outDef, "FO4SFCoreValues.esm");
@@ -1916,7 +1949,7 @@ public static class CoreValuesWriter
             throw new Refusal("FO4SFCoreValues.esm build is not byte-identical");
 
         // Option variants must validate against their own options and reject mismatched options
-        var altOpts = new BuildOptions(jsonPath, 1, 1, 1);
+        var altOpts = new BuildOptions(jsonPath, 1, 1, 1, CrankConfigPath: crankFalsePath);
         var outAlt = Path.Combine(scratchDir, "alt");
         Build(sfPath, outAlt, altOpts);
         Check(Path.Combine(outAlt, "FO4SFCoreValues.esm"), sfPath, altOpts);
@@ -1962,8 +1995,8 @@ public static class CoreValuesWriter
         WriteMod(wSf, SfEsm, wFixDir);
         var wSfPath = Path.Combine(wFixDir, "Starfield.esm");
 
-        var wOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1);
-        var wOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 0);
+        var wOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, CrankConfigPath: crankFalsePath);
+        var wOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 0, CrankConfigPath: crankFalsePath);
         var outWOn = Path.Combine(scratchDir, "weather_on");
         var outWOn2 = Path.Combine(scratchDir, "weather_on2");
         var outWOff = Path.Combine(scratchDir, "weather_off");
@@ -2040,8 +2073,8 @@ public static class CoreValuesWriter
         WriteMod(pSf, SfEsm, pFixDir);
         var pSfPath = Path.Combine(pFixDir, "Starfield.esm");
 
-        var pOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1);
-        var pOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 0);
+        var pOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, CrankConfigPath: crankFalsePath);
+        var pOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 0, CrankConfigPath: crankFalsePath);
         var outPOn = Path.Combine(scratchDir, "pistol10mm_on");
         var outPOn2 = Path.Combine(scratchDir, "pistol10mm_on2");
         var outPOff = Path.Combine(scratchDir, "pistol10mm_off");
@@ -2147,8 +2180,8 @@ public static class CoreValuesWriter
         WriteMod(p5Sf, SfEsm, p5FixDir);
         var p5SfPath = Path.Combine(p5FixDir, "Starfield.esm");
 
-        var p5OnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1);
-        var p5Only10mmOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 0);
+        var p5OnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, CrankConfigPath: crankFalsePath);
+        var p5Only10mmOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 0, CrankConfigPath: crankFalsePath);
         var outP5On = Path.Combine(scratchDir, "p5_weapons_on");
         var outP5On2 = Path.Combine(scratchDir, "p5_weapons_on2");
         var outP5Only10 = Path.Combine(scratchDir, "p5_only_10mm");
@@ -2243,8 +2276,8 @@ public static class CoreValuesWriter
         WriteMod(arsSf, SfEsm, arsFixDir);
         var arsSfPath = Path.Combine(arsFixDir, "Starfield.esm");
 
-        var arsOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1);
-        var arsOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 0);
+        var arsOnOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, CrankConfigPath: crankFalsePath);
+        var arsOffOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 0, CrankConfigPath: crankFalsePath);
         var outArsOn = Path.Combine(scratchDir, "arsenal_on");
         var outArsOn2 = Path.Combine(scratchDir, "arsenal_on2");
         var outArsOff = Path.Combine(scratchDir, "arsenal_off");
@@ -2353,7 +2386,7 @@ public static class CoreValuesWriter
             }
             """);
 
-        var szOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath);
+        var szOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, crankFalsePath);
         var outSz = Path.Combine(scratchDir, "sight_zooms_on");
         var outSz2 = Path.Combine(scratchDir, "sight_zooms_on2");
         Build(szSfPath, outSz, szOpts);
@@ -2387,7 +2420,7 @@ public static class CoreValuesWriter
         var badIdJson = Path.Combine(scratchDir, "sight_zooms_bad_id.json");
         File.WriteAllText(badIdJson, """{"zooms":[{"id":"0008D0","edid":"FO4_CV_ZM_Bad","weapon_id":"000899","donor_zoom_id":"0019A60D","camera_offset":[0,0,0]}]}""");
         rejected = false;
-        try { Build(szSfPath, Path.Combine(scratchDir, "sight_zooms_bad_id_out"), new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, badIdJson)); }
+        try { Build(szSfPath, Path.Combine(scratchDir, "sight_zooms_bad_id_out"), new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, badIdJson, crankFalsePath)); }
         catch (Refusal) { rejected = true; }
         if (!rejected) throw new Refusal("Build accepted colliding owned ZOOM FormID < 0x0008E0");
 
@@ -2414,12 +2447,35 @@ public static class CoreValuesWriter
             if (!rejected) throw new Refusal($"Check accepted tampered sight-zoom record ({label})");
         }
 
-        // Optional --reload-charging 1 check on both laser musket records (WRLO[8]=1, WRLO[9]=0)
-        var rcOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, ReloadCharging: true);
+        // Required --crank-config check on both laser musket records (WRLO[8]=1, WRLO[9]=0)
+        var rcOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, crankTruePath);
         var outRc = Path.Combine(scratchDir, "reload_charging_on");
         Build(szSfPath, outRc, rcOpts);
         var plugRc = Path.Combine(outRc, "FO4SFCoreValues.esm");
         Check(plugRc, szSfPath, rcOpts);
+
+        // Negative: missing --crank-config, missing 'reload_charging' key, non-boolean key, and mismatched flag must refuse
+        foreach (var (label, badOpts) in new (string, BuildOptions)[]
+        {
+            ("omitted crank-config", new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, null)),
+            ("missing reload_charging key", new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, crankMissingKeyPath)),
+            ("non-boolean reload_charging key", new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, crankBadTypePath)),
+        })
+        {
+            rejected = false;
+            try { Build(szSfPath, Path.Combine(scratchDir, "crank_bad_build_" + label.Replace(' ', '_')), badOpts); }
+            catch (Refusal) { rejected = true; }
+            if (!rejected) throw new Refusal($"Build accepted invalid crank-config ({label})");
+
+            rejected = false;
+            try { Check(plugRc, szSfPath, badOpts); }
+            catch (Refusal) { rejected = true; }
+            if (!rejected) throw new Refusal($"Check accepted invalid crank-config ({label})");
+        }
+        rejected = false;
+        try { Check(plugRc, szSfPath, szOpts); }
+        catch (Refusal) { rejected = true; }
+        if (!rejected) throw new Refusal("Check accepted reload_charging=true ESM against reload_charging=false crank-config");
         foreach (var (label, mutateRc) in new (string, Action<StarfieldMod>)[]
         {
             ("cleared musket ReloadCharging", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).ReloadCharging = false),

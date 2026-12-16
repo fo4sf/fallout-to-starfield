@@ -1,4 +1,4 @@
-"""Convert Havok furniture rig and animation clips (.hkx) to Starfield (.rig / .af / .afx) and pack GNRL v2 BA2.
+"""Convert Havok furniture rig and animation clips (.hkx) to Starfield (.rig / .af / .afx), optionally packing GNRL v2 BA2.
 
 Spec-driven offline converter: accepts all archive paths, rig/clip specs, and output folders on the CLI so no
 game-specific values, FormIDs, or local owner paths live in source control.
@@ -7,6 +7,14 @@ Supported clip kinds in the JSON spec:
   - frame:    direct conversion onto the converted custom furniture skeleton (.rig) via hkanim + actor_anim
   - human_3p: 3rd-person human retarget via fo4sf.human_retarget (optional --retarget-src) + actor_anim
   - human_1p: 1st-person human retarget via fo4sf.fp_retarget (optional --retarget-src) + actor_anim
+
+Optional per-clip / per-rig spec controls:
+  - afx_flags:       list of .afx <flag> strings (passed to actor_anim.afx(flags=...))
+  - afx_rampout:     optional non-negative integer <rampout> (passed to actor_anim.afx(rampout=...))
+  - root_scale_mode: 'body_k' (default retargeter hip-height ratio k) or 'frame_1_to_70' (rescale human_3p Root
+                     translation by 1.0 / rt.k BEFORE root_cancel_bones so root travel matches 1/70 frame scale)
+  - pack_ba2:        boolean (default true; set false or pass --no-ba2 to emit loose files only, zero .ba2 archive)
+  - loose_subdir:    output subdirectory for loose files (defaults to 'loose' when pack_ba2 is false, else 'clips')
 
 Does not shorten or alter clip frame counts. Any clip that fails conversion is recorded in unconverted-clips.json
 rather than silently dropped or modified.
@@ -40,6 +48,7 @@ HAVOK_TO_METRES = 1.0 / 70.0
 FPS = 30.0
 BA2_ALIGN = 0xBAADF00D
 BA2_GNRL_FLAGS = 0x00100100
+ROOT_SCALE_MODES = ("body_k", "frame_1_to_70")
 
 
 class ConvertError(ValueError):
@@ -64,6 +73,25 @@ def sha256_file(path: Path) -> str:
 
 def yaw_quat(yaw: float) -> Tuple[float, float, float, float]:
     return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
+
+
+def rescale_root_translations(
+    frames: Sequence[Sequence[Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]]],
+    factor: float,
+) -> List[List[Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]]]:
+    """Return a copy of per-frame bone poses with Root bone (index 0) translation multiplied by `factor`."""
+    scale = float(factor)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ConvertError(f"invalid root translation scale factor: {factor!r}")
+    out: List[List[Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]]] = []
+    for fr in frames:
+        if not fr:
+            raise ConvertError("empty frame pose list")
+        row = list(fr)
+        rt_t, rt_q = row[0]
+        row[0] = ((float(rt_t[0]) * scale, float(rt_t[1]) * scale, float(rt_t[2]) * scale), rt_q)
+        out.append(row)
+    return out
 
 
 def split_annotation_event(text: str) -> Tuple[str, str]:
@@ -115,7 +143,7 @@ def skeleton_to_rig_bones(
     """Convert an hkanim.Skeleton to actor_anim.validate_bones input format (metres, unit scale)."""
     key_map = keys or {}
     bones: List[Dict[str, Any]] = []
-    for idx, (name, parent, (t, q, _s)) in enumerate(zip(skel.bones, skel.parents, skel.reference_pose)):
+    for _idx, (name, parent, (t, q, _s)) in enumerate(zip(skel.bones, skel.parents, skel.reference_pose)):
         bones.append(
             {
                 "name": name,
@@ -209,6 +237,32 @@ def pack_gnrl_ba2_v2(files: Sequence[Tuple[str, bytes]], out_path: Path) -> Dict
     }
 
 
+def write_pack_paths_tsv(
+    files: Sequence[Tuple[str, bytes]],
+    out_path: Path,
+    private_banner: str = "",
+) -> int:
+    """Write a sorted TSV manifest (archive_path, bytes, sha256) for loose files to be folded into a target BA2."""
+    ordered = sorted(
+        ((rel.replace("/", "\\").lstrip("\\"), raw) for rel, raw in files),
+        key=lambda kv: kv[0].lower(),
+    )
+    seen: set[str] = set()
+    lines: List[str] = []
+    if private_banner:
+        lines.append(f"# {private_banner}")
+    lines.append("archive_path\tbytes\tsha256")
+    for rel, raw in ordered:
+        key = rel.lower()
+        if key in seen:
+            raise ConvertError(f"duplicate loose pack path: {rel}")
+        seen.add(key)
+        lines.append(f"{rel}\t{len(raw)}\t{sha256_bytes(raw)}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return len(ordered)
+
+
 def _load_retarget_modules(retarget_src: Optional[str]):
     """Load human_retarget and fp_retarget from repo src or an explicit read-only worktree src."""
     if retarget_src:
@@ -253,7 +307,7 @@ def _convert_frame_clip(
             ]
 
     rf = an.reference_frame
-    root_end_m = [0.0, 0.0, 0.0]
+    src_root_end_m = (0.0, 0.0, 0.0)
     if rf is not None and len(rf.samples) == an.num_frames:
         has_rm = any(abs(v) > 1e-6 for s in rf.samples for v in s)
         if has_rm:
@@ -261,7 +315,7 @@ def _convert_frame_clip(
                 ((x * HAVOK_TO_METRES, y * HAVOK_TO_METRES, z * HAVOK_TO_METRES), yaw_quat(w))
                 for x, y, z, w in rf.samples
             ]
-            root_end_m = [round(c * HAVOK_TO_METRES, 5) for c in rf.samples[-1][:3]]
+            src_root_end_m = tuple(float(c) * HAVOK_TO_METRES for c in rf.samples[-1][:3])
 
     blocks = aa.build_blocks(rig_bones, poses, an.num_frames, keys_are="local")
     af_path = clips_root / Path(*entry["target_af"].replace("/", "\\").split("\\"))
@@ -271,8 +325,18 @@ def _convert_frame_clip(
     stem = Path(entry["filename"]).stem
     cal.write_clip(rig_bones, blocks, an.num_frames, af_path, name=stem.lower(), precision=precision)
     events = annotations_to_afx_events(an.annotations, an.num_frames, FPS)
-    afx_bytes = aa.afx(entry["tag"], entry["filename"], is_state=int(entry["is_state"]), events=events)
+    afx_flags = entry.get("afx_flags", ())
+    afx_rampout = entry.get("afx_rampout", None)
+    afx_bytes = aa.afx(
+        entry["tag"],
+        entry["filename"],
+        is_state=int(entry["is_state"]),
+        events=events,
+        flags=afx_flags,
+        rampout=afx_rampout,
+    )
     afx_path.write_bytes(afx_bytes)
+    parsed_afx = aa.parse_afx(afx_bytes)
 
     hdr = aa.read_af_header(af_path.read_bytes())
     rc = cal.read_clip(str(rig_path), str(af_path))
@@ -280,6 +344,7 @@ def _convert_frame_clip(
         raise ConvertError(f"{entry['source_hkx']}: readback mismatch rc={rc['frame_count']} hdr={hdr}")
     cmp = aa.compare_clips(rig_bones, blocks, rc["blocks"], an.num_frames)
     src_events = [(round(t, 4), txt) for _n, lst in an.annotations for t, txt in lst]
+    gap_cm = math.dist(hdr["root_translation"], src_root_end_m) * 100.0
     return {
         "id": entry["id"],
         "kind": "frame",
@@ -297,8 +362,13 @@ def _convert_frame_clip(
         "afx_bytes": len(afx_bytes),
         "af_sha256": sha256_file(af_path),
         "afx_sha256": sha256_bytes(afx_bytes),
+        "afx_flags": parsed_afx["flags"],
+        "afx_rampout": parsed_afx["rampout"],
         "blocks": len(blocks),
-        "root_end_m": root_end_m,
+        "frame_unit_scale": round(HAVOK_TO_METRES, 10),
+        "fo4_root_end_1_to_70_m": [round(x, 6) for x in src_root_end_m],
+        "root_end_m": [round(float(x), 6) for x in hdr["root_translation"]],
+        "root_travel_gap_cm": round(gap_cm, 5),
         "source_events": src_events,
         "afx_events": events,
         "readback_max_trans_mm": round(cmp["max_translation"] * 1000.0, 4),
@@ -319,15 +389,24 @@ def _convert_human_3p_clip(
     rt: Any,
     extras: Dict[str, Any],
     root_cancel_bones: Sequence[str],
+    default_root_scale_mode: str,
     entry: Dict[str, Any],
     clips_root: Path,
 ) -> Dict[str, Any]:
+    root_scale_mode = str(entry.get("root_scale_mode") or default_root_scale_mode)
+    if root_scale_mode not in ROOT_SCALE_MODES:
+        raise ConvertError(f"{entry['source_hkx']}: unknown root_scale_mode {root_scale_mode!r}")
+
     raw = fo4a.read(entry["source_hkx"])
     hf = hkanim.load(raw)
     an = hf.animations[0]
     clip = hrt.decode_fo4_clip(raw, fo4_skel)
     rt.ik_miss = []
     frames = hrt.retarget_clip(rt, clip, extras=extras, world_rot={"DirectAt": hrt.IDENTITY})
+
+    if root_scale_mode == "frame_1_to_70":
+        frames = rescale_root_translations(frames, 1.0 / rt.k)
+
     six = sf_skel.index()
     for bname in root_cancel_bones:
         if bname in six:
@@ -347,8 +426,18 @@ def _convert_human_3p_clip(
     stem = Path(entry["filename"]).stem
     cal.write_clip(sf_cbones, blocks, clip.n, af_path, name=stem.lower(), precision=sf_precision)
     events = hkx_events_to_afx_events(clip.events, clip.n, FPS)
-    afx_bytes = aa.afx(entry["tag"], entry["filename"], is_state=int(entry["is_state"]), events=events)
+    afx_flags = entry.get("afx_flags", ())
+    afx_rampout = entry.get("afx_rampout", None)
+    afx_bytes = aa.afx(
+        entry["tag"],
+        entry["filename"],
+        is_state=int(entry["is_state"]),
+        events=events,
+        flags=afx_flags,
+        rampout=afx_rampout,
+    )
     afx_path.write_bytes(afx_bytes)
+    parsed_afx = aa.parse_afx(afx_bytes)
 
     hdr = aa.read_af_header(af_path.read_bytes())
     rc = cal.read_clip(str(sf_rig_path), str(af_path))
@@ -357,6 +446,9 @@ def _convert_human_3p_clip(
     got = hrt.local_from_offsets(rc["rig"]["bones"], rc["blocks"], rc["frame_count"])
     rb_err = hrt.readback_error(sf_cbones, [fr[: len(sf_cbones)] for fr in frames], [fr[: len(sf_cbones)] for fr in got])
     fk_metrics = hrt.compare(rt, clip, got)
+    src_root_end_m = tuple(float(c) for c in clip.root[-1][:3])
+    gap_cm = math.dist(hdr["root_translation"], src_root_end_m) * 100.0
+    hip_z_delta_cm = (rt.sf_hips_rest[2] - rt.fo4_hips_rest[2]) * 100.0
     return {
         "id": entry["id"],
         "kind": "human_3p",
@@ -374,8 +466,16 @@ def _convert_human_3p_clip(
         "afx_bytes": len(afx_bytes),
         "af_sha256": sha256_file(af_path),
         "afx_sha256": sha256_bytes(afx_bytes),
+        "afx_flags": parsed_afx["flags"],
+        "afx_rampout": parsed_afx["rampout"],
         "blocks": len(blocks),
-        "root_end_m": [round(x * rt.k, 5) for x in clip.root[-1][:3]],
+        "root_scale_mode": root_scale_mode,
+        "retarget_k": round(rt.k, 10),
+        "frame_unit_scale": round(HAVOK_TO_METRES, 10),
+        "fo4_root_end_1_to_70_m": [round(x, 6) for x in src_root_end_m],
+        "root_end_m": [round(float(x), 6) for x in hdr["root_translation"]],
+        "root_travel_gap_cm": round(gap_cm, 5),
+        "body_scale_rest_hip_z_delta_cm": round(hip_z_delta_cm, 4),
         "source_events": [(round(t, 4), txt) for t, txt in clip.events],
         "afx_events": events,
         "readback_vs_written": rb_err,
@@ -416,8 +516,18 @@ def _convert_human_1p_clip(
     stem = Path(entry["filename"]).stem
     cal.write_clip(sf_cbones, blocks, clip.n, af_path, name=stem.lower(), precision=sf_precision)
     events = hkx_events_to_afx_events(clip.events, clip.n, FPS)
-    afx_bytes = aa.afx(entry["tag"], entry["filename"], is_state=int(entry["is_state"]), events=events)
+    afx_flags = entry.get("afx_flags", ())
+    afx_rampout = entry.get("afx_rampout", None)
+    afx_bytes = aa.afx(
+        entry["tag"],
+        entry["filename"],
+        is_state=int(entry["is_state"]),
+        events=events,
+        flags=afx_flags,
+        rampout=afx_rampout,
+    )
     afx_path.write_bytes(afx_bytes)
+    parsed_afx = aa.parse_afx(afx_bytes)
 
     hdr = aa.read_af_header(af_path.read_bytes())
     rc = cal.read_clip(str(sf_rig_path), str(af_path))
@@ -425,6 +535,8 @@ def _convert_human_1p_clip(
         raise ConvertError(f"{entry['source_hkx']}: readback mismatch rc={rc['frame_count']} hdr={hdr}")
     got = hrt.local_from_offsets(rc["rig"]["bones"], rc["blocks"], rc["frame_count"])
     rb_err = hrt.readback_error(sf_cbones, [fr[: len(sf_cbones)] for fr in frames], [fr[: len(sf_cbones)] for fr in got])
+    src_root_end_m = tuple(float(c) for c in clip.root[-1][:3])
+    gap_cm = math.dist(hdr["root_translation"], src_root_end_m) * 100.0
     return {
         "id": entry["id"],
         "kind": "human_1p",
@@ -442,8 +554,13 @@ def _convert_human_1p_clip(
         "afx_bytes": len(afx_bytes),
         "af_sha256": sha256_file(af_path),
         "afx_sha256": sha256_bytes(afx_bytes),
+        "afx_flags": parsed_afx["flags"],
+        "afx_rampout": parsed_afx["rampout"],
         "blocks": len(blocks),
-        "root_end_m": [0.0, 0.0, 0.0],
+        "frame_unit_scale": round(HAVOK_TO_METRES, 10),
+        "fo4_root_end_1_to_70_m": [round(x, 6) for x in src_root_end_m],
+        "root_end_m": [round(float(x), 6) for x in hdr["root_translation"]],
+        "root_travel_gap_cm": round(gap_cm, 5),
         "source_events": [(round(t, 4), txt) for t, txt in clip.events],
         "afx_events": events,
         "readback_vs_written": rb_err,
@@ -460,12 +577,17 @@ def convert_all(
     out_dir: Path,
     retarget_src: Optional[str] = None,
     dll: Optional[str] = None,
+    pack_ba2: Optional[bool] = None,
+    loose_subdir: Optional[str] = None,
+    pack_tsv_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run full conversion according to spec JSON, writing clips/, stage/Data/<ba2>, and conversion-report.json."""
+    """Run full conversion according to spec JSON, writing loose files, optional GNRL BA2, and conversion-report.json."""
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     private_banner = spec.get("_private", "")
+    do_pack = bool(spec.get("pack_ba2", True)) if pack_ba2 is None else bool(pack_ba2)
+    subdir_name = loose_subdir or spec.get("loose_subdir") or ("clips" if do_pack else "loose")
     out_dir = out_dir.resolve()
-    clips_root = out_dir / "clips"
+    clips_root = out_dir / subdir_name
     clips_root.mkdir(parents=True, exist_ok=True)
 
     cal = aa.Calumi(dll)
@@ -491,6 +613,7 @@ def convert_all(
         "bone_count": len(frame_rig_bones),
         "readback_bone_count": len(frame_rig_readback["bones"]),
         "precision": frame_rig_readback["precision"],
+        "unit_scale": round(HAVOK_TO_METRES, 10),
         "rig_bytes": frame_rig_path.stat().st_size,
         "rig_sha256": sha256_file(frame_rig_path),
         "readback_max_trans_mm": round(rig_cmp["max_translation"] * 1000.0, 5),
@@ -499,7 +622,7 @@ def convert_all(
 
     converted: List[Dict[str, Any]] = []
     unconverted: List[Dict[str, Any]] = []
-    ba2_files: List[Tuple[str, bytes]] = [(fspec["target_rig"], frame_rig_path.read_bytes())]
+    out_files: List[Tuple[str, bytes]] = [(fspec["target_rig"], frame_rig_path.read_bytes())]
 
     need_retarget = any(c["kind"] in ("human_3p", "human_1p") for c in spec["clips"])
     hrt = fpr = None
@@ -527,6 +650,7 @@ def convert_all(
             extras = {b: v_frames[0][six[b]] for b in h3["constant_bones"] if b in six}
             fo4_3p_skel = hrt.fo4_skeleton(fo4a.read(h3["fo4_skeleton_hkx"]))
             rt_3p = hrt.Retargeter(fo4_3p_skel, sf_3p_skel).prepare()
+            default_rsm = str(h3.get("root_scale_mode", "body_k"))
             h3_ctx = (
                 fo4_3p_skel,
                 sf_3p_bones,
@@ -537,6 +661,7 @@ def convert_all(
                 rt_3p,
                 extras,
                 h3.get("root_cancel_bones", []),
+                default_rsm,
             )
 
         # Prepare 1st-person human retargeter if needed
@@ -590,8 +715,8 @@ def convert_all(
                 converted.append(res)
                 af_disk = clips_root / Path(*entry["target_af"].replace("/", "\\").split("\\"))
                 afx_disk = clips_root / Path(*entry["target_afx"].replace("/", "\\").split("\\"))
-                ba2_files.append((entry["target_af"], af_disk.read_bytes()))
-                ba2_files.append((entry["target_afx"], afx_disk.read_bytes()))
+                out_files.append((entry["target_af"], af_disk.read_bytes()))
+                out_files.append((entry["target_afx"], afx_disk.read_bytes()))
             except Exception as exc:
                 unconverted.append(
                     {
@@ -603,8 +728,19 @@ def convert_all(
                     }
                 )
 
-    ba2_out = out_dir / "stage" / Path(*spec["output_ba2_rel"].replace("/", "\\").split("\\"))
-    ba2_report = pack_gnrl_ba2_v2(ba2_files, ba2_out)
+    ba2_report: Optional[Dict[str, Any]] = None
+    if do_pack:
+        if not spec.get("output_ba2_rel"):
+            raise ConvertError("pack_ba2 is true but spec lacks output_ba2_rel")
+        ba2_out = out_dir / "stage" / Path(*spec["output_ba2_rel"].replace("/", "\\").split("\\"))
+        ba2_report = pack_gnrl_ba2_v2(out_files, ba2_out)
+
+    tsv_target = pack_tsv_path
+    if tsv_target is None and spec.get("pack_paths_tsv"):
+        tsv_target = out_dir / spec["pack_paths_tsv"]
+    pack_tsv_rows = 0
+    if tsv_target is not None:
+        pack_tsv_rows = write_pack_paths_tsv(out_files, tsv_target, private_banner=private_banner)
 
     status = "FIXED-OFFLINE" if not unconverted else "PARTIAL"
     report: Dict[str, Any] = {}
@@ -613,6 +749,10 @@ def convert_all(
     report.update(
         {
             "status": status,
+            "pack_ba2": do_pack,
+            "loose_dir": str(clips_root),
+            "loose_file_count": len(out_files),
+            "pack_tsv_rows": pack_tsv_rows,
             "total_clips_requested": len(spec["clips"]),
             "converted_count": len(converted),
             "unconverted_count": len(unconverted),
@@ -622,13 +762,17 @@ def convert_all(
             "unconverted": unconverted,
         }
     )
-    (out_dir / "conversion-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "conversion-report.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
 
     unconv_doc: Dict[str, Any] = {}
     if private_banner:
         unconv_doc["_private"] = private_banner
     unconv_doc.update({"status": status, "unconverted": unconverted})
-    (out_dir / "unconverted-clips.json").write_text(json.dumps(unconv_doc, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "unconverted-clips.json").write_text(
+        json.dumps(unconv_doc, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     return report
 
 
@@ -640,6 +784,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--out-dir", type=Path, required=True, help="Output folder (outside repo)")
     ap.add_argument("--retarget-src", help="Optional src/ folder providing human_retarget and fp_retarget")
     ap.add_argument("--dll", help="Optional explicit path to CALUMI.Animation.dll")
+    ap.add_argument("--no-ba2", action="store_true", help="Emit loose files only (do not pack a standalone .ba2)")
+    ap.add_argument("--loose-subdir", help="Subdirectory under --out-dir for loose files (default: loose with --no-ba2, else clips)")
+    ap.add_argument("--pack-tsv", type=Path, help="Optional TSV path listing archive-relative paths, sizes, and SHA-256s")
     args = ap.parse_args(argv)
 
     rep = convert_all(
@@ -649,11 +796,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_dir=args.out_dir,
         retarget_src=args.retarget_src,
         dll=args.dll,
+        pack_ba2=False if args.no_ba2 else None,
+        loose_subdir=args.loose_subdir,
+        pack_tsv_path=args.pack_tsv,
     )
     print(
         json.dumps(
             {
                 "status": rep["status"],
+                "pack_ba2": rep["pack_ba2"],
+                "loose_file_count": rep["loose_file_count"],
                 "converted": rep["converted_count"],
                 "unconverted": rep["unconverted_count"],
                 "rig_bones": rep["frame_rig"]["readback_bone_count"],

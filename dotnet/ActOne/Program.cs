@@ -475,6 +475,8 @@ public static class ActOneBuilder
         StarfieldMod mod,
         IStarfieldModGetter sf,
         JsonElement classesEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
         ModKey outModKey,
         HashSet<uint> usedIds,
         HashSet<uint> ownClassIds,
@@ -500,10 +502,502 @@ public static class ActOneBuilder
                 cls.Name = fnEl.GetString();
             if (cEl.TryGetProperty("description", out var dsEl) && dsEl.ValueKind == JsonValueKind.String)
                 cls.Description = dsEl.GetString() ?? "";
+            if (cEl.TryGetProperty("clear_properties", out var cpEl) && cpEl.ValueKind == JsonValueKind.True)
+                cls.Properties?.Clear();
+            if (cEl.TryGetProperty("properties", out var propsEl) && propsEl.ValueKind == JsonValueKind.Array)
+            {
+                cls.Properties ??= new ExtendedList<ObjectProperty>();
+                foreach (var pEl in propsEl.EnumerateArray())
+                {
+                    string pKind = pEl.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+                        ? kEl.GetString()!
+                        : "starfield";
+                    uint pLid = ParseLocalId(pEl, "local_id");
+                    float pVal = ReadFinite(pEl, "value");
+                    var avKey = ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey);
+                    var existing = cls.Properties.FirstOrDefault(p => p.ActorValue.FormKey == avKey);
+                    if (existing != null)
+                    {
+                        existing.Value = pVal;
+                    }
+                    else
+                    {
+                        cls.Properties.Add(new ObjectProperty
+                        {
+                            ActorValue = new FormLink<IActorValueInformationGetter>(avKey),
+                            Value = pVal,
+                        });
+                    }
+                }
+            }
 
             mod.Classes.Add(cls);
             ownClassIds.Add(cid);
             formIds[$"CLAS:{cedid}"] = cid;
+        }
+    }
+
+    // Mutagen 0.55.0-alpha.67 maps CombatStyle IEEE-754 float fields as Percent(FloatIntegerType.UInt).
+    // Encoding raw float32 bits divided by uint.MaxValue preserves exact IEEE-754 float bytes on disk.
+    public static Percent FloatToCstyPercent(float value)
+    {
+        if (!float.IsFinite(value))
+            throw new RefusalException($"Non-finite CombatStyle float value: {value}");
+        uint bits = BitConverter.SingleToUInt32Bits(value);
+        return new Percent((double)bits / uint.MaxValue);
+    }
+
+    public static float CstyPercentToFloat(Percent p)
+    {
+        uint bits = checked((uint)Math.Round(p.Value * uint.MaxValue));
+        return BitConverter.UInt32BitsToSingle(bits);
+    }
+
+    private static void BuildKeywordsFromArray(
+        StarfieldMod mod,
+        JsonElement keywordsEl,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownKeywordIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        foreach (var kEl in keywordsEl.EnumerateArray())
+        {
+            uint kid = ParseLocalId(kEl, "local_id");
+            ReserveId(usedIds, kid, "KYWD");
+            string kedid = kEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("keywords[].edid missing");
+            var kw = new Keyword(new FormKey(outModKey, kid), release)
+            {
+                EditorID = kedid,
+                FormVersion = 581,
+            };
+            if (kEl.TryGetProperty("name", out var nmEl) && nmEl.ValueKind == JsonValueKind.String)
+                kw.Name = nmEl.GetString();
+            if (kEl.TryGetProperty("notes", out var ntEl) && ntEl.ValueKind == JsonValueKind.String)
+                kw.Notes = ntEl.GetString();
+            if (kEl.TryGetProperty("type", out var tpEl) && tpEl.ValueKind == JsonValueKind.Number)
+                kw.Type = (Keyword.TypeEnum)tpEl.GetInt32();
+            if (kEl.TryGetProperty("color", out var clEl) && clEl.ValueKind == JsonValueKind.Array)
+                kw.Color = ReadRgba(clEl);
+            mod.Keywords.Add(kw);
+            ownKeywordIds.Add(kid);
+            formIds[$"KYWD:{kedid}"] = kid;
+        }
+    }
+
+    private static void BuildCombatStylesFromArray(
+        StarfieldMod mod,
+        IStarfieldModGetter sf,
+        JsonElement cstyEl,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownCombatStyleIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        var sfCstyById = sf.CombatStyles.ToDictionary(c => c.FormKey.ID);
+        foreach (var cEl in cstyEl.EnumerateArray())
+        {
+            uint cid = ParseLocalId(cEl, "local_id");
+            ReserveId(usedIds, cid, "CSTY");
+            string cedid = cEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("combat_styles[].edid missing");
+            uint? donorId = TryParseLocalId(cEl, "donor_formid");
+            CombatStyle cs;
+            if (donorId.HasValue)
+            {
+                if (!sfCstyById.TryGetValue(donorId.Value, out var donorCs))
+                    throw new RefusalException($"Donor CSTY 0x{donorId.Value:X6} not found");
+                cs = (CombatStyle)donorCs.Duplicate(new FormKey(outModKey, cid));
+            }
+            else
+            {
+                cs = new CombatStyle(new FormKey(outModKey, cid), release) { FormVersion = 581 };
+            }
+
+            cs.EditorID = cedid;
+            cs.TemplateDefaultCombatStyle.Clear();
+            cs.Templates = null;
+
+            if (cEl.TryGetProperty("flags", out var flEl) && flEl.ValueKind == JsonValueKind.Number)
+                cs.Flags = (CombatStyle.Flag)flEl.GetUInt32();
+
+            static void SetPct(JsonElement el, string key, Action<Percent> setter)
+            {
+                if (el.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number)
+                    setter(FloatToCstyPercent(v.GetSingle()));
+            }
+            static void SetFlt(JsonElement el, string key, Action<float> setter)
+            {
+                if (el.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number)
+                {
+                    float f = v.GetSingle();
+                    if (!float.IsFinite(f)) throw new RefusalException($"Non-finite CombatStyle field '{key}'");
+                    setter(f);
+                }
+            }
+
+            SetPct(cEl, "offensive_mult", v => cs.OffensiveMult = v);
+            SetPct(cEl, "defensive_mult", v => cs.DefensiveMult = v);
+            SetPct(cEl, "group_offensive_mult", v => cs.GroupOffensiveMult = v);
+            SetFlt(cEl, "equip_score_melee", v => cs.EquipmentScoreMultMelee = v);
+            SetFlt(cEl, "equip_score_magic", v => cs.EquipmentScoreMultMagic = v);
+            SetFlt(cEl, "equip_score_ranged", v => cs.EquipmentScoreMultRanged = v);
+            SetFlt(cEl, "equip_score_shout", v => cs.EquipmentScoreMultShout = v);
+            SetFlt(cEl, "equip_score_unarmed", v => cs.EquipmentScoreMultUnarmed = v);
+            SetFlt(cEl, "equip_score_staff", v => cs.EquipmentScoreMultStaff = v);
+            SetPct(cEl, "avoid_threat_chance", v => cs.AvoidThreatChance = v);
+            SetPct(cEl, "dodge_threat_chance", v => cs.DodgeThreadChance = v);
+            SetPct(cEl, "evade_threat_chance", v => cs.EvadeThreatChance = v);
+
+            SetFlt(cEl, "melee_attack_staggered_mult", v => cs.MeleeAttackStaggeredMult = v);
+            SetFlt(cEl, "melee_power_attack_staggered_mult", v => cs.MeleePowerAttackStaggeredMult = v);
+            SetFlt(cEl, "melee_power_attack_blocking_mult", v => cs.MeleePowerAttackBlockingMult = v);
+            SetFlt(cEl, "melee_bash_mult", v => cs.MeleeBashMult = v);
+            SetFlt(cEl, "melee_bash_recoil_mult", v => cs.MeleeBashRecoilMult = v);
+            SetFlt(cEl, "melee_bash_attack_mult", v => cs.MeleeBashAttackMult = v);
+            SetFlt(cEl, "melee_bash_power_attack_mult", v => cs.MeleeBashPowerAttackMult = v);
+            SetFlt(cEl, "melee_special_attack_mult", v => cs.MeleeSpecialAttackMult = v);
+            SetFlt(cEl, "melee_block_when_staggered_mult", v => cs.MeleeBlockWhenStaggeredMult = v);
+            SetFlt(cEl, "melee_attack_when_staggered_mult", v => cs.MeleeAttackWhenStaggeredMult = v);
+
+            SetPct(cEl, "ranged_accuracy_mult", v => cs.RangedAccuracyMult = v);
+
+            SetPct(cEl, "close_range_dueling_circle_mult", v => cs.CloseRangeDuelingCircleMult = v);
+            SetPct(cEl, "close_range_dueling_fallback_mult", v => cs.CloseRangeDuelingFallbackMult = v);
+            SetPct(cEl, "close_range_flank_distance", v => cs.CloseRangeFlankDistance = v);
+            SetPct(cEl, "close_range_flanking_stalk_time", v => cs.CloseRangeFlankingStalkTime = v);
+            SetPct(cEl, "close_range_charge_distance", v => cs.CloseRangeChargeDistance = v);
+            SetPct(cEl, "close_range_charging_throw_prob", v => cs.CloseRangeChargingThrowProbability = v);
+            SetPct(cEl, "close_range_charging_sprint_prob", v => cs.CloseRangeChargingSprintFastProbability = v);
+            SetPct(cEl, "close_range_charging_sideswipe_prob", v => cs.CloseRangeChargingSideswipeProbability = v);
+            SetPct(cEl, "close_range_charging_disengage_prob", v => cs.CloseRangeChargingDisengageProbability = v);
+            if (cEl.TryGetProperty("close_range_charging_throw_max_targets", out var mtEl) && mtEl.ValueKind == JsonValueKind.Number)
+                cs.CloseRangeChargingThrowMaxTargets = mtEl.GetUInt32();
+            SetPct(cEl, "close_range_flanking_variance", v => cs.CloseRangeFlankingVariance = v);
+
+            SetPct(cEl, "long_range_strafe_mult", v => cs.LongRangeStrafeMult = v);
+            SetPct(cEl, "long_range_adjust_range_mult", v => cs.LongRangeAdjustRangeMult = v);
+            SetPct(cEl, "long_range_crouch_mult", v => cs.LongRangeCrouchMult = v);
+            SetPct(cEl, "long_range_wait_mult", v => cs.LongRangeWaitMult = v);
+            SetPct(cEl, "long_range_range_mult", v => cs.LongRangeRangeMult = v);
+
+            SetPct(cEl, "cover_search_distance_mult", v => cs.CoverSearchDistanceMult = v);
+
+            SetPct(cEl, "flight_hover_chance", v => cs.FlightHoverChance = v);
+            SetPct(cEl, "flight_dive_bomb_chance", v => cs.FlightDiveBombChance = v);
+            SetPct(cEl, "flight_ground_attack_chance", v => cs.FlightGroundAttackChance = v);
+            SetPct(cEl, "flight_hover_time", v => cs.FlightHoverTime = v);
+            SetPct(cEl, "flight_ground_attack_time", v => cs.FlightGroundAttackTime = v);
+            SetPct(cEl, "flight_perch_attack_chance", v => cs.FlightPerchAttackChance = v);
+            SetPct(cEl, "flight_perch_attack_time", v => cs.FlightPerchAttackTime = v);
+            SetPct(cEl, "flight_flying_attack_chance", v => cs.FlightFlyingAttackChance = v);
+
+            mod.CombatStyles.Add(cs);
+            ownCombatStyleIds.Add(cid);
+            formIds[$"CSTY:{cedid}"] = cid;
+        }
+    }
+
+    private static FormKey ResolveOptionalKeyword(
+        JsonElement el,
+        string kindProp,
+        string idProp,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        IReadOnlySet<uint> ownKeywordIds,
+        string context)
+    {
+        string kwKind = el.TryGetProperty(kindProp, out var kkEl) && kkEl.ValueKind == JsonValueKind.String
+            ? kkEl.GetString()!
+            : "none";
+        if (kwKind == "none" || string.IsNullOrWhiteSpace(kwKind))
+            return FormKey.Null;
+        uint? kwLid = TryParseLocalId(el, idProp);
+        if (!kwLid.HasValue)
+            return FormKey.Null;
+        if (kwKind == "own" && !ownKeywordIds.Contains(kwLid.Value))
+            throw new RefusalException($"{context} references unknown own KYWD 0x{kwLid.Value:X6}");
+        return ResolveKindAndId(kwKind, kwLid.Value, sfModKey, coreModKey, outModKey);
+    }
+
+    private static void BuildPackagesFromArray(
+        StarfieldMod mod,
+        IStarfieldModGetter sf,
+        JsonElement pkgsEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        IReadOnlySet<uint> ownKeywordIds,
+        IReadOnlySet<uint> ownCombatStyleIds,
+        HashSet<uint> ownPackageIds,
+        Dictionary<string, uint> formIds)
+    {
+        var sfPkgsById = sf.Packages.ToDictionary(p => p.FormKey.ID);
+        foreach (var pEl in pkgsEl.EnumerateArray())
+        {
+            uint pid = ParseLocalId(pEl, "local_id");
+            ReserveId(usedIds, pid, "PACK");
+            string pedid = pEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("packages[].edid missing");
+            uint donorId = ParseLocalId(pEl, "donor_formid");
+            if (!sfPkgsById.TryGetValue(donorId, out var donorPkg))
+                throw new RefusalException($"Donor PACK 0x{donorId:X6} not found");
+
+            var pkg = (Package)donorPkg.Duplicate(new FormKey(outModKey, pid));
+            pkg.EditorID = pedid;
+            pkg.FormVersion = 581;
+            pkg.VirtualMachineAdapter = null;
+            pkg.OwnerQuest.Clear();
+
+            if (pEl.TryGetProperty("flags", out var flExact) && flExact.ValueKind == JsonValueKind.Number)
+                pkg.Flags = (Package.Flag)flExact.GetUInt32();
+            if (pEl.TryGetProperty("flags_set", out var flSet) && flSet.ValueKind == JsonValueKind.Number)
+                pkg.Flags |= (Package.Flag)flSet.GetUInt32();
+            if (pEl.TryGetProperty("flags_clear", out var flClr) && flClr.ValueKind == JsonValueKind.Number)
+                pkg.Flags &= ~(Package.Flag)flClr.GetUInt32();
+
+            if (pEl.TryGetProperty("combat_style", out var csEl))
+            {
+                if (csEl.ValueKind == JsonValueKind.Null)
+                    pkg.CombatStyle.Clear();
+                else if (csEl.ValueKind == JsonValueKind.Object)
+                {
+                    string csKind = csEl.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+                        ? kEl.GetString()!
+                        : "own";
+                    uint csLid = ParseLocalId(csEl, "local_id");
+                    if (csKind == "own" && !ownCombatStyleIds.Contains(csLid))
+                        throw new RefusalException($"PACK {pedid} references unknown own CSTY 0x{csLid:X6}");
+                    pkg.CombatStyle.SetTo(ResolveKindAndId(csKind, csLid, sfModKey, coreModKey, outModKey));
+                }
+            }
+
+            if (pEl.TryGetProperty("clear_conditions", out var ccEl) && ccEl.ValueKind == JsonValueKind.True)
+                pkg.Conditions.Clear();
+
+            if (pEl.TryGetProperty("has_linked_ref_conditions", out var hlrArr) && hlrArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var cEl in hlrArr.EnumerateArray())
+                {
+                    var kwFk = ResolveOptionalKeyword(
+                        cEl, "keyword_kind", "keyword_local_id",
+                        sfModKey, coreModKey, outModKey, ownKeywordIds, $"PACK {pedid} HasLinkedRef");
+                    string opStr = cEl.TryGetProperty("operator", out var opEl) && opEl.ValueKind == JsonValueKind.String
+                        ? opEl.GetString()!
+                        : "==";
+                    float cmpVal = cEl.TryGetProperty("value", out var valEl) && valEl.ValueKind == JsonValueKind.Number
+                        ? valEl.GetSingle()
+                        : 1.0f;
+                    Condition.Flag cFlags = 0;
+                    if (cEl.TryGetProperty("or", out var orEl) && orEl.ValueKind == JsonValueKind.True)
+                        cFlags |= Condition.Flag.OR;
+                    var condData = new HasLinkedRefConditionData { RunOnType = Condition.RunOnType.Subject };
+                    condData.FirstParameter.Link.SetTo(kwFk);
+                    pkg.Conditions.Add(new ConditionFloat
+                    {
+                        CompareOperator = ParseCompareOperator(opStr),
+                        Flags = cFlags,
+                        ComparisonValue = cmpVal,
+                        Data = condData,
+                    });
+                }
+            }
+
+            if (pEl.TryGetProperty("rebind_target_data", out var rtArr) && rtArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var rtEl in rtArr.EnumerateArray())
+                {
+                    sbyte slot = checked((sbyte)rtEl.GetProperty("slot").GetInt32());
+                    var kwFk = ResolveOptionalKeyword(
+                        rtEl, "keyword_kind", "keyword_local_id",
+                        sfModKey, coreModKey, outModKey, ownKeywordIds, $"PACK {pedid} Data[{slot}]");
+                    if (!pkg.Data.TryGetValue(slot, out var rawData) || rawData is not PackageDataTarget pdt)
+                        throw new RefusalException($"PACK {pedid} donor 0x{donorId:X6} has no PackageDataTarget at slot {slot}");
+                    int cntOrDist = rtEl.TryGetProperty("count_or_distance", out var cdEl) && cdEl.ValueKind == JsonValueKind.Number
+                        ? cdEl.GetInt32()
+                        : (pdt.Target is PackageTargetLinkedReference existingLr ? existingLr.CountOrDistance : 0);
+                    pdt.Target = new PackageTargetLinkedReference
+                    {
+                        Keyword = new FormLink<IKeywordGetter>(kwFk),
+                        CountOrDistance = cntOrDist,
+                    };
+                }
+            }
+
+            if (pEl.TryGetProperty("rebind_location_data", out var rlArr) && rlArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var rlEl in rlArr.EnumerateArray())
+                {
+                    sbyte slot = checked((sbyte)rlEl.GetProperty("slot").GetInt32());
+                    var kwFk = ResolveOptionalKeyword(
+                        rlEl, "keyword_kind", "keyword_local_id",
+                        sfModKey, coreModKey, outModKey, ownKeywordIds, $"PACK {pedid} Location[{slot}]");
+                    if (!pkg.Data.TryGetValue(slot, out var rawData) || rawData is not PackageDataLocation pdl)
+                        throw new RefusalException($"PACK {pedid} donor 0x{donorId:X6} has no PackageDataLocation at slot {slot}");
+                    pdl.Location.Target = new LocationKeyword
+                    {
+                        Link = new FormLink<IKeywordGetter>(kwFk),
+                    };
+                    if (rlEl.TryGetProperty("radius", out var radEl) && radEl.ValueKind == JsonValueKind.Number)
+                    {
+                        float rad = radEl.GetSingle();
+                        if (!float.IsFinite(rad) || rad < 0f)
+                            throw new RefusalException($"PACK {pedid} invalid location radius {rad}");
+                        pdl.Location.Radius = BitConverter.SingleToUInt32Bits(rad);
+                    }
+                }
+            }
+
+            mod.Packages.Add(pkg);
+            ownPackageIds.Add(pid);
+            formIds[$"PACK:{pedid}"] = pid;
+        }
+    }
+
+    private static void BuildFormListsFromArray(
+        StarfieldMod mod,
+        JsonElement flistsEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownFormListIds,
+        Dictionary<string, uint> formIds,
+        IReadOnlyDictionary<string, ModKey>? extraMastersByName = null)
+    {
+        var release = StarfieldRelease.Starfield;
+        var specs = new List<(FormList Rec, JsonElement Spec)>();
+        foreach (var flEl in flistsEl.EnumerateArray())
+        {
+            uint fid = ParseLocalId(flEl, "local_id");
+            ReserveId(usedIds, fid, "FLST");
+            string fedid = flEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("form_lists[].edid missing");
+            var flst = new FormList(new FormKey(outModKey, fid), release)
+            {
+                EditorID = fedid,
+                FormVersion = 581,
+            };
+            ownFormListIds.Add(fid);
+            formIds[$"FLST:{fedid}"] = fid;
+            specs.Add((flst, flEl));
+        }
+
+        foreach (var (flst, flEl) in specs)
+        {
+            if (flEl.TryGetProperty("items", out var itsEl) && itsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var itEl in itsEl.EnumerateArray())
+                {
+                    string iKind = itEl.TryGetProperty("kind", out var ikEl) && ikEl.ValueKind == JsonValueKind.String
+                        ? ikEl.GetString()!
+                        : "own";
+                    string? iMaster = itEl.TryGetProperty("master", out var mEl) && mEl.ValueKind == JsonValueKind.String
+                        ? mEl.GetString()
+                        : null;
+                    uint iLid = ParseLocalId(itEl, "local_id");
+                    if (iKind == "own" && !usedIds.Contains(iLid))
+                        throw new RefusalException($"FLST {flst.EditorID} references unknown own FormID 0x{iLid:X6}");
+                    flst.Items.Add(new FormLink<IStarfieldMajorRecordGetter>(
+                        ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey, extraMastersByName, iMaster)));
+                }
+            }
+            mod.FormLists.Add(flst);
+        }
+    }
+
+    private static void BuildLeveledItemsFromArray(
+        StarfieldMod mod,
+        JsonElement lvlisEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        IReadOnlySet<uint> ownArmoIds,
+        HashSet<uint> ownLeveledItemIds,
+        Dictionary<string, uint> formIds,
+        IReadOnlyDictionary<string, ModKey>? extraMastersByName = null,
+        IReadOnlyDictionary<ModKey, HashSet<uint>>? extraMasterItemIds = null)
+    {
+        var release = StarfieldRelease.Starfield;
+        var built = new List<(LeveledItem Rec, JsonElement Spec)>();
+        foreach (var lvEl in lvlisEl.EnumerateArray())
+        {
+            uint lid = ParseLocalId(lvEl, "local_id");
+            ReserveId(usedIds, lid, "LVLI");
+            string ledid = lvEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("leveled_items[].edid missing");
+            float chanceNone = lvEl.TryGetProperty("chance_none", out var cnEl) && cnEl.ValueKind == JsonValueKind.Number
+                ? cnEl.GetSingle()
+                : 0.0f;
+            if (!float.IsFinite(chanceNone) || chanceNone < 0f || chanceNone > 100f)
+                throw new RefusalException($"LVLI {ledid} invalid chance_none {chanceNone}");
+            uint rawFlags = lvEl.TryGetProperty("flags", out var flEl) && flEl.ValueKind == JsonValueKind.Number
+                ? flEl.GetUInt32()
+                : 0u;
+            var lvli = new LeveledItem(new FormKey(outModKey, lid), release)
+            {
+                EditorID = ledid,
+                FormVersion = 581,
+                ChanceNone = chanceNone,
+                Flags = (LeveledItem.Flag)rawFlags,
+                Entries = new ExtendedList<LeveledItemEntry>(),
+            };
+            ownLeveledItemIds.Add(lid);
+            formIds[$"LVLI:{ledid}"] = lid;
+            built.Add((lvli, lvEl));
+        }
+
+        foreach (var (lvli, lvEl) in built)
+        {
+            if (lvEl.TryGetProperty("entries", out var entArr) && entArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var eEl in entArr.EnumerateArray())
+                {
+                    short level = eEl.TryGetProperty("level", out var lvlEl) && lvlEl.ValueKind == JsonValueKind.Number
+                        ? checked((short)lvlEl.GetInt32())
+                        : (short)1;
+                    short count = eEl.TryGetProperty("count", out var cntEl) && cntEl.ValueKind == JsonValueKind.Number
+                        ? checked((short)cntEl.GetInt32())
+                        : (short)1;
+                    double entryChance = eEl.TryGetProperty("chance_none", out var ecnEl) && ecnEl.ValueKind == JsonValueKind.Number
+                        ? ecnEl.GetDouble()
+                        : 0.0;
+                    if (!double.IsFinite(entryChance) || entryChance < 0.0 || entryChance > 1.0)
+                        throw new RefusalException($"LVLI {lvli.EditorID} entry chance_none {entryChance} must be in [0, 1]");
+                    string iKind = eEl.TryGetProperty("kind", out var ikEl) && ikEl.ValueKind == JsonValueKind.String
+                        ? ikEl.GetString()!
+                        : "own";
+                    string? iMaster = eEl.TryGetProperty("master", out var mEl) && mEl.ValueKind == JsonValueKind.String
+                        ? mEl.GetString()
+                        : null;
+                    uint iLid = ParseLocalId(eEl, "local_id");
+                    if (iKind == "own" && !ownArmoIds.Contains(iLid) && !ownLeveledItemIds.Contains(iLid))
+                        throw new RefusalException($"LVLI {lvli.EditorID} references unknown own ARMO/LVLI 0x{iLid:X6}");
+                    var itemFk = ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey, extraMastersByName, iMaster);
+                    if (iKind == "extra_master" && extraMasterItemIds != null
+                        && extraMasterItemIds.TryGetValue(itemFk.ModKey, out var validIds)
+                        && !validIds.Contains(iLid))
+                    {
+                        throw new RefusalException($"LVLI {lvli.EditorID} entry 0x{iLid:X6} not found in extra master {itemFk.ModKey}");
+                    }
+                    lvli.Entries!.Add(new LeveledItemEntry
+                    {
+                        Level = level,
+                        Count = count,
+                        ChanceNone = new Percent(entryChance),
+                        Reference = new FormLink<IItemGetter>(itemFk),
+                    });
+                }
+            }
+            if (lvli.Entries == null || lvli.Entries.Count == 0)
+                throw new RefusalException($"LVLI {lvli.EditorID} has 0 entries");
+            mod.LeveledItems.Add(lvli);
         }
     }
 
@@ -712,6 +1206,7 @@ public static class ActOneBuilder
         ModKey outModKey,
         HashSet<uint> usedIds,
         IReadOnlySet<uint> ownArmoIds,
+        IReadOnlySet<uint> ownLeveledItemIds,
         HashSet<uint> ownOutfitIds,
         Dictionary<string, uint> formIds)
     {
@@ -731,8 +1226,8 @@ public static class ActOneBuilder
                         ? ikEl.GetString()!
                         : "own";
                     uint iLid = ParseLocalId(itEl, "local_id");
-                    if (iKind == "own" && !ownArmoIds.Contains(iLid))
-                        throw new RefusalException($"OTFT {oedid} references unknown own ARMO 0x{iLid:X6}");
+                    if (iKind == "own" && !ownArmoIds.Contains(iLid) && !ownLeveledItemIds.Contains(iLid))
+                        throw new RefusalException($"OTFT {oedid} references unknown own ARMO/LVLI 0x{iLid:X6}");
                     items.Add(new FormLink<IOutfitTargetGetter>(
                         ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey)));
                 }
@@ -749,6 +1244,74 @@ public static class ActOneBuilder
             mod.Outfits.Add(otft);
             ownOutfitIds.Add(oid);
             formIds[$"OTFT:{oedid}"] = oid;
+        }
+    }
+
+    private static PlacedPrimitive BuildPlacedPrimitiveFromSpec(JsonElement prEl, string label)
+    {
+        var bounds = ReadVec3(prEl.GetProperty("bounds"), $"{label}.primitive.bounds");
+        string typeRaw = prEl.TryGetProperty("type", out var tEl) && tEl.ValueKind == JsonValueKind.String
+            ? tEl.GetString()!.Trim().ToLowerInvariant()
+            : "box";
+        var pType = typeRaw switch
+        {
+            "none" or "0" => PlacedPrimitive.TypeEnum.None,
+            "box" or "1" => PlacedPrimitive.TypeEnum.Box,
+            "sphere" or "2" => PlacedPrimitive.TypeEnum.Sphere,
+            "plane" or "3" => PlacedPrimitive.TypeEnum.Plane,
+            "line" or "4" => PlacedPrimitive.TypeEnum.Line,
+            "ellipsoid" or "5" => PlacedPrimitive.TypeEnum.Ellipsoid,
+            _ => throw new RefusalException($"Unsupported primitive type '{typeRaw}' for {label}"),
+        };
+        var color = prEl.TryGetProperty("color", out var cEl) && cEl.ValueKind == JsonValueKind.Array
+            ? ReadRgba(cEl)
+            : Color.FromArgb(0, 200, 120, 40);
+        float unk = prEl.TryGetProperty("unknown", out var uEl) && uEl.ValueKind == JsonValueKind.Number
+            ? uEl.GetSingle()
+            : 0.35f;
+        return new PlacedPrimitive
+        {
+            Bounds = bounds,
+            Color = color,
+            Unknown = unk,
+            Type = pType,
+        };
+    }
+
+    private static void ApplyLinkedReferences(
+        string ownerLabel,
+        ExtendedList<LinkedReferences> dstList,
+        JsonElement linkedRefsEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        IReadOnlySet<uint> ownKeywordIds,
+        IReadOnlyDictionary<uint, FormKey> cellPlacedById)
+    {
+        foreach (var lrEl in linkedRefsEl.EnumerateArray())
+        {
+            var kwFk = ResolveOptionalKeyword(
+                lrEl, "keyword_kind", "keyword_local_id",
+                sfModKey, coreModKey, outModKey, ownKeywordIds, $"{ownerLabel} XLKR");
+            string tgtKind = lrEl.TryGetProperty("target_kind", out var tkEl) && tkEl.ValueKind == JsonValueKind.String
+                ? tkEl.GetString()!
+                : "own";
+            uint tgtLid = ParseLocalId(lrEl, "target_local_id");
+            FormKey tgtFk;
+            if (tgtKind == "own")
+            {
+                if (!cellPlacedById.TryGetValue(tgtLid, out tgtFk))
+                    throw new RefusalException($"{ownerLabel} XLKR references unknown or out-of-cell own placed ref 0x{tgtLid:X6}");
+            }
+            else
+            {
+                tgtFk = ResolveKindAndId(tgtKind, tgtLid, sfModKey, coreModKey, outModKey);
+            }
+            dstList.Add(new LinkedReferences
+            {
+                KeywordOrReference = new FormLink<IKeywordLinkedReferenceGetter>(kwFk),
+                Reference = new FormLink<IPlacedGetter>(tgtFk),
+            });
         }
     }
 
@@ -1095,7 +1658,12 @@ public static class ActOneBuilder
         IReadOnlySet<uint>? ownVoiceIds = null,
         IReadOnlySet<uint>? ownOutfitIds = null,
         IReadOnlyDictionary<string, ModKey>? extraMastersByName = null,
-        IReadOnlyDictionary<ModKey, HashSet<uint>>? extraMasterItemIds = null)
+        IReadOnlyDictionary<ModKey, HashSet<uint>>? extraMasterItemIds = null,
+        IReadOnlySet<uint>? ownCombatStyleIds = null,
+        IReadOnlySet<uint>? ownPackageIds = null,
+        IReadOnlySet<uint>? ownFormListIds = null,
+        IReadOnlySet<uint>? ownLeveledItemIds = null,
+        IReadOnlySet<uint>? ownArmoIds = null)
     {
         var humanRaceKey = new FormKey(sfModKey, SfHumanRaceLocalId);
         uint nid = ParseLocalId(nEl, "local_id");
@@ -1209,10 +1777,20 @@ public static class ActOneBuilder
             npc.Class.SetTo(ResolveKindAndId(cKind, cLid, sfModKey, coreModKey, outModKey, extraMastersByName));
         }
 
-        if (nEl.TryGetProperty("combat_style", out var csEl) && csEl.ValueKind == JsonValueKind.Object)
+        if (nEl.TryGetProperty("combat_style", out var csEl))
         {
-            string csKind = csEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
-            npc.CombatStyle.SetTo(ResolveKindAndId(csKind, ParseLocalId(csEl, "local_id"), sfModKey, coreModKey, outModKey, extraMastersByName));
+            if (csEl.ValueKind == JsonValueKind.Null)
+            {
+                npc.CombatStyle.Clear();
+            }
+            else if (csEl.ValueKind == JsonValueKind.Object)
+            {
+                string csKind = csEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                uint csLid = ParseLocalId(csEl, "local_id");
+                if (csKind == "own" && (ownCombatStyleIds == null || !ownCombatStyleIds.Contains(csLid)))
+                    throw new RefusalException($"NPC {nedid} references unknown own CSTY 0x{csLid:X6}");
+                npc.CombatStyle.SetTo(ResolveKindAndId(csKind, csLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+            }
         }
 
         if (nEl.TryGetProperty("default_outfit", out var doEl) && doEl.ValueKind == JsonValueKind.Object)
@@ -1281,12 +1859,30 @@ public static class ActOneBuilder
             {
                 string pKind = pEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
                 uint pLid = ParseLocalId(pEl, "local_id");
+                if (pKind == "own" && (ownPackageIds == null || !ownPackageIds.Contains(pLid)))
+                    throw new RefusalException($"NPC {nedid} references unknown own PACK 0x{pLid:X6}");
                 npc.Packages.Add(new FormLink<IPackageGetter>(ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey, extraMastersByName)));
             }
         }
         else
         {
             npc.Packages.RemoveAll(pk => pk.FormKey.ModKey != sfModKey);
+        }
+
+        if (nEl.TryGetProperty("default_package_list", out var dplEl))
+        {
+            if (dplEl.ValueKind == JsonValueKind.Null)
+            {
+                npc.DefaultPackageList.Clear();
+            }
+            else if (dplEl.ValueKind == JsonValueKind.Object)
+            {
+                string dplKind = dplEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "own") : "own";
+                uint dplLid = ParseLocalId(dplEl, "local_id");
+                if (dplKind == "own" && (ownFormListIds == null || !ownFormListIds.Contains(dplLid)))
+                    throw new RefusalException($"NPC {nedid} references unknown own FLST 0x{dplLid:X6}");
+                npc.DefaultPackageList.SetTo(ResolveKindAndId(dplKind, dplLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+            }
         }
 
         if (nEl.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
@@ -1300,6 +1896,12 @@ public static class ActOneBuilder
                     ? mEl.GetString()
                     : null;
                 uint iLid = ParseLocalId(itEl, "local_id");
+                if (iKind == "own"
+                    && (ownLeveledItemIds == null || !ownLeveledItemIds.Contains(iLid))
+                    && (ownArmoIds == null || !ownArmoIds.Contains(iLid)))
+                {
+                    throw new RefusalException($"NPC {nedid} references unknown own item (LVLI/ARMO) 0x{iLid:X6}");
+                }
                 var itemFk = ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey, extraMastersByName, iMaster);
                 if (iKind == "extra_master" && extraMasterItemIds != null
                     && extraMasterItemIds.TryGetValue(itemFk.ModKey, out var validIds)
@@ -2010,8 +2612,13 @@ public static class ActOneBuilder
             var ownFactionIds = new HashSet<uint>();
             var ownClassIds = new HashSet<uint>();
             var ownVoiceIds = new HashSet<uint>();
+            var ownKeywordIds = new HashSet<uint>();
+            var ownCombatStyleIds = new HashSet<uint>();
+            var ownPackageIds = new HashSet<uint>();
+            var ownFormListIds = new HashSet<uint>();
             var ownArmaIds = new HashSet<uint>();
             var ownArmoIds = new HashSet<uint>();
+            var ownLeveledItemIds = new HashSet<uint>();
             var ownOutfitIds = new HashSet<uint>();
             var ownNpcIds = new HashSet<uint>();
             var ownPlacedRefIds = new HashSet<uint>();
@@ -2020,18 +2627,34 @@ public static class ActOneBuilder
                 ? raiderMod.Npcs.ToDictionary(n => n.FormKey.ID)
                 : new Dictionary<uint, INpcGetter>();
 
-            // Optional custom Factions (FACT), Classes (CLAS), VoiceTypes (VTYP), Apparel (ARMA/ARMO/OTFT), and human actor templates (NPC_)
+            // Optional custom Factions (FACT), Classes (CLAS), VoiceTypes (VTYP), Keywords (KYWD),
+            // CombatStyles (CSTY), Packages (PACK), FormLists (FLST), Apparel (ARMA/ARMO),
+            // LeveledItems (LVLI), Outfits (OTFT), and human actor templates (NPC_)
             if (root.TryGetProperty("factions", out var facsEl) && facsEl.ValueKind == JsonValueKind.Array)
             {
                 BuildFactionsFromArray(mod, facsEl, sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, formIds);
             }
             if (root.TryGetProperty("classes", out var classesEl) && classesEl.ValueKind == JsonValueKind.Array)
             {
-                BuildClassesFromArray(mod, sf, classesEl, outModKey, usedIds, ownClassIds, formIds);
+                BuildClassesFromArray(mod, sf, classesEl, sfModKey, coreModKey, outModKey, usedIds, ownClassIds, formIds);
             }
             if (root.TryGetProperty("voice_types", out var voicesEl) && voicesEl.ValueKind == JsonValueKind.Array)
             {
                 BuildVoiceTypesFromArray(mod, voicesEl, outModKey, usedIds, ownVoiceIds, formIds);
+            }
+            if (root.TryGetProperty("keywords", out var kwsEl) && kwsEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildKeywordsFromArray(mod, kwsEl, outModKey, usedIds, ownKeywordIds, formIds);
+            }
+            if (root.TryGetProperty("combat_styles", out var cstyArrEl) && cstyArrEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildCombatStylesFromArray(mod, sf, cstyArrEl, outModKey, usedIds, ownCombatStyleIds, formIds);
+            }
+            if (root.TryGetProperty("packages", out var pkgsArrEl) && pkgsArrEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildPackagesFromArray(
+                    mod, sf, pkgsArrEl, sfModKey, coreModKey, outModKey, usedIds,
+                    ownKeywordIds, ownCombatStyleIds, ownPackageIds, formIds);
             }
             if (root.TryGetProperty("armor_addons", out var armasEl) && armasEl.ValueKind == JsonValueKind.Array)
             {
@@ -2041,9 +2664,23 @@ public static class ActOneBuilder
             {
                 BuildArmorsFromArray(mod, sf, armosEl, sfModKey, coreModKey, outModKey, usedIds, ownArmaIds, ownArmoIds, formIds);
             }
+            if (root.TryGetProperty("leveled_items", out var lvlisEl) && lvlisEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildLeveledItemsFromArray(
+                    mod, lvlisEl, sfModKey, coreModKey, outModKey, usedIds,
+                    ownArmoIds, ownLeveledItemIds, formIds, extraMastersByName, extraMasterItemIds);
+            }
             if (root.TryGetProperty("outfits", out var outfitsEl) && outfitsEl.ValueKind == JsonValueKind.Array)
             {
-                BuildOutfitsFromArray(mod, outfitsEl, sfModKey, coreModKey, outModKey, usedIds, ownArmoIds, ownOutfitIds, formIds);
+                BuildOutfitsFromArray(
+                    mod, outfitsEl, sfModKey, coreModKey, outModKey, usedIds,
+                    ownArmoIds, ownLeveledItemIds, ownOutfitIds, formIds);
+            }
+            if (root.TryGetProperty("form_lists", out var flistsEl) && flistsEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildFormListsFromArray(
+                    mod, flistsEl, sfModKey, coreModKey, outModKey, usedIds,
+                    ownFormListIds, formIds, extraMastersByName);
             }
             if (root.TryGetProperty("actor_templates", out var actTplsEl) && actTplsEl.ValueKind == JsonValueKind.Array)
             {
@@ -2052,7 +2689,8 @@ public static class ActOneBuilder
                     var npc = BuildHumanNpcFromSpec(
                         nEl, sfNpcsById, raiderNpcsById, raiderMod,
                         sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, ownNpcIds, formIds,
-                        ownClassIds, ownVoiceIds, ownOutfitIds, extraMastersByName, extraMasterItemIds);
+                        ownClassIds, ownVoiceIds, ownOutfitIds, extraMastersByName, extraMasterItemIds,
+                        ownCombatStyleIds, ownPackageIds, ownFormListIds, ownLeveledItemIds, ownArmoIds);
                     mod.Npcs.Add(npc);
                 }
             }
@@ -2378,6 +3016,9 @@ public static class ActOneBuilder
                     FarHeightRange = ReadFinite(xl, "far_height_range"),
                 };
 
+                var cellPlacedById = new Dictionary<uint, FormKey>();
+                var pendingLinkedRefs = new List<(string Label, ExtendedList<LinkedReferences> List, JsonElement Spec)>();
+
                 // Placed copied interior refs
                 foreach (var crEl in cEl.GetProperty("copied_refs").EnumerateArray())
                 {
@@ -2387,6 +3028,7 @@ public static class ActOneBuilder
                     uint blocal = ParseLocalId(crEl, "base_local_id");
                     var baseFk = ResolveKindAndId(bkind, blocal, sfModKey, coreModKey, outModKey);
                     bool persistent = crEl.GetProperty("persistent").GetBoolean();
+                    bool disabled = crEl.TryGetProperty("disabled", out var disEl) && disEl.GetBoolean();
                     string edid = crEl.TryGetProperty("edid", out var eEl) ? (eEl.GetString() ?? "") : "";
                     float scale = crEl.TryGetProperty("scale", out var scEl) ? scEl.GetSingle() : 1.0f;
 
@@ -2401,18 +3043,23 @@ public static class ActOneBuilder
                         obj.Scale = scale;
                     if (persistent)
                         obj.MajorRecordFlagsRaw |= 0x400;
+                    if (disabled)
+                        obj.MajorRecordFlagsRaw |= 0x800;
                     if (crEl.TryGetProperty("xtel", out var xtEl) && xtEl.ValueKind == JsonValueKind.Object)
                         ApplyTeleport(obj, xtEl, outModKey);
                     if (crEl.TryGetProperty("vmad", out var vmEl) && vmEl.ValueKind == JsonValueKind.Object)
                         obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
+                    if (crEl.TryGetProperty("linked_refs", out var lrEl) && lrEl.ValueKind == JsonValueKind.Array)
+                        pendingLinkedRefs.Add(($"REFR 0x{rid:X6}", obj.LinkedReferences, lrEl));
 
                     if (persistent) cell.Persistent.Add(obj);
                     else cell.Temporary.Add(obj);
                     ownPlacedRefIds.Add(rid);
+                    cellPlacedById[rid] = obj.FormKey;
                     totalCopiedRefs++;
                 }
 
-                // Extra interior refs (e.g. autoload doors and terrain-core static prop recoveries)
+                // Extra interior refs (e.g. autoload doors, primitives, patrol waypoints, terrain-core prop recoveries)
                 if (cEl.TryGetProperty("extra_interior_refs", out var exEl) && exEl.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var xrEl in exEl.EnumerateArray())
@@ -2446,9 +3093,14 @@ public static class ActOneBuilder
                             ApplyTeleport(obj, xtEl, outModKey);
                         if (xrEl.TryGetProperty("vmad", out var vmEl) && vmEl.ValueKind == JsonValueKind.Object)
                             obj.VirtualMachineAdapter = BuildPlacedObjectVmad(vmEl, sfModKey, coreModKey, outModKey);
+                        if (xrEl.TryGetProperty("primitive", out var prEl) && prEl.ValueKind == JsonValueKind.Object)
+                            obj.Primitive = BuildPlacedPrimitiveFromSpec(prEl, $"extra ref 0x{rid:X6}");
+                        if (xrEl.TryGetProperty("linked_refs", out var lrEl) && lrEl.ValueKind == JsonValueKind.Array)
+                            pendingLinkedRefs.Add(($"ExtraREFR 0x{rid:X6}", obj.LinkedReferences, lrEl));
                         if (persistent) cell.Persistent.Add(obj);
                         else cell.Temporary.Add(obj);
                         ownPlacedRefIds.Add(rid);
+                        cellPlacedById[rid] = obj.FormKey;
                         totalCopiedRefs++;
                     }
                 }
@@ -2499,6 +3151,7 @@ public static class ActOneBuilder
                     if (persistent) cell.Persistent.Add(obj);
                     else cell.Temporary.Add(obj);
                     ownPlacedRefIds.Add(rid);
+                    cellPlacedById[rid] = obj.FormKey;
                     totalLightRefs++;
                 }
 
@@ -2564,11 +3217,23 @@ public static class ActOneBuilder
                             achr.EnableParent = ep;
                         }
 
+                        if (aEl.TryGetProperty("linked_refs", out var lrEl) && lrEl.ValueKind == JsonValueKind.Array)
+                            pendingLinkedRefs.Add(($"InteriorACHR 0x{aid:X6}", achr.LinkedReferences, lrEl));
+
                         if (persistent) cell.Persistent.Add(achr);
                         else cell.Temporary.Add(achr);
+                        cellPlacedById[aid] = achr.FormKey;
                         formIds[$"ACHR:{(string.IsNullOrEmpty(aedid) ? aid.ToString("X6") : aedid)}"] = aid;
                         totalIntActors++;
                     }
+                }
+
+                // Second pass: resolve all cell-internal XLKR (linked_refs) after all REFRs and ACHRs exist
+                foreach (var (lbl, dstList, lrSpec) in pendingLinkedRefs)
+                {
+                    ApplyLinkedReferences(
+                        lbl, dstList, lrSpec,
+                        sfModKey, coreModKey, outModKey, ownKeywordIds, cellPlacedById);
                 }
 
                 // Exterior doors placed into core persistent TopCell
@@ -2799,6 +3464,47 @@ public static class ActOneSelfTest
         sfMod.Doors.Add(new Door(new FormKey(sfKey, 0x01ED77u), release) { EditorID = "SynthAutoDoor", Flags = Door.Flag.Automatic });
         sfMod.AcousticSpaces.Add(new AcousticSpace(new FormKey(sfKey, 0x000950u), release) { EditorID = "SynthCaveAspc" });
         sfMod.Factions.Add(new Faction(new FormKey(sfKey, 0x01C21Cu), release) { EditorID = "SynthPlayerFaction" });
+        sfMod.Activators.Add(new Mutagen.Bethesda.Starfield.Activator(new FormKey(sfKey, 0x0089B5u), release) { EditorID = "SynthSandboxPrim" });
+        sfMod.IdleMarkers.Add(new IdleMarker(new FormKey(sfKey, 0x002CE2u), release) { EditorID = "SynthPatrolMarker" });
+        sfMod.CombatStyles.Add(new CombatStyle(new FormKey(sfKey, 0x0545F1u), release)
+        {
+            EditorID = "SynthDonorCsty",
+            OffensiveMult = ActOneBuilder.FloatToCstyPercent(0.5f),
+            DefensiveMult = ActOneBuilder.FloatToCstyPercent(0.5f),
+            RangedAccuracyMult = ActOneBuilder.FloatToCstyPercent(0.5f),
+        });
+        var synthPatrolDonor = new Package(new FormKey(sfKey, 0x020482u), release)
+        {
+            EditorID = "SynthDonorPatrolPack",
+            Type = Package.Types.Package,
+            Flags = Package.Flag.WeaponDrawn,
+        };
+        synthPatrolDonor.Data[0] = new PackageDataTarget
+        {
+            Type = PackageDataTarget.Types.SingleRef,
+            Target = new PackageTargetLinkedReference { Keyword = new FormLink<IKeywordGetter>(FormKey.Null) },
+        };
+        sfMod.Packages.Add(synthPatrolDonor);
+        var synthHoldDonor = new Package(new FormKey(sfKey, 0x00D8CDu), release)
+        {
+            EditorID = "SynthDonorHoldPack",
+            Type = Package.Types.Package,
+        };
+        synthHoldDonor.Conditions.Add(new ConditionFloat
+        {
+            CompareOperator = CompareOperator.EqualTo,
+            ComparisonValue = 1.0f,
+            Data = new IsInInteriorConditionData { RunOnType = Condition.RunOnType.Subject },
+        });
+        synthHoldDonor.Data[0] = new PackageDataLocation
+        {
+            Location = new LocationTargetRadius
+            {
+                Target = new LocationTarget(),
+                Radius = BitConverter.SingleToUInt32Bits(10.0f),
+            },
+        };
+        sfMod.Packages.Add(synthHoldDonor);
         sfMod.ModHeader.Stats.NextFormID = 0x130000u;
         var sfPath = Path.Combine(dir, sfKey.FileName);
         sfMod.BeginWrite.ToPath(sfPath).WithNoLoadOrder().Write();
@@ -3237,14 +3943,75 @@ public static class ActOneSelfTest
                     },
                 },
             },
-            classes = new[]
+            classes = new object[]
             {
-                new { local_id = "0x027002", edid = "SynthOwnRaiderClass", full_name = "Synth Raider", description = "" },
-                new { local_id = "0x027003", edid = "SynthOwnCitizenClass", full_name = "Synth Citizen", description = "" },
+                new
+                {
+                    local_id = "0x027002", edid = "SynthOwnRaiderClass", full_name = "Synth Raider", description = "",
+                    properties = new[] { new { kind = "starfield", local_id = "0x000810", value = 65.0f } },
+                },
+                new
+                {
+                    local_id = "0x027003", edid = "SynthOwnCitizenClass", full_name = "Synth Citizen", description = "",
+                    properties = new[] { new { kind = "starfield", local_id = "0x000810", value = 60.0f } },
+                },
             },
             voice_types = new[]
             {
                 new { local_id = "0x027004", edid = "SynthOwnRaiderVoice", female = false, allow_default_dialogue = false },
+            },
+            keywords = new[]
+            {
+                new { local_id = "0x027030", edid = "SynthKwPatrol" },
+                new { local_id = "0x027031", edid = "SynthKwHold" },
+            },
+            combat_styles = new[]
+            {
+                new
+                {
+                    local_id = "0x027032",
+                    edid = "SynthOwnCombatStyle",
+                    donor_formid = "0x0545F1",
+                    flags = 1u,
+                    offensive_mult = 0.6f,
+                    defensive_mult = 0.4f,
+                    ranged_accuracy_mult = 0.8f,
+                    melee_bash_mult = 1.5f,
+                    cover_search_distance_mult = 1.0f,
+                },
+            },
+            packages = new object[]
+            {
+                new
+                {
+                    local_id = "0x027033",
+                    edid = "SynthOwnPatrolPack",
+                    donor_formid = "0x020482",
+                    clear_conditions = true,
+                    has_linked_ref_conditions = new[]
+                    {
+                        new { keyword_kind = "own", keyword_local_id = "0x027030", @operator = "==", value = 1.0f },
+                    },
+                    rebind_target_data = new[]
+                    {
+                        new { slot = 0, keyword_kind = "own", keyword_local_id = "0x027030" },
+                    },
+                },
+                new
+                {
+                    local_id = "0x027034",
+                    edid = "SynthOwnHoldPack",
+                    donor_formid = "0x00D8CD",
+                    clear_conditions = true,
+                    has_linked_ref_conditions = new[]
+                    {
+                        new { keyword_kind = "own", keyword_local_id = "0x027031", @operator = "==", value = 1.0f },
+                    },
+                    rebind_location_data = new[]
+                    {
+                        new { slot = 0, keyword_kind = "own", keyword_local_id = "0x027031", radius = 2.5f },
+                    },
+                },
             },
             armor_addons = new[]
             {
@@ -3273,6 +4040,31 @@ public static class ActOneSelfTest
                     armatures = new[] { new { addon_index = 0, kind = "own", local_id = "0x027005" } },
                 },
             },
+            leveled_items = new object[]
+            {
+                new
+                {
+                    local_id = "0x027035",
+                    edid = "SynthOwnAutoWeapons",
+                    chance_none = 0.0f,
+                    flags = 3u,
+                    entries = new[]
+                    {
+                        new { level = 1, count = 1, chance_none = 0.0, kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000A10" },
+                    },
+                },
+                new
+                {
+                    local_id = "0x027036",
+                    edid = "SynthOwnBossArmorList",
+                    chance_none = 0.0f,
+                    flags = 2u,
+                    entries = new[]
+                    {
+                        new { level = 1, count = 1, chance_none = 0.0, kind = "own", local_id = "0x027006" },
+                    },
+                },
+            },
             outfits = new[]
             {
                 new
@@ -3280,6 +4072,25 @@ public static class ActOneSelfTest
                     local_id = "0x027007",
                     edid = "SynthOwnRaiderOutfit",
                     items = new[] { new { kind = "own", local_id = "0x027006" } },
+                },
+                new
+                {
+                    local_id = "0x027008",
+                    edid = "SynthOwnBossOutfit",
+                    items = new[] { new { kind = "own", local_id = "0x027036" } },
+                },
+            },
+            form_lists = new[]
+            {
+                new
+                {
+                    local_id = "0x027037",
+                    edid = "SynthOwnDefaultPackList",
+                    items = new[]
+                    {
+                        new { kind = "own", local_id = "0x027033" },
+                        new { kind = "own", local_id = "0x027034" },
+                    },
                 },
             },
             actor_templates = new object[]
@@ -3300,12 +4111,19 @@ public static class ActOneSelfTest
                     voice_local_id = "0x027004",
                     class_kind = "own",
                     class_local_id = "0x027002",
-                    default_outfit = new { kind = "own", local_id = "0x027007" },
-                    space_outfit = new { kind = "own", local_id = "0x027007" },
-                    factions = new[] { new { kind = "own", local_id = "0x027001", rank = 0 } },
-                    items = new[]
+                    combat_style = new { kind = "own", local_id = "0x027032" },
+                    packages = new[]
                     {
-                        new { kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000A10", count = 1 },
+                        new { kind = "own", local_id = "0x027033" },
+                        new { kind = "own", local_id = "0x027034" },
+                    },
+                    default_package_list = new { kind = "own", local_id = "0x027037" },
+                    default_outfit = new { kind = "own", local_id = "0x027008" },
+                    space_outfit = new { kind = "own", local_id = "0x027008" },
+                    factions = new[] { new { kind = "own", local_id = "0x027001", rank = 0 } },
+                    items = new object[]
+                    {
+                        new { kind = "own", local_id = "0x027035", count = 1 },
                         new { kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000811", count = 24 },
                     },
                     properties = new[]
@@ -3330,6 +4148,9 @@ public static class ActOneSelfTest
                     voice_local_id = "0x027004",
                     class_kind = "own",
                     class_local_id = "0x027003",
+                    combat_style = (object?)null,
+                    packages = Array.Empty<object>(),
+                    default_package_list = (object?)null,
                     default_outfit = new { kind = "own", local_id = "0x027007" },
                     space_outfit = new { kind = "own", local_id = "0x027007" },
                     factions = Array.Empty<object>(),
@@ -3339,7 +4160,91 @@ public static class ActOneSelfTest
                     },
                 },
             },
-            cells = interiorsSpec.cells,
+            cells = new[]
+            {
+                new
+                {
+                    new_cell_local_id = "0x020001",
+                    new_cell_edid = "Synth_IntCell",
+                    new_cell_name = "Synth Interior",
+                    b10_cell_local_id = "0x000910",
+                    acoustic_space = new { kind = "starfield", local_id = "0x000950" },
+                    music_type_local_id = "0x050001",
+                    location = interiorsSpec.cells[0].location,
+                    lighting_template = interiorsSpec.cells[0].lighting_template,
+                    image_space = interiorsSpec.cells[0].image_space,
+                    cell_lighting = interiorsSpec.cells[0].cell_lighting,
+                    light_bases = interiorsSpec.cells[0].light_bases,
+                    light_refs = interiorsSpec.cells[0].light_refs,
+                    copied_bases = interiorsSpec.cells[0].copied_bases,
+                    copied_refs = interiorsSpec.cells[0].copied_refs,
+                    extra_interior_refs = new object[]
+                    {
+                        new
+                        {
+                            new_local_id = "0x021002", base_kind = "core", base_local_id = "0x001001",
+                            persistent = false, pos = new[] { 2.0f, 3.0f, 0.5f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.25f,
+                        },
+                        new
+                        {
+                            new_local_id = "0x027080", base_kind = "starfield", base_local_id = "0x00003B",
+                            persistent = true, disabled = true, edid = "SynthEnableParent",
+                            pos = new[] { 0.0f, 0.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.0f,
+                        },
+                        new
+                        {
+                            new_local_id = "0x027090", base_kind = "starfield", base_local_id = "0x002CE2",
+                            persistent = false, disabled = false, edid = "SynthPatrolWp1",
+                            pos = new[] { 1.0f, 0.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.0f,
+                            linked_refs = new[]
+                            {
+                                new { keyword_kind = "none", target_kind = "own", target_local_id = "0x027091" },
+                            },
+                        },
+                        new
+                        {
+                            new_local_id = "0x027091", base_kind = "starfield", base_local_id = "0x002CE2",
+                            persistent = false, disabled = false, edid = "SynthPatrolWp2",
+                            pos = new[] { 4.0f, 0.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.0f,
+                            linked_refs = new[]
+                            {
+                                new { keyword_kind = "none", target_kind = "own", target_local_id = "0x027090" },
+                            },
+                        },
+                        new
+                        {
+                            new_local_id = "0x027092", base_kind = "starfield", base_local_id = "0x0089B5",
+                            persistent = false, disabled = false, edid = "SynthHoldPrim",
+                            pos = new[] { 3.0f, 4.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f }, scale = 1.0f,
+                            primitive = new { bounds = new[] { 2.0f, 3.0f, 4.0f }, type = "box", color = new[] { 255, 128, 0 } },
+                        },
+                    },
+                    interior_actors = new object[]
+                    {
+                        new
+                        {
+                            new_local_id = "0x027100", edid = "SynthGuardRef", npc_local_id = "0x027010",
+                            persistent = false, disabled = false, starts_dead = false, level_mod = 1,
+                            pos = new[] { 3.0f, 4.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 1.5f },
+                            enable_parent = new { parent_kind = "own", parent_local_id = "0x027080", flags = 0u },
+                            linked_refs = new object[]
+                            {
+                                new { keyword_kind = "own", keyword_local_id = "0x027030", target_kind = "own", target_local_id = "0x027090" },
+                                new { keyword_kind = "own", keyword_local_id = "0x027031", target_kind = "own", target_local_id = "0x027092" },
+                                new { keyword_kind = "own", keyword_local_id = "0x027030", target_kind = "own", target_local_id = "0x027101" },
+                            },
+                        },
+                        new
+                        {
+                            new_local_id = "0x027101", edid = "SynthCorpseRef", npc_local_id = "0x027011",
+                            persistent = false, disabled = false, starts_dead = true,
+                            pos = new[] { -2.0f, 1.0f, 0.0f }, rot = new[] { 0.0f, 0.0f, 0.0f },
+                        },
+                    },
+                    exterior_doors = interiorsSpec.cells[0].exterior_doors,
+                    navm_seeds = interiorsSpec.cells[0].navm_seeds,
+                },
+            },
         };
 
         var dressSpecPath = Path.Combine(dir, "interiors_dress.json");
@@ -3355,35 +4260,105 @@ public static class ActOneSelfTest
         if (builtDress.ModHeader.MasterReferences.Count != 3 || builtDress.Quests.Count != 0)
             throw new RefusalException("Dress selftest master count / 0-quest check failed");
         var dClas = builtDress.Classes.Single(c => c.FormKey.ID == 0x027002u);
+        var dCitClas = builtDress.Classes.Single(c => c.FormKey.ID == 0x027003u);
+        var citHp = dCitClas.Properties?.FirstOrDefault(p => p.ActorValue.FormKey == new FormKey(sfKey, 0x000810u));
+        if (citHp == null || Math.Abs(citHp.Value - 60.0f) > 1e-4f)
+            throw new RefusalException("Dress selftest CLAS properties override check failed");
         var dVtyp = builtDress.VoiceTypes.Single(v => v.FormKey.ID == 0x027004u);
         if (dVtyp.Flags.HasFlag(VoiceType.Flag.AllowDefaultDialog) || dVtyp.Flags.HasFlag(VoiceType.Flag.Female))
             throw new RefusalException("Dress selftest VTYP flags check failed");
+        if (builtDress.Keywords.Count != 2)
+            throw new RefusalException("Dress selftest KYWD count check failed");
+        var dCsty = builtDress.CombatStyles.Single(c => c.FormKey.ID == 0x027032u);
+        if (Math.Abs(ActOneBuilder.CstyPercentToFloat(dCsty.OffensiveMult) - 0.6f) > 1e-4f
+            || Math.Abs(ActOneBuilder.CstyPercentToFloat(dCsty.RangedAccuracyMult) - 0.8f) > 1e-4f
+            || Math.Abs(dCsty.MeleeBashMult - 1.5f) > 1e-4f
+            || dCsty.Flags != CombatStyle.Flag.Dueling)
+        {
+            throw new RefusalException("Dress selftest CSTY IEEE float round-trip check failed");
+        }
+        var dPatrolPack = builtDress.Packages.Single(p => p.FormKey.ID == 0x027033u);
+        var dHoldPack = builtDress.Packages.Single(p => p.FormKey.ID == 0x027034u);
+        if (dPatrolPack.Conditions.Count != 1
+            || dPatrolPack.Data[0] is not IPackageDataTargetGetter dPdt
+            || dPdt.Target is not IPackageTargetLinkedReferenceGetter dPtLr
+            || dPtLr.Keyword.FormKey != new FormKey(builtDress.ModKey, 0x027030u))
+        {
+            throw new RefusalException("Dress selftest patrol PACK target/condition rebind check failed");
+        }
+        if (dHoldPack.Conditions.Count != 1
+            || dHoldPack.Data[0] is not IPackageDataLocationGetter dPdl
+            || dPdl.Location.Target is not ILocationKeywordGetter dLk
+            || dLk.Link.FormKey != new FormKey(builtDress.ModKey, 0x027031u))
+        {
+            throw new RefusalException("Dress selftest hold PACK location/condition rebind check failed");
+        }
         var dArma = builtDress.ArmorAddons.Single(a => a.FormKey.ID == 0x027005u);
         if (dArma.WorldModel?.Male?.File?.GivenPath != "synth\\armor\\raider_m.nif")
             throw new RefusalException("Dress selftest ARMA WorldModel check failed");
         var dArmo = builtDress.Armors.Single(a => a.FormKey.ID == 0x027006u);
         if (dArmo.Armatures.Count != 1 || dArmo.Armatures[0].ArmorAddon.FormKey != dArma.FormKey)
             throw new RefusalException("Dress selftest ARMO Armatures check failed");
+        var dAutoLvli = builtDress.LeveledItems.Single(l => l.FormKey.ID == 0x027035u);
+        var dBossLvli = builtDress.LeveledItems.Single(l => l.FormKey.ID == 0x027036u);
+        if (dAutoLvli.Entries == null || dAutoLvli.Entries.Count != 1 || dAutoLvli.Entries[0].Reference.FormKey != new FormKey(weapKey, 0x000A10u)
+            || dBossLvli.Entries == null || dBossLvli.Entries.Count != 1 || dBossLvli.Entries[0].Reference.FormKey != dArmo.FormKey)
+        {
+            throw new RefusalException("Dress selftest own LVLI check failed");
+        }
         var dOtft = builtDress.Outfits.Single(o => o.FormKey.ID == 0x027007u);
-        if (dOtft.Items == null || dOtft.Items.Count != 1 || dOtft.Items[0].FormKey != dArmo.FormKey)
-            throw new RefusalException("Dress selftest OTFT Items check failed");
+        var dBossOtft = builtDress.Outfits.Single(o => o.FormKey.ID == 0x027008u);
+        if (dOtft.Items == null || dOtft.Items.Count != 1 || dOtft.Items[0].FormKey != dArmo.FormKey
+            || dBossOtft.Items == null || dBossOtft.Items.Count != 1 || dBossOtft.Items[0].FormKey != dBossLvli.FormKey)
+        {
+            throw new RefusalException("Dress selftest OTFT (ARMO and LVLI) check failed");
+        }
+        var dFlst = builtDress.FormLists.Single(f => f.FormKey.ID == 0x027037u);
+        if (dFlst.Items.Count != 2 || dFlst.Items[0].FormKey != dPatrolPack.FormKey)
+            throw new RefusalException("Dress selftest FLST check failed");
         var dNpc = builtDress.Npcs.Single(n => n.FormKey.ID == 0x027010u);
         if (dNpc.Voice.FormKey != dVtyp.FormKey
             || dNpc.Class.FormKey != dClas.FormKey
-            || dNpc.DefaultOutfit.FormKey != dOtft.FormKey
-            || dNpc.SpaceOutfit.FormKey != dOtft.FormKey
+            || dNpc.CombatStyle.FormKey != dCsty.FormKey
+            || dNpc.Packages.Count != 2
+            || dNpc.Packages[0].FormKey != dPatrolPack.FormKey
+            || dNpc.DefaultPackageList.FormKey != dFlst.FormKey
+            || dNpc.DefaultOutfit.FormKey != dBossOtft.FormKey
+            || dNpc.SpaceOutfit.FormKey != dBossOtft.FormKey
             || dNpc.Factions.Count != 1
             || dNpc.Factions[0].Faction.FormKey != new FormKey(builtDress.ModKey, 0x027001u)
             || dNpc.Items == null || dNpc.Items.Count != 2
-            || dNpc.Items.Any(it => it.Item.Item.FormKey.ModKey != weapKey))
+            || dNpc.Items[0].Item.Item.FormKey != dAutoLvli.FormKey
+            || dNpc.Items[1].Item.Item.FormKey.ModKey != weapKey)
         {
-            throw new RefusalException("Dress selftest NPC_ owned VTYP/CLAS/OTFT/FACT or extra_master CNTO check failed");
+            throw new RefusalException("Dress selftest NPC_ owned VTYP/CLAS/CSTY/PACK/FLST/OTFT/LVLI check failed");
         }
         var dCorpse = builtDress.Npcs.Single(n => n.FormKey.ID == 0x027011u);
-        if (dCorpse.Factions.Count != 0)
-            throw new RefusalException("Dress selftest corpse NPC_ non-empty factions check failed");
+        if (dCorpse.Factions.Count != 0 || !dCorpse.CombatStyle.IsNull || dCorpse.Packages.Count != 0)
+            throw new RefusalException("Dress selftest corpse NPC_ clean factions/CSTY/PACK check failed");
+        var dCell = builtDress.Cells.Records.SelectMany(b => b.SubBlocks).SelectMany(s => s.Cells).Single(c => c.FormKey.ID == 0x020001u);
+        var dEnMarker = dCell.Persistent.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x027080u);
+        if ((dEnMarker.MajorRecordFlagsRaw & 0xC00) != 0xC00)
+            throw new RefusalException("Dress selftest enable marker initial disabled+persistent flags check failed");
+        var dPrim = dCell.Temporary.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x027092u);
+        if (dPrim.Primitive == null || dPrim.Primitive.Type != PlacedPrimitive.TypeEnum.Box
+            || Math.Abs(dPrim.Primitive.Bounds.X - 2.0f) > 1e-4f || Math.Abs(dPrim.Primitive.Bounds.Z - 4.0f) > 1e-4f)
+        {
+            throw new RefusalException("Dress selftest XPRM primitive check failed");
+        }
+        var dWp1 = dCell.Temporary.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x027090u);
+        var dWp2 = dCell.Temporary.OfType<IPlacedObjectGetter>().Single(r => r.FormKey.ID == 0x027091u);
+        var dGuardAchr = dCell.Temporary.OfType<IPlacedNpcGetter>().Single(a => a.FormKey.ID == 0x027100u);
+        if (dWp1.LinkedReferences.Count != 1 || dWp1.LinkedReferences[0].Reference.FormKey != dWp2.FormKey
+            || dWp2.LinkedReferences.Count != 1 || dWp2.LinkedReferences[0].Reference.FormKey != dWp1.FormKey
+            || dGuardAchr.LinkedReferences.Count != 3
+            || dGuardAchr.LinkedReferences[0].KeywordOrReference.FormKey != new FormKey(builtDress.ModKey, 0x027030u)
+            || dGuardAchr.LinkedReferences[2].Reference.FormKey != new FormKey(builtDress.ModKey, 0x027101u))
+        {
+            throw new RefusalException("Dress selftest XLKR two-pass REFR->REFR / ACHR->REFR / ACHR->ACHR check failed");
+        }
 
-        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, int_actors={res.InteriorActorCount}, log_ctdas={res.QuestLogConditionCount}, quest_aliases={res.QuestAliasCount}; dress={dressOutPath} ({dressRes.SizeBytes:N0} B, masters=3, qust=0, clas={builtDress.Classes.Count}, vtyp={builtDress.VoiceTypes.Count}, otft={builtDress.Outfits.Count})");
+        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, int_actors={res.InteriorActorCount}, log_ctdas={res.QuestLogConditionCount}, quest_aliases={res.QuestAliasCount}; dress={dressOutPath} ({dressRes.SizeBytes:N0} B, masters=3, qust=0, clas={builtDress.Classes.Count}, vtyp={builtDress.VoiceTypes.Count}, kw={builtDress.Keywords.Count}, csty={builtDress.CombatStyles.Count}, pack={builtDress.Packages.Count}, flst={builtDress.FormLists.Count}, lvli={builtDress.LeveledItems.Count}, otft={builtDress.Outfits.Count})");
         return 0;
     }
 }

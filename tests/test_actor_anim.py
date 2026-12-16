@@ -190,8 +190,32 @@ class AfxTests(unittest.TestCase):
         self.assertEqual([c.tag for c in root], ["is_state", "tag", "filename", "events", "audios"])
         self.assertEqual([c.tag for c in root.find("events/event")], ["frame", "name", "payload"])
         self.assertEqual(aa.parse_afx(raw), {"tag": "WalkForward", "filename": "WalkForward.af", "is_state": 1,
+                                             "rampout": None, "flags": [],
                                              "events": [(15, "SyncLeftFoot", ""), (30, "SyncRightFoot", "")],
                                              "audio": [(0, "NPC_MiniBotA_Walk_Start")]})
+
+    def test_flags_and_rampout_vanilla_order(self):
+        raw = aa.afx("EnterFromStand", "EnterFromStand.af", 0, events=[(1, "PathTweenerEnd", "")],
+                     audios=[(0, "Cue_Start")], flags=("Animation Driven", "  "), rampout=30)
+        root = ET.fromstring(raw)
+        self.assertEqual([c.tag for c in root], ["is_state", "tag", "filename", "rampout", "flags", "events", "audios"])
+        self.assertEqual(aa.parse_afx(raw), {"tag": "EnterFromStand", "filename": "EnterFromStand.af", "is_state": 0,
+                                             "rampout": 30, "flags": ["Animation Driven"],
+                                             "events": [(1, "PathTweenerEnd", "")],
+                                             "audio": [(0, "Cue_Start")]})
+        raw_zero = aa.afx("Idle", "Idle.af", 1, rampout=0)
+        self.assertEqual(aa.parse_afx(raw_zero)["rampout"], 0)
+        self.assertEqual(aa.parse_afx(raw_zero)["flags"], [])
+        raw_ws = b"<root><is_state>0</is_state><tag>T</tag><filename>T.af</filename><rampout> 15 </rampout><flags><flag> Animation Driven </flag><flag>   </flag></flags></root>"
+        parsed_ws = aa.parse_afx(raw_ws)
+        self.assertEqual(parsed_ws["rampout"], 15)
+        self.assertEqual(parsed_ws["flags"], ["Animation Driven"])
+        with self.assertRaises(aa.ActorAnimError):
+            aa.afx("Bad", "Bad.af", rampout=-1)
+        with self.assertRaises(aa.ActorAnimError):
+            aa.afx("Bad", "Bad.af", rampout=True)
+        with self.assertRaises(aa.ActorAnimError):
+            aa.afx("Bad", "Bad.af", audio=[(0, "A")], audios=[(0, "B")])
 
     def test_no_events_matches_anim_object_descriptor(self):
         from fo4sf import anim_object

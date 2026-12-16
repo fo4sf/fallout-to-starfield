@@ -1,13 +1,16 @@
 """Record-by-record and subrecord-by-subrecord gate for Workbench Single-Variable Arms.
 
-Verifies Arm K (KYWD TNAM=2 only on configured attach-point keywords) and
-Arm O (single Default OBTE/OBTF/FULL/OBTS before STOP on one configured WEAP)
-strictly against the installed baseline ESM, rejecting any second variable,
-stray subrecord, extra record, or FormID shift.
+Verifies Arm K (KYWD TNAM=2 only on configured attach-point keywords), Arm O
+(single Default OBTE/OBTF/FULL/OBTS before STOP on one configured WEAP), and
+Arm M (KYWD TNAM=5 only on configured mod-association keywords) strictly against
+the installed baseline ESM, rejecting any second variable, stray subrecord,
+extra record, or FormID shift. Also supports verifying `ma_*` keyword `TNAM`
+values across reference master ESMs.
 
 Usage:
   python.exe -I -B check_workbench_arms.py --config <cfg.json> --check-all
-  python.exe -I -B check_workbench_arms.py --config <cfg.json> --check-arm k|o --candidate <path>
+  python.exe -I -B check_workbench_arms.py --config <cfg.json> --arm k|o|m --candidate <path>
+  python.exe -I -B check_workbench_arms.py --check-ma-census <master.esm> [--expected-tnam 5]
   python.exe -I -B check_workbench_arms.py --selftest [--config <cfg.json>] [--choice4-esm <path>]
 """
 from __future__ import annotations
@@ -17,6 +20,7 @@ import hashlib
 import json
 import struct
 import sys
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -109,18 +113,20 @@ def _check_record_identity(
     return errors
 
 
-def check_arm_k(
+def _check_kywd_tnam_arm(
     base_data: bytes,
     cand_data: bytes,
-    arm_k_cfg: dict[str, Any],
+    arm_cfg: dict[str, Any],
+    arm_label: str,
+    default_tnam: int,
 ) -> tuple[list[str], dict[str, Any]]:
     """Verify candidate changes ONLY KYWD TNAM=<tnam_value> on the configured KYWDs."""
     errors: list[str] = []
-    tnam_value = int(arm_k_cfg.get("tnam_value", 2))
+    tnam_value = int(arm_cfg.get("tnam_value", default_tnam))
     expected_tnam = struct.pack("<I", tnam_value)
     target_map: dict[int, str | None] = {
         parse_hex_id(item["form_id"]): item.get("edid")
-        for item in arm_k_cfg["target_kywds"]
+        for item in arm_cfg["target_kywds"]
     }
 
     try:
@@ -134,6 +140,7 @@ def check_arm_k(
     cand_by_key = {(r.sig, r.form_id): r for r in cand_recs}
 
     changed_records: list[str] = []
+    non_target_changed = 0
     verified_targets = 0
     for key, b_rec in base_by_key.items():
         c_rec = cand_by_key.get(key)
@@ -143,6 +150,7 @@ def check_arm_k(
         is_target = sig == "KYWD" and fid in target_map
         if not is_target:
             if b_rec.raw_bytes != c_rec.raw_bytes:
+                non_target_changed += 1
                 changed_records.append(f"{sig} 0x{fid:08X}")
                 errors.append(
                     f"non-target record modified: {sig} 0x{fid:08X} "
@@ -157,9 +165,8 @@ def check_arm_k(
         if got_subs != expected_subs:
             errors.append(
                 f"KYWD 0x{fid:08X} ({target_map[fid] or ''}) subrecords mismatch: "
-                f"expected {[t for t, _ in expected_subs]}, got {[t for t, _ in got_subs]}"
+                f"expected {[t for t, _ in expected_subs]} (TNAM={tnam_value}), got {[t for t, _ in got_subs]}"
             )
-            # Flag explicit FULL addition if present
             if any(t == "FULL" for t, _ in got_subs) and not any(t == "FULL" for t, _ in b_rec.subs):
                 errors.append(f"KYWD 0x{fid:08X} illegally added FULL subrecord (second variable)")
         else:
@@ -170,16 +177,107 @@ def check_arm_k(
         errors.append(f"verified {verified_targets}/{len(target_map)} target KYWDs")
 
     summary = {
-        "arm": "K",
+        "arm": arm_label,
+        "tnam_value": tnam_value,
         "base_size": len(base_data),
         "cand_size": len(cand_data),
         "base_records": len(base_recs),
         "cand_records": len(cand_recs),
         "verified_target_kywds": verified_targets,
         "expected_target_kywds": len(target_map),
-        "other_records_changed": len([x for x in changed_records if not x.startswith("KYWD ")]),
+        "other_records_changed": non_target_changed,
     }
     return errors, summary
+
+
+def check_arm_k(
+    base_data: bytes,
+    cand_data: bytes,
+    arm_k_cfg: dict[str, Any],
+) -> tuple[list[str], dict[str, Any]]:
+    """Verify candidate changes ONLY KYWD TNAM=2 (AttachPoint) on the configured KYWDs."""
+    return _check_kywd_tnam_arm(base_data, cand_data, arm_k_cfg, arm_label="K", default_tnam=2)
+
+
+def check_arm_m(
+    base_data: bytes,
+    cand_data: bytes,
+    arm_m_cfg: dict[str, Any],
+) -> tuple[list[str], dict[str, Any]]:
+    """Verify candidate changes ONLY KYWD TNAM=5 (ModAssociation) on the configured ma_* KYWDs."""
+    return _check_kywd_tnam_arm(base_data, cand_data, arm_m_cfg, arm_label="M", default_tnam=5)
+
+
+def check_ma_keyword_type_census(
+    esm_path: str | Path,
+    expected_tnam: int = 5,
+    prefix: str = "ma_",
+) -> dict[str, Any]:
+    """Stream top-level GRUP KYWD in a master ESM and count prefix-matched keywords by TNAM value."""
+    path = Path(esm_path)
+    total_kywd = 0
+    matched = 0
+    expected_count = 0
+    mismatches: list[dict[str, Any]] = []
+    prefix_low = prefix.lower()
+    with path.open("rb") as fh:
+        hdr = fh.read(RECORD_HEADER_SIZE)
+        if len(hdr) < RECORD_HEADER_SIZE or hdr[:4] != b"TES4":
+            raise ValueError(f"{path}: not a TES4 plugin")
+        tes4_sz = struct.unpack_from("<I", hdr, 4)[0]
+        fh.seek(RECORD_HEADER_SIZE + tes4_sz)
+        while True:
+            gh = fh.read(RECORD_HEADER_SIZE)
+            if len(gh) < RECORD_HEADER_SIZE:
+                break
+            sig = gh[:4]
+            gsz = struct.unpack_from("<I", gh, 4)[0]
+            if sig != b"GRUP":
+                fh.seek(gsz, 1)
+                continue
+            label = gh[8:12]
+            gtype = struct.unpack_from("<I", gh, 12)[0]
+            payload_sz = gsz - RECORD_HEADER_SIZE
+            if gtype == 0 and label == b"KYWD":
+                buf = fh.read(payload_sz)
+                pos = 0
+                while pos + RECORD_HEADER_SIZE <= len(buf):
+                    rsig = buf[pos : pos + 4]
+                    rsz, rflags, rfid = struct.unpack_from("<III", buf, pos + 4)
+                    if rsig == b"GRUP":
+                        pos += rsz
+                        continue
+                    body = buf[pos + RECORD_HEADER_SIZE : pos + RECORD_HEADER_SIZE + rsz]
+                    pos += RECORD_HEADER_SIZE + rsz
+                    if rsig != b"KYWD":
+                        continue
+                    total_kywd += 1
+                    if rflags & COMPRESSED_FLAG:
+                        body = zlib.decompress(body[4:])
+                    edid = ""
+                    tnam: int | None = None
+                    for tag, _s, _e, sub_data in bwa.parse_subrecord_spans(body):
+                        if tag == "EDID":
+                            edid = sub_data.rstrip(b"\x00").decode("latin1", "replace")
+                        elif tag == "TNAM" and len(sub_data) == 4:
+                            tnam = struct.unpack("<I", sub_data)[0]
+                    if edid.lower().startswith(prefix_low):
+                        matched += 1
+                        if tnam == expected_tnam:
+                            expected_count += 1
+                        else:
+                            mismatches.append({"form_id": f"0x{rfid:08X}", "edid": edid, "tnam": tnam})
+                break
+            fh.seek(payload_sz, 1)
+    return {
+        "esm": str(path),
+        "prefix": prefix,
+        "expected_tnam": expected_tnam,
+        "total_kywd": total_kywd,
+        "matched_prefix": matched,
+        "expected_tnam_count": expected_count,
+        "mismatches": mismatches,
+    }
 
 
 def check_arm_o(
@@ -322,45 +420,88 @@ def _mutate_flip_subrecord_byte(esm_bytes: bytes, target_sig: bytes, target_fid:
 def _run_arm_selftest_suite(
     label: str,
     base_bytes: bytes,
-    arm_k_bytes: bytes,
-    arm_o_bytes: bytes,
-    arm_k_cfg: dict[str, Any],
-    arm_o_cfg: dict[str, Any],
+    arm_k_bytes: bytes | None,
+    arm_o_bytes: bytes | None,
+    arm_m_bytes: bytes | None,
+    arm_k_cfg: dict[str, Any] | None,
+    arm_o_cfg: dict[str, Any] | None,
+    arm_m_cfg: dict[str, Any] | None,
     combined_bad_bytes: bytes,
 ) -> tuple[bool, list[str]]:
     logs: list[str] = []
     ok_all = True
-    first_kw_id = parse_hex_id(arm_k_cfg["target_kywds"][0]["form_id"])
-    target_weap_id = parse_hex_id(arm_o_cfg["target_weap_id"])
+    cases: list[tuple[str, str, bytes, bool]] = []
 
-    # Planted faults on Arm K:
-    k_plus_full = _mutate_add_subrecord(arm_k_bytes, b"KYWD", first_kw_id, "FULL", b"Receiver\x00")
-    k_plus_weap = _mutate_flip_subrecord_byte(arm_k_bytes, b"WEAP", target_weap_id, "WAIM")
+    if arm_k_bytes is not None and arm_k_cfg is not None:
+        first_ap_id = parse_hex_id(arm_k_cfg["target_kywds"][0]["form_id"])
+        k_plus_full = _mutate_add_subrecord(arm_k_bytes, b"KYWD", first_ap_id, "FULL", b"Receiver\x00")
+        cases.extend([
+            (f"{label}: baseline as Arm K", "K", base_bytes, False),
+            (f"{label}: combined multi-change as Arm K", "K", combined_bad_bytes, False),
+            (f"{label}: Arm K + planted KYWD FULL", "K", k_plus_full, False),
+            (f"{label}: clean Arm K", "K", arm_k_bytes, True),
+        ])
+        if arm_o_cfg is not None:
+            target_weap_id = parse_hex_id(arm_o_cfg["target_weap_id"])
+            k_plus_weap = _mutate_flip_subrecord_byte(arm_k_bytes, b"WEAP", target_weap_id, "WAIM")
+            cases.append((f"{label}: Arm K + planted WEAP WAIM edit", "K", k_plus_weap, False))
+        if arm_o_bytes is not None:
+            cases.append((f"{label}: Arm O checked as Arm K (cross-arm)", "K", arm_o_bytes, False))
+        if arm_m_bytes is not None:
+            cases.append((f"{label}: Arm M checked as Arm K (cross-arm)", "K", arm_m_bytes, False))
 
-    # Planted faults on Arm O:
-    o_plus_kywd = _mutate_add_subrecord(arm_o_bytes, b"KYWD", first_kw_id, "TNAM", struct.pack("<I", 2))
-    o_plus_waim = _mutate_flip_subrecord_byte(arm_o_bytes, b"WEAP", target_weap_id, "WAIM")
+    if arm_o_bytes is not None and arm_o_cfg is not None:
+        target_weap_id = parse_hex_id(arm_o_cfg["target_weap_id"])
+        o_plus_waim = _mutate_flip_subrecord_byte(arm_o_bytes, b"WEAP", target_weap_id, "WAIM")
+        cases.extend([
+            (f"{label}: baseline as Arm O", "O", base_bytes, False),
+            (f"{label}: combined multi-change as Arm O", "O", combined_bad_bytes, False),
+            (f"{label}: Arm O + planted WEAP WAIM edit", "O", o_plus_waim, False),
+            (f"{label}: clean Arm O", "O", arm_o_bytes, True),
+        ])
+        if arm_k_cfg is not None:
+            first_ap_id = parse_hex_id(arm_k_cfg["target_kywds"][0]["form_id"])
+            o_plus_kywd = _mutate_add_subrecord(arm_o_bytes, b"KYWD", first_ap_id, "TNAM", struct.pack("<I", 2))
+            cases.append((f"{label}: Arm O + planted KYWD TNAM edit", "O", o_plus_kywd, False))
+        if arm_k_bytes is not None:
+            cases.append((f"{label}: Arm K checked as Arm O (cross-arm)", "O", arm_k_bytes, False))
+        if arm_m_bytes is not None:
+            cases.append((f"{label}: Arm M checked as Arm O (cross-arm)", "O", arm_m_bytes, False))
 
-    cases: list[tuple[str, str, bytes, bool]] = [
-        (f"{label}: baseline as Arm K", "K", base_bytes, False),
-        (f"{label}: baseline as Arm O", "O", base_bytes, False),
-        (f"{label}: combined multi-change as Arm K", "K", combined_bad_bytes, False),
-        (f"{label}: combined multi-change as Arm O", "O", combined_bad_bytes, False),
-        (f"{label}: Arm K + planted KYWD FULL", "K", k_plus_full, False),
-        (f"{label}: Arm K + planted WEAP WAIM edit", "K", k_plus_weap, False),
-        (f"{label}: Arm O + planted KYWD TNAM edit", "O", o_plus_kywd, False),
-        (f"{label}: Arm O + planted WEAP WAIM edit", "O", o_plus_waim, False),
-        (f"{label}: Arm O checked as Arm K (cross-arm)", "K", arm_o_bytes, False),
-        (f"{label}: Arm K checked as Arm O (cross-arm)", "O", arm_k_bytes, False),
-        (f"{label}: clean Arm K", "K", arm_k_bytes, True),
-        (f"{label}: clean Arm O", "O", arm_o_bytes, True),
-    ]
+    if arm_m_bytes is not None and arm_m_cfg is not None:
+        first_ma_id = parse_hex_id(arm_m_cfg["target_kywds"][0]["form_id"])
+        m_plus_full = _mutate_add_subrecord(arm_m_bytes, b"KYWD", first_ma_id, "FULL", b"ModAssoc\x00")
+        m_wrong_tnam = _mutate_flip_subrecord_byte(arm_m_bytes, b"KYWD", first_ma_id, "TNAM")
+        cases.extend([
+            (f"{label}: baseline as Arm M", "M", base_bytes, False),
+            (f"{label}: combined multi-change as Arm M", "M", combined_bad_bytes, False),
+            (f"{label}: Arm M + planted KYWD FULL", "M", m_plus_full, False),
+            (f"{label}: Arm M + wrong TNAM value", "M", m_wrong_tnam, False),
+            (f"{label}: clean Arm M", "M", arm_m_bytes, True),
+        ])
+        if arm_k_cfg is not None:
+            first_ap_id = parse_hex_id(arm_k_cfg["target_kywds"][0]["form_id"])
+            m_plus_ap = _mutate_add_subrecord(arm_m_bytes, b"KYWD", first_ap_id, "TNAM", struct.pack("<I", 2))
+            cases.append((f"{label}: Arm M + planted ap_* KYWD TNAM edit", "M", m_plus_ap, False))
+        if arm_o_cfg is not None:
+            target_weap_id = parse_hex_id(arm_o_cfg["target_weap_id"])
+            m_plus_weap = _mutate_flip_subrecord_byte(arm_m_bytes, b"WEAP", target_weap_id, "WAIM")
+            cases.append((f"{label}: Arm M + planted WEAP WAIM edit", "M", m_plus_weap, False))
+        if arm_k_bytes is not None:
+            cases.append((f"{label}: Arm K checked as Arm M (cross-arm)", "M", arm_k_bytes, False))
+        if arm_o_bytes is not None:
+            cases.append((f"{label}: Arm O checked as Arm M (cross-arm)", "M", arm_o_bytes, False))
 
     for name, arm, cand, expect_pass in cases:
         if arm == "K":
+            assert arm_k_cfg is not None
             errs, _ = check_arm_k(base_bytes, cand, arm_k_cfg)
-        else:
+        elif arm == "O":
+            assert arm_o_cfg is not None
             errs, _ = check_arm_o(base_bytes, cand, arm_o_cfg)
+        else:
+            assert arm_m_cfg is not None
+            errs, _ = check_arm_m(base_bytes, cand, arm_m_cfg)
         got_pass = len(errs) == 0
         matched = got_pass == expect_pass
         ok_all = ok_all and matched
@@ -376,13 +517,23 @@ def run_selftest(cfg: dict[str, Any] | None = None, choice4_esm: str | None = No
     syn_base, syn_cfg = bwa.make_synthetic_workbench_esm()
     syn_k, _ = bwa.build_arm_k(syn_base, syn_cfg["arm_k"])
     syn_o, _ = bwa.build_arm_o(syn_base, syn_cfg["arm_o"])
-    # Synthetic combined bad (both Arm K + Arm O + extra ZOOM group)
-    syn_both, _ = bwa.build_arm_o(syn_k, syn_cfg["arm_o"])
+    syn_m, _ = bwa.build_arm_m(syn_base, syn_cfg["arm_m"])
+    # Synthetic combined bad (Arm K + Arm O + Arm M + extra ZOOM group)
+    syn_ko, _ = bwa.build_arm_o(syn_k, syn_cfg["arm_o"])
+    syn_kom, _ = bwa.build_arm_m(syn_ko, syn_cfg["arm_m"])
     syn_zoom = bwa._pack_grup("ZOOM", bwa._pack_rec("ZOOM", 0x01000999, bwa.pack_subrecord("EDID", b"SYN_ZM\x00")))
-    syn_combined = syn_both + syn_zoom
+    syn_combined = syn_kom + syn_zoom
 
     syn_ok, syn_logs = _run_arm_selftest_suite(
-        "synthetic", syn_base, syn_k, syn_o, syn_cfg["arm_k"], syn_cfg["arm_o"], syn_combined
+        "synthetic",
+        syn_base,
+        syn_k,
+        syn_o,
+        syn_m,
+        syn_cfg["arm_k"],
+        syn_cfg["arm_o"],
+        syn_cfg["arm_m"],
+        syn_combined,
     )
     ok_all = ok_all and syn_ok
     print("=== CHECK_WORKBENCH_ARMS SELFTEST: SYNTHETIC ===")
@@ -391,14 +542,22 @@ def run_selftest(cfg: dict[str, Any] | None = None, choice4_esm: str | None = No
 
     if cfg is not None:
         base_bytes = Path(cfg["source_esm"]).read_bytes()
-        k_bytes = Path(cfg["arm_k"]["output_esm"]).read_bytes()
-        o_bytes = Path(cfg["arm_o"]["output_esm"]).read_bytes()
+        k_cfg = cfg.get("arm_k")
+        o_cfg = cfg.get("arm_o")
+        m_cfg = cfg.get("arm_m")
+        k_bytes = Path(k_cfg["output_esm"]).read_bytes() if k_cfg and Path(k_cfg["output_esm"]).is_file() else None
+        o_bytes = Path(o_cfg["output_esm"]).read_bytes() if o_cfg and Path(o_cfg["output_esm"]).is_file() else None
+        m_bytes = Path(m_cfg["output_esm"]).read_bytes() if m_cfg and Path(m_cfg["output_esm"]).is_file() else None
         if choice4_esm:
             comb_bytes = Path(choice4_esm).read_bytes()
+        elif k_bytes is not None and o_cfg is not None:
+            comb_bytes, _ = bwa.build_arm_o(k_bytes, o_cfg)
+        elif m_bytes is not None and k_cfg is not None:
+            comb_bytes, _ = bwa.build_arm_k(m_bytes, k_cfg)
         else:
-            comb_bytes, _ = bwa.build_arm_o(k_bytes, cfg["arm_o"])
+            comb_bytes = base_bytes
         real_ok, real_logs = _run_arm_selftest_suite(
-            "real", base_bytes, k_bytes, o_bytes, cfg["arm_k"], cfg["arm_o"], comb_bytes
+            "real", base_bytes, k_bytes, o_bytes, m_bytes, k_cfg, o_cfg, m_cfg, comb_bytes
         )
         ok_all = ok_all and real_ok
         print("=== CHECK_WORKBENCH_ARMS SELFTEST: REAL ===")
@@ -410,14 +569,36 @@ def run_selftest(cfg: dict[str, Any] | None = None, choice4_esm: str | None = No
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Single-variable gate for Workbench Arm K and Arm O.")
+    ap = argparse.ArgumentParser(description="Single-variable gate for Workbench Arm K, Arm O, and Arm M.")
     ap.add_argument("--config", help="Path to private workbench-arms-config.json")
-    ap.add_argument("--check-all", action="store_true", help="Verify both configured Arm K and Arm O")
-    ap.add_argument("--check-arm", choices=["k", "o", "K", "O"], help="Verify a single candidate ESM against arm K or O")
-    ap.add_argument("--candidate", help="Candidate ESM path for --check-arm")
+    ap.add_argument("--check-all", action="store_true", help="Verify all configured arms (K, O, M)")
+    ap.add_argument(
+        "--check-arm",
+        "--arm",
+        dest="check_arm",
+        choices=["k", "o", "m", "K", "O", "M"],
+        help="Verify a single candidate ESM against arm K, O, or M",
+    )
+    ap.add_argument("--candidate", help="Candidate ESM path for --check-arm/--arm")
+    ap.add_argument("--check-ma-census", help="Verify all prefix-matched KYWD records in a master ESM have expected TNAM")
+    ap.add_argument("--expected-tnam", type=int, default=5, help="Expected TNAM u32 value for --check-ma-census (default 5)")
+    ap.add_argument("--prefix", default="ma_", help="EDID prefix for --check-ma-census (default ma_)")
     ap.add_argument("--selftest", action="store_true", help="Run fail/pass self-tests")
-    ap.add_argument("--choice4-esm", help="Optional Choice-4 multi-change ESM to verify FAIL in --selftest")
+    ap.add_argument("--choice4-esm", help="Optional multi-change ESM to verify FAIL in --selftest")
     args = ap.parse_args(argv)
+
+    if args.check_ma_census:
+        res = check_ma_keyword_type_census(args.check_ma_census, expected_tnam=args.expected_tnam, prefix=args.prefix)
+        print(
+            f"MA CENSUS: esm={res['esm']} prefix={res['prefix']} "
+            f"matched={res['matched_prefix']} tnam_{res['expected_tnam']}={res['expected_tnam_count']} "
+            f"mismatches={len(res['mismatches'])} total_kywd={res['total_kywd']}"
+        )
+        if res["mismatches"]:
+            for m in res["mismatches"][:20]:
+                print(f"  MISMATCH: {m}")
+            return 1
+        return 0 if res["matched_prefix"] > 0 else 1
 
     cfg = None
     if args.config:
@@ -428,7 +609,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_selftest(cfg=cfg, choice4_esm=args.choice4_esm)
 
     if not cfg:
-        ap.error("--config is required unless --selftest is used")
+        ap.error("--config is required unless --selftest or --check-ma-census is used")
 
     base_path = Path(cfg["source_esm"])
     base_bytes = base_path.read_bytes()
@@ -439,14 +620,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_arm:
         if not args.candidate:
-            ap.error("--candidate is required with --check-arm")
+            ap.error("--candidate is required with --check-arm/--arm")
         cand_path = Path(args.candidate)
         cand_bytes = cand_path.read_bytes()
         arm = args.check_arm.upper()
         if arm == "K":
             errs, summary = check_arm_k(base_bytes, cand_bytes, cfg["arm_k"])
-        else:
+        elif arm == "O":
             errs, summary = check_arm_o(base_bytes, cand_bytes, cfg["arm_o"])
+        else:
+            errs, summary = check_arm_m(base_bytes, cand_bytes, cfg["arm_m"])
         print(f"=== CHECK ARM {arm}: {cand_path} (sha256={sha256_bytes(cand_bytes)}, size={len(cand_bytes)}) ===")
         print(f"  summary: {json.dumps(summary)}")
         if errs:
@@ -461,13 +644,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_all:
         any_fail = False
-        for arm, sub_cfg in (("K", cfg["arm_k"]), ("O", cfg["arm_o"])):
+        arm_entries = [
+            (arm, cfg[key])
+            for arm, key in (("K", "arm_k"), ("O", "arm_o"), ("M", "arm_m"))
+            if key in cfg
+        ]
+        if not arm_entries:
+            print("FAIL: no arms configured in JSON")
+            return 1
+        for arm, sub_cfg in arm_entries:
             cand_path = Path(sub_cfg["output_esm"])
             cand_bytes = cand_path.read_bytes()
             if arm == "K":
                 errs, summary = check_arm_k(base_bytes, cand_bytes, sub_cfg)
-            else:
+            elif arm == "O":
                 errs, summary = check_arm_o(base_bytes, cand_bytes, sub_cfg)
+            else:
+                errs, summary = check_arm_m(base_bytes, cand_bytes, sub_cfg)
             print(f"=== CHECK ARM {arm}: {cand_path} (sha256={sha256_bytes(cand_bytes)}, size={len(cand_bytes)}) ===")
             print(f"  summary: {json.dumps(summary)}")
             if errs:
@@ -479,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
         print("OVERALL WORKBENCH ARMS GATE: " + ("FAIL" if any_fail else "PASS"))
         return 1 if any_fail else 0
 
-    ap.error("specify --check-all, --check-arm, or --selftest")
+    ap.error("specify --check-all, --check-arm/--arm, --check-ma-census, or --selftest")
     return 2
 
 

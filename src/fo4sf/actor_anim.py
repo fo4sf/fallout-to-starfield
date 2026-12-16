@@ -334,11 +334,35 @@ def patch_root_motion(raw, translation, rotation):
 
 
 # ----------------------------------------------------------------------------------------------- .afx
-def afx(tag, filename=None, is_state=1, events=(), audio=()):
-    """The .afx sidecar in the vanilla element order (Mini Bot walkforward.afx: is_state, tag, filename, events, audios).
-    events: [(frame, name, payload)] e.g. (15, 'SyncLeftFoot', ''); audio: [(frame, foley)]. Built on
-    anim_object.descriptor, which writes is_state / tag / filename / audios; the events element is inserted before audios."""
+def afx(tag, filename=None, is_state=1, events=(), audio=(), flags=(), rampout=None, *, audios=None):
+    """The .afx sidecar in the vanilla element order (is_state, tag, filename, [rampout], [flags], [events], [audios]).
+    events: [(frame, name, payload)] e.g. (15, 'SyncLeftFoot', ''); audio/audios: [(frame, foley)];
+    flags: [str] e.g. ('Animation Driven',); rampout: optional non-negative int frame count. Built on
+    anim_object.descriptor, which writes is_state / tag / filename / audios."""
+    if audios is not None:
+        if audio:
+            raise ActorAnimError("pass either audio or audios, not both")
+        audio = audios
+    if rampout is not None:
+        if isinstance(rampout, bool):
+            raise ActorAnimError(f"rampout must be an int, not bool ({rampout!r})")
+        rampout = int(rampout)
+        if rampout < 0:
+            raise ActorAnimError(f"rampout must be >= 0, got {rampout}")
+    clean_flags = [str(f).strip() for f in (flags or ()) if str(f).strip()]
     root = ET.fromstring(anim_object.descriptor(tag, filename, is_state, audio))
+    at = next((i for i, child in enumerate(root) if child.tag == "audios"), len(root))
+    if rampout is not None:
+        ro = ET.Element("rampout")
+        ro.text = str(rampout)
+        root.insert(at, ro)
+        at += 1
+    if clean_flags:
+        fl = ET.Element("flags")
+        for flag_name in clean_flags:
+            ET.SubElement(fl, "flag").text = flag_name
+        root.insert(at, fl)
+        at += 1
     if events:
         ev = ET.Element("events")
         for frame, name, *payload in events:
@@ -346,8 +370,7 @@ def afx(tag, filename=None, is_state=1, events=(), audio=()):
             ET.SubElement(e, "frame").text = str(int(frame))
             ET.SubElement(e, "name").text = str(name)
             ET.SubElement(e, "payload").text = str(payload[0]) if payload and payload[0] else ""
-        at = [i for i, child in enumerate(root) if child.tag == "audios"]
-        root.insert(at[0] if at else len(root), ev)
+        root.insert(at, ev)
     for p in root.iter("payload"):
         if p.text is None:
             p.text = ""
@@ -355,9 +378,13 @@ def afx(tag, filename=None, is_state=1, events=(), audio=()):
 
 
 def parse_afx(raw):
-    """{tag, filename, is_state, events: [(frame, name, payload)], audio: [(frame, foley)]} of an .afx."""
+    """{tag, filename, is_state, rampout, flags: [str], events: [(frame, name, payload)], audio: [(frame, foley)]} of an .afx."""
     root = ET.fromstring(raw)
+    ro_text = root.findtext("rampout")
+    rampout = int(ro_text.strip()) if (ro_text is not None and ro_text.strip()) else None
+    flags = [f.text.strip() for f in root.findall("./flags/flag") if f.text and f.text.strip()]
     return {"tag": root.findtext("tag"), "filename": root.findtext("filename"), "is_state": int(root.findtext("is_state") or 0),
+            "rampout": rampout, "flags": flags,
             "events": [(int(e.findtext("frame")), e.findtext("name"), e.findtext("payload") or "") for e in root.iter("event")],
             "audio": [(int(a.findtext("frame")), a.findtext("foley")) for a in root.iter("audio")]}
 
@@ -592,7 +619,7 @@ class Calumi:
 
 
 def write_clip_files(cal, bones, poses, frame_count, folder, tag, keys_are="local", is_state=1, events=(), audio=(),
-                     precision="default", keep=(), stem=None):
+                     precision="default", keep=(), stem=None, flags=(), rampout=None):
     """One clip as vanilla lays it out: <folder>/<stem lower case>.af and .afx, the .afx naming <stem>.af (the Mini Bot's
     walkforward.afx names WalkForward.af). stem defaults to the tag; vanilla shares one tag between variants
     (knockdown_backward.afx and knockdown_forward.afx both carry tag Knockdown). poses as build_blocks takes them.
@@ -608,7 +635,7 @@ def write_clip_files(cal, bones, poses, frame_count, folder, tag, keys_are="loca
     folder = _outside_repo(folder)
     af = cal.write_clip(bones, blocks, frame_count, folder / (stem.lower() + ".af"), name=stem.lower(), precision=precision)
     sidecar = folder / (stem.lower() + ".afx")
-    sidecar.write_bytes(afx(tag, stem + ".af", is_state, events, audio))
+    sidecar.write_bytes(afx(tag, stem + ".af", is_state, events, audio, flags=flags, rampout=rampout))
     return {"af": af, "afx": sidecar, "blocks": len(blocks)}
 
 

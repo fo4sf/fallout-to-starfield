@@ -286,10 +286,24 @@ public static class WeaponsEarlyWriter
     {
         if (!File.Exists(jsonPath))
             throw new Refusal($"spec JSON does not exist: {jsonPath}");
-        var spec = JsonSerializer.Deserialize<EarlySpec>(File.ReadAllText(jsonPath))
-            ?? throw new Refusal($"failed to deserialize spec JSON: {jsonPath}");
+        EarlySpec? spec;
+        try
+        {
+            spec = JsonSerializer.Deserialize<EarlySpec>(File.ReadAllText(jsonPath));
+        }
+        catch (JsonException ex)
+        {
+            throw new Refusal($"invalid spec JSON ({jsonPath}): {ex.Message}");
+        }
+        if (spec == null)
+            throw new Refusal($"failed to deserialize spec JSON: {jsonPath}");
         if (spec.Weapons.Count == 0 || spec.Ammos.Count == 0)
             throw new Refusal("spec JSON must contain non-empty weapons and ammos lists");
+        foreach (var w in spec.Weapons)
+        {
+            if (w.ReloadCharging is null)
+                throw new Refusal($"weapon '{w.EdidOut}' missing required 'reload_charging' boolean key in spec JSON");
+        }
         return spec;
     }
 
@@ -644,12 +658,11 @@ public static class WeaponsEarlyWriter
                 w.ChargingAttack = ws.Charge.ChargingAttack;
             }
 
-            if (ws.ReloadCharging.HasValue)
-            {
-                w.ReloadCharging = ws.ReloadCharging.Value;
-                if (ws.ReloadCharging.Value)
-                    w.ReloadSingle = false;
-            }
+            bool reloadCharging = ws.ReloadCharging
+                ?? throw new Refusal($"weapon '{ws.EdidOut}' missing required 'reload_charging' boolean key in spec JSON");
+            w.ReloadCharging = reloadCharging;
+            if (reloadCharging)
+                w.ReloadSingle = false;
 
             w.NonPlayable = ws.NonPlayable;
             if (ws.NonPlayable)
@@ -1102,13 +1115,12 @@ public static class WeaponsEarlyWriter
                     throw new Refusal($"WEAP {ws.EdidOut} WCHG charge fields mismatch");
             }
 
-            if (ws.ReloadCharging.HasValue)
-            {
-                if (w.ReloadCharging != ws.ReloadCharging.Value)
-                    throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadCharging mismatch ({w.ReloadCharging} vs {ws.ReloadCharging.Value})");
-                if (ws.ReloadCharging.Value && w.ReloadSingle)
-                    throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadSingle must remain false when ReloadCharging is true");
-            }
+            bool wantReloadCharging = ws.ReloadCharging
+                ?? throw new Refusal($"weapon '{ws.EdidOut}' missing required 'reload_charging' boolean key in spec JSON");
+            if (w.ReloadCharging != wantReloadCharging)
+                throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadCharging mismatch ({w.ReloadCharging} vs {wantReloadCharging})");
+            if (wantReloadCharging && w.ReloadSingle)
+                throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadSingle must remain false when ReloadCharging is true");
         }
 
         foreach (var os in spec.Omods)
@@ -1218,6 +1230,7 @@ public static class WeaponsEarlyWriter
                     SfImpactKind = "explosive",
                     AttachPointEdids = new List<string>(),
                     Effective = new EffectiveStats { PhysicalDamage = 1f, Capacity = 0, Weight = 0.5f, Value = 10, AttackDelaySec = 0.5f, ApCost = 10f, MinRangeM = 5f, MaxRangeM = 20f },
+                    ReloadCharging = false,
                 }
             },
             Omods = new List<OmodSpec>
@@ -1308,6 +1321,41 @@ public static class WeaponsEarlyWriter
             catch (Refusal) { refused = true; }
             if (!refused)
                 throw new Refusal($"selftest expected Check to refuse tampered ESM ({label})");
+        }
+
+        // Negative spec check: omitting required 'reload_charging' key must refuse both Build and Check
+        var missingKeySpecPath = Path.Combine(scratchDir, "missing_reload_charging_spec.json");
+        var missingKeyJson = JsonSerializer.Serialize(
+            spec,
+            new JsonSerializerOptions { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
+        var docMissing = System.Text.Json.Nodes.JsonNode.Parse(missingKeyJson)!.AsObject();
+        docMissing["weapons"]!.AsArray()[0]!.AsObject().Remove("reload_charging");
+        File.WriteAllText(missingKeySpecPath, docMissing.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        {
+            bool refusedBuild = false;
+            try { Build(sfPath, missingKeySpecPath, Path.Combine(scratchDir, "missing_key_out")); }
+            catch (Refusal) { refusedBuild = true; }
+            if (!refusedBuild)
+                throw new Refusal("selftest expected Build to refuse spec missing 'reload_charging'");
+
+            bool refusedCheck = false;
+            try { Check(builtEsm, sfPath, missingKeySpecPath); }
+            catch (Refusal) { refusedCheck = true; }
+            if (!refusedCheck)
+                throw new Refusal("selftest expected Check to refuse spec missing 'reload_charging'");
+        }
+
+        // Negative spec check: non-boolean 'reload_charging' value must refuse Build
+        var badTypeSpecPath = Path.Combine(scratchDir, "bad_type_reload_charging_spec.json");
+        var docBadType = System.Text.Json.Nodes.JsonNode.Parse(missingKeyJson)!.AsObject();
+        docBadType["weapons"]!.AsArray()[0]!.AsObject()["reload_charging"] = "true";
+        File.WriteAllText(badTypeSpecPath, docBadType.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        {
+            bool refusedBadType = false;
+            try { Build(sfPath, badTypeSpecPath, Path.Combine(scratchDir, "bad_type_out")); }
+            catch (Refusal) { refusedBadType = true; }
+            if (!refusedBadType)
+                throw new Refusal("selftest expected Build to refuse non-boolean 'reload_charging'");
         }
 
         Console.WriteLine("WeaponsEarly selftest: ok");

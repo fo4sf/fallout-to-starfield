@@ -1,10 +1,13 @@
-"""Install-fit, disk-target, in-flight collision, and reference-SHA anchor gate.
+"""Install-fit, disk-target, in-flight collision, round-collision, master-diff, orphan-BA2, and reference-SHA anchor gate.
 
 Verifies MANIFEST.json entries and requests-for-claude.md blocks against:
 1. Target game Data\\ paths on live disk;
-2. Live installed receipt JSON (including UTF-8 BOM receipts and BA2 .pex entries);
+2. Live installed receipt JSON (including UTF-8 BOM receipts, active plugin list, and BA2 .pex entries);
 3. Staged in-flight update directories;
-4. Pinned read-only reference Git worktree HEAD SHA and verbatim line-range anchors.
+4. Intra-round duplicate target collisions across multiple MANIFEST.json files in one round;
+5. New TES4 MAST master dependencies added on staged plugins (.esm/.esp/.esl);
+6. Orphan .ba2 archives opened by no active or staged plugin;
+7. Pinned read-only reference Git worktree HEAD SHA and verbatim line-range anchors.
 """
 from __future__ import annotations
 
@@ -226,16 +229,127 @@ def probe_target(cfg: dict[str, Any], spec: str) -> dict[str, Any]:
     }
 
 
+_PLUGIN_EXTS = (".esm", ".esp", ".esl")
+_IMPLICIT_MASTERS = {
+    "starfield.esm",
+    "blueprintships-starfield.esm",
+    "constellation.esm",
+    "oldmars.esm",
+    "shatteredspace.esm",
+}
+_RE_BA2_PLUGIN_ARCHIVE = re.compile(
+    r"^(?P<stem>.+?)\s+-\s+(?P<kind>Main|Textures|Voices_[A-Za-z]{2}|Localization)\.ba2$",
+    re.IGNORECASE,
+)
+
+
+def is_implicit_master(name: str) -> bool:
+    low = name.strip().lower()
+    return low in _IMPLICIT_MASTERS or (low.startswith("sfbgs") and low.endswith(".esm"))
+
+
+def parse_tes4_masters(path: str | Path) -> list[str]:
+    """Read TES4 header MAST subrecords from a plugin (.esm/.esp/.esl)."""
+    with open(path, "rb") as f:
+        hdr = f.read(24)
+        if len(hdr) < 24 or hdr[:4] != b"TES4":
+            raise ValueError(f"{path}: not a TES4 plugin (magic={hdr[:4]!r})")
+        size = struct.unpack_from("<I", hdr, 4)[0]
+        body = f.read(size)
+        if len(body) != size:
+            raise ValueError(f"{path}: truncated TES4 header ({len(body)}/{size} B)")
+    masters: list[str] = []
+    pos = 0
+    big_size: int | None = None
+    while pos < len(body):
+        if pos + 6 > len(body):
+            raise ValueError(f"{path}: truncated TES4 subrecord header at {pos}")
+        tag = body[pos : pos + 4]
+        sz = struct.unpack_from("<H", body, pos + 4)[0]
+        pos += 6
+        if tag == b"XXXX":
+            if sz != 4 or pos + 4 > len(body):
+                raise ValueError(f"{path}: malformed XXXX at {pos - 6}")
+            big_size = struct.unpack_from("<I", body, pos)[0]
+            pos += 4
+            continue
+        if big_size is not None:
+            sz = big_size
+            big_size = None
+        if pos + sz > len(body):
+            raise ValueError(f"{path}: truncated TES4 subrecord {tag!r} at {pos}")
+        if tag == b"MAST":
+            raw = body[pos : pos + sz].rstrip(b"\x00")
+            masters.append(raw.decode("utf-8", "replace"))
+        pos += sz
+    return masters
+
+
+def collect_active_plugins(receipt_path: str) -> set[str]:
+    """Return lowercase active plugin filenames from installed receipt (`active` and `files`)."""
+    rec = load_json_bom_safe(receipt_path)
+    out: set[str] = set()
+    for item in rec.get("active", []):
+        if isinstance(item, str) and item.strip():
+            out.add(item.strip().lstrip("*").strip().lower())
+    for row in rec.get("files", []):
+        if isinstance(row, dict):
+            p = row.get("path", "")
+            if isinstance(p, str) and p.lower().endswith(_PLUGIN_EXTS):
+                out.add(os.path.basename(p).lower())
+    return out
+
+
+def _norm_master_allowance(raw: str) -> tuple[str, str]:
+    if ":" not in raw:
+        raise ValueError(f"Expected '<Plugin.esm>:<Master.esm>' for --allow-new-master, got {raw!r}")
+    plug, mast = raw.split(":", 1)
+    return plug.strip().lower(), mast.strip().lower()
+
+
+def _locate_staged_file(
+    manifest_path: str,
+    row: dict[str, Any],
+    target: str,
+    staged_root: str | None = None,
+) -> tuple[str | None, list[str]]:
+    m_dir = os.path.dirname(os.path.abspath(manifest_path))
+    candidates = []
+    if staged_root:
+        candidates.append(os.path.join(staged_root, target.replace("/", "\\")))
+    if isinstance(row.get("staged_path"), str):
+        candidates.append(row["staged_path"])
+    candidates.append(os.path.join(m_dir, "stage", target.replace("/", "\\")))
+    candidates.append(os.path.join(m_dir, target.replace("/", "\\")))
+    found = next((c for c in candidates if os.path.isfile(c)), None)
+    return found, candidates
+
+
 def validate_manifest(
     cfg: dict[str, Any],
     manifest_path: str,
     staged_root: str | None = None,
     allowed_in_flight: set[str] | None = None,
+    allowed_new_masters: set[tuple[str, str]] | None = None,
+    allowed_orphan_ba2: set[str] | None = None,
+    round_staged_plugins: set[str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     allowed = {norm_rel(x) for x in (allowed_in_flight or set())}
     for x in cfg.get("allowed_in_flight_overlaps", []):
         allowed.add(norm_rel(x))
+
+    allow_masters: set[tuple[str, str]] = set(allowed_new_masters or set())
+    for x in cfg.get("allowed_new_masters", []):
+        allow_masters.add(_norm_master_allowance(x))
+
+    allow_orphans: set[str] = {norm_rel(x) for x in (allowed_orphan_ba2 or set())}
+    for x in cfg.get("allowed_orphan_ba2", []):
+        allow_orphans.add(norm_rel(x))
+
+    baseline_plugins: dict[str, str] = {
+        norm_rel(k): str(v) for k, v in cfg.get("baseline_plugins", {}).items()
+    }
 
     data = load_json_bom_safe(manifest_path)
     priv_val = data.get("_private")
@@ -251,9 +365,16 @@ def validate_manifest(
     expected_checked = {os.path.normcase(os.path.abspath(p)) for p in [receipt_path, *in_flight_dirs]}
     game_roots: dict[str, str] = cfg["game_roots"]
     rec_index, _ = collect_receipt_index(receipt_path, game_roots)
+    active_plugins = collect_active_plugins(receipt_path)
     in_flight_targets, _ = collect_in_flight_index(in_flight_dirs)
 
-    m_dir = os.path.dirname(os.path.abspath(manifest_path))
+    manifest_staged_plugins: set[str] = set(round_staged_plugins or set())
+    for row in files:
+        if isinstance(row, dict) and isinstance(row.get("target"), str):
+            t_base = os.path.basename(row["target"].replace("/", "\\")).lower()
+            if t_base.endswith(_PLUGIN_EXTS):
+                manifest_staged_plugins.add(t_base)
+
     seen_targets: set[tuple[str, str]] = set()
 
     for idx, row in enumerate(files):
@@ -288,20 +409,13 @@ def validate_manifest(
             if missing_chk:
                 errors.append(f"{loc}: 'checked_against' missing {sorted(missing_chk)}")
 
-        tkey = (game.lower(), norm_rel(target))
+        nrel = norm_rel(target)
+        tkey = (game.lower(), nrel)
         if tkey in seen_targets:
             errors.append(f"{loc}: duplicate target {game}:{target} in same MANIFEST.json")
         seen_targets.add(tkey)
 
-        # Locate staged file on disk
-        candidates = []
-        if staged_root:
-            candidates.append(os.path.join(staged_root, target.replace("/", "\\")))
-        if isinstance(row.get("staged_path"), str):
-            candidates.append(row["staged_path"])
-        candidates.append(os.path.join(m_dir, "stage", target.replace("/", "\\")))
-        candidates.append(os.path.join(m_dir, target.replace("/", "\\")))
-        staged_file = next((c for c in candidates if os.path.isfile(c)), None)
+        staged_file, candidates = _locate_staged_file(manifest_path, row, target, staged_root=staged_root)
         if not staged_file:
             errors.append(f"{loc}: staged file not found at any of {candidates}")
         else:
@@ -340,11 +454,147 @@ def validate_manifest(
             errors.append(f"{loc}: 'replaces' must be 'new' or {{'path': ..., 'sha256': ...}}")
 
         # Check in-flight collisions
-        overlaps = in_flight_targets.get(norm_rel(target), [])
-        if overlaps and norm_rel(target) not in allowed:
+        overlaps = in_flight_targets.get(nrel, [])
+        if overlaps and nrel not in allowed:
             errors.append(f"{loc}: target {target} collides with in-flight staged file(s): {overlaps}")
 
+        # Extension 2: New master dependency check on staged TES4 plugins (.esm/.esp/.esl)
+        t_base = os.path.basename(target.replace("/", "\\"))
+        t_low = t_base.lower()
+        if staged_file and t_low.endswith(_PLUGIN_EXTS):
+            try:
+                staged_masters = parse_tes4_masters(staged_file)
+            except ValueError as exc:
+                errors.append(f"{loc}: failed to read TES4 masters from {staged_file}: {exc}")
+                staged_masters = []
+            # 2a. Every non-implicit master must be active in installed_receipt or staged in this round
+            for m in staged_masters:
+                ml = m.lower()
+                if is_implicit_master(ml):
+                    continue
+                if ml not in active_plugins and ml not in manifest_staged_plugins:
+                    if (t_low, ml) not in allow_masters:
+                        errors.append(
+                            f"{loc}: staged plugin {t_base} depends on inactive/unstaged master '{m}' "
+                            f"(use --allow-new-master {t_base}:{m} if intentional)"
+                        )
+            # 2b. Compare against baseline plugin(s): live replaced plugin, matching in-flight plugins, explicit baseline_plugins
+            base_paths: list[str] = []
+            if isinstance(replaces, dict) and exists_live:
+                base_paths.append(live_path)
+            for ov in overlaps:
+                if os.path.isfile(ov) and os.path.normcase(os.path.abspath(ov)) != os.path.normcase(os.path.abspath(staged_file)):
+                    base_paths.append(ov)
+            if nrel in baseline_plugins and os.path.isfile(baseline_plugins[nrel]):
+                base_paths.append(baseline_plugins[nrel])
+
+            seen_bp: set[str] = set()
+            for bp in base_paths:
+                nbp = os.path.normcase(os.path.abspath(bp))
+                if nbp in seen_bp:
+                    continue
+                seen_bp.add(nbp)
+                try:
+                    base_masters = parse_tes4_masters(bp)
+                except ValueError:
+                    continue
+                base_set = {m.lower() for m in base_masters}
+                for m in staged_masters:
+                    ml = m.lower()
+                    if ml not in base_set and (t_low, ml) not in allow_masters:
+                        errors.append(
+                            f"{loc}: staged plugin {t_base} adds new master dependency '{m}' "
+                            f"not in baseline {bp} (baseline={base_masters}, staged={staged_masters})"
+                        )
+
+        # Extension 3: Orphan .ba2 archive check (must be opened by an active or staged plugin)
+        if t_low.endswith(".ba2") and nrel not in allow_orphans:
+            bm = _RE_BA2_PLUGIN_ARCHIVE.match(t_base)
+            if not bm:
+                errors.append(
+                    f"{loc}: orphan archive {target} does not match a plugin-opened BA2 name "
+                    f"('<Plugin> - Main/Textures/Voices_xx/Localization.ba2')"
+                )
+            else:
+                stem_low = bm.group("stem").strip().lower()
+                candidates_plug = [f"{stem_low}{ext}" for ext in _PLUGIN_EXTS]
+                opened_by_active = any(is_implicit_master(cp) or cp in active_plugins for cp in candidates_plug)
+                opened_by_staged = any(cp in manifest_staged_plugins for cp in candidates_plug)
+                if not (opened_by_active or opened_by_staged):
+                    errors.append(
+                        f"{loc}: orphan archive {target} has no active or staged plugin opening it "
+                        f"(checked {candidates_plug} against active receipt and staged manifests)"
+                    )
+
     return errors
+
+
+def validate_round_manifests(
+    cfg: dict[str, Any],
+    manifest_paths: list[str],
+    staged_root: str | None = None,
+    allowed_in_flight: set[str] | None = None,
+    allowed_intra_round: set[str] | None = None,
+    allowed_new_masters: set[tuple[str, str]] | None = None,
+    allowed_orphan_ba2: set[str] | None = None,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Validate multiple manifests together, enforcing intra-round duplicate target checks and cross-manifest plugin/archive pairing."""
+    allow_intra = {norm_rel(x) for x in (allowed_intra_round or set())}
+    for x in cfg.get("allowed_intra_round_targets", []):
+        allow_intra.add(norm_rel(x))
+
+    # Pre-scan all manifests to collect staged plugin basenames and detect intra-round duplicate targets
+    round_staged_plugins: set[str] = set()
+    target_owners: dict[tuple[str, str], list[str]] = {}
+    pre_errors: list[str] = []
+
+    for mp in manifest_paths:
+        try:
+            mdata = load_json_bom_safe(mp)
+        except Exception as exc:
+            pre_errors.append(f"{mp}: failed to load JSON: {exc}")
+            continue
+        mfiles = mdata.get("files")
+        if not isinstance(mfiles, list):
+            continue
+        for row in mfiles:
+            if not isinstance(row, dict):
+                continue
+            target = row.get("target")
+            game = row.get("game")
+            if isinstance(target, str) and isinstance(game, str):
+                nrel = norm_rel(target)
+                tkey = (game.lower(), nrel)
+                target_owners.setdefault(tkey, []).append(mp)
+                t_base = os.path.basename(target.replace("/", "\\")).lower()
+                if t_base.endswith(_PLUGIN_EXTS):
+                    round_staged_plugins.add(t_base)
+
+    # Extension 1: Intra-round duplicate targets across manifests
+    for (game_low, nrel), owners in sorted(target_owners.items()):
+        uniq_owners = list(dict.fromkeys(owners))
+        if len(uniq_owners) > 1 and nrel not in allow_intra:
+            pre_errors.append(
+                f"Intra-round duplicate target {game_low}:{nrel} declared in {len(uniq_owners)} manifests: "
+                f"{uniq_owners} (use --allow-intra-round-target {nrel} if intentional)"
+            )
+
+    per_manifest: dict[str, list[str]] = {}
+    all_errors: list[str] = list(pre_errors)
+    for mp in manifest_paths:
+        errs = validate_manifest(
+            cfg,
+            mp,
+            staged_root=staged_root,
+            allowed_in_flight=allowed_in_flight,
+            allowed_new_masters=allowed_new_masters,
+            allowed_orphan_ba2=allowed_orphan_ba2,
+            round_staged_plugins=round_staged_plugins,
+        )
+        per_manifest[mp] = errs
+        all_errors.extend(errs)
+
+    return all_errors, per_manifest
 
 
 _RE_REQ_HEADING = re.compile(r"^##\s+Request\b", re.MULTILINE)
@@ -447,6 +697,20 @@ def validate_requests(cfg: dict[str, Any], requests_path: str, allow_empty: bool
     return errors
 
 
+def _make_minimal_tes4(masters: list[str], extra_payload: bytes = b"") -> bytes:
+    """Build a minimal valid TES4 header with HEDR + MAST subrecords."""
+    subs = [b"HEDR" + struct.pack("<H", 12) + struct.pack("<fII", 0.96, 0, 0x800)]
+    for m in masters:
+        mb = m.encode("utf-8") + b"\x00"
+        subs.append(b"MAST" + struct.pack("<H", len(mb)) + mb)
+        subs.append(b"DATA" + struct.pack("<HQ", 8, 0))
+    if extra_payload:
+        subs.append(b"SNAM" + struct.pack("<H", len(extra_payload)) + extra_payload)
+    body = b"".join(subs)
+    hdr = struct.pack("<4sIIIIHH", b"TES4", len(body), 0x1, 0, 0, 576, 0)
+    return hdr + body
+
+
 def _make_minimal_gnrl_ba2(path: str, entry_name: str, payload: bytes) -> None:
     packed = zlib.compress(payload)
     name_bytes = entry_name.encode("latin1")
@@ -476,20 +740,25 @@ def run_selftest(work_dir: str | None = None) -> int:
         os.makedirs(os.path.join(sf_root, "Data"), exist_ok=True)
         os.makedirs(os.path.join(fo4_root, "Data"), exist_ok=True)
 
-        # Live files on disk
+        # Live files on disk (valid TES4 plugins)
         live_esm = os.path.join(sf_root, "Data", "ExistingMod.esm")
         with open(live_esm, "wb") as f:
-            f.write(b"TES4_LIVE_BYTES_V1")
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"V1"))
         live_ba2 = os.path.join(sf_root, "Data", "ExistingMod - Main.ba2")
         _make_minimal_gnrl_ba2(live_ba2, "scripts/already_installed.pex", b"PEX_HEADER_AlreadyInstalledSymbol_END")
+        extra_active_esm = os.path.join(sf_root, "Data", "ExtraMaster.esm")
+        with open(extra_active_esm, "wb") as f:
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"EXTRA"))
 
         # UTF-8 BOM receipt
         rec_path = os.path.join(td, "installed-receipt.json")
         rec_obj = {
+            "active": ["ExistingMod.esm", "ExtraMaster.esm"],
             "files": [
                 {"path": live_esm, "sha256": sha256_file(live_esm), "size": os.path.getsize(live_esm)},
                 {"path": live_ba2, "sha256": sha256_file(live_ba2), "size": os.path.getsize(live_ba2)},
-            ]
+                {"path": extra_active_esm, "sha256": sha256_file(extra_active_esm), "size": os.path.getsize(extra_active_esm)},
+            ],
         }
         with open(rec_path, "w", encoding="utf-8-sig") as f:
             json.dump(rec_obj, f)
@@ -499,7 +768,7 @@ def run_selftest(work_dir: str | None = None) -> int:
         os.makedirs(os.path.join(inflight, "install", "Data"), exist_ok=True)
         inflight_esm = os.path.join(inflight, "install", "Data", "InFlightOnly.esm")
         with open(inflight_esm, "wb") as f:
-            f.write(b"TES4_INFLIGHT_AlreadyStagedPack_0xBE6")
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"AlreadyStagedPack_0xBE6"))
 
         # Synthetic reference git worktree
         ref_wt = os.path.join(td, "ref_wt")
@@ -522,15 +791,18 @@ def run_selftest(work_dir: str | None = None) -> int:
             "reference_sha": ref_sha,
         }
 
-        # Staged outputs for valid manifest
+        # Staged outputs for valid manifest (BrandNew.esm opens BrandNew - Textures.ba2)
         st_dir = os.path.join(td, "item_valid", "stage", "Data")
         os.makedirs(st_dir, exist_ok=True)
+        new_esm = os.path.join(st_dir, "BrandNew.esm")
+        with open(new_esm, "wb") as f:
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"NEW"))
         new_ba2 = os.path.join(st_dir, "BrandNew - Textures.ba2")
         with open(new_ba2, "wb") as f:
             f.write(b"BTDX_NEW_TEXTURES")
         upd_esm = os.path.join(st_dir, "ExistingMod.esm")
         with open(upd_esm, "wb") as f:
-            f.write(b"TES4_LIVE_BYTES_V2")
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"V2"))
 
         valid_manifest = os.path.join(td, "item_valid", "MANIFEST.json")
         with open(valid_manifest, "w", encoding="utf-8") as f:
@@ -538,6 +810,14 @@ def run_selftest(work_dir: str | None = None) -> int:
                 {
                     "_private": "synthetic selftest notice",
                     "files": [
+                        {
+                            "target": "Data\\BrandNew.esm",
+                            "game": "Starfield",
+                            "sha256": sha256_file(new_esm),
+                            "size": os.path.getsize(new_esm),
+                            "replaces": "new",
+                            "checked_against": [rec_path, inflight],
+                        },
                         {
                             "target": "Data\\BrandNew - Textures.ba2",
                             "game": "Starfield",
@@ -559,7 +839,7 @@ def run_selftest(work_dir: str | None = None) -> int:
                 f,
             )
 
-        errs_ok = validate_manifest(cfg, valid_manifest)
+        errs_ok, _ = validate_round_manifests(cfg, [valid_manifest])
         if errs_ok:
             print("SELFTEST FAIL: valid manifest rejected:", errs_ok)
             return 1
@@ -613,7 +893,7 @@ def run_selftest(work_dir: str | None = None) -> int:
         # Fault 3: undeclared in-flight collision
         collide_file = os.path.join(st_dir, "InFlightOnly.esm")
         with open(collide_file, "wb") as f:
-            f.write(b"COLLIDE")
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"COLLIDE"))
         bad_m3 = os.path.join(td, "item_valid", "BAD_M3.json")
         with open(bad_m3, "w", encoding="utf-8") as f:
             json.dump(
@@ -636,7 +916,7 @@ def run_selftest(work_dir: str | None = None) -> int:
             print("SELFTEST FAIL: Fault 3 (in-flight collision) did not FAIL")
             return 1
 
-        # Valid request
+        # Fault 4 & 5: requests
         req_ok = os.path.join(td, "requests-ok.md")
         with open(req_ok, "w", encoding="utf-8") as f:
             f.write(
@@ -652,7 +932,6 @@ def run_selftest(work_dir: str | None = None) -> int:
             print("SELFTEST FAIL: valid request rejected:", errs_req_ok)
             return 1
 
-        # Fault 4: stale line number in request
         req_bad_line = os.path.join(td, "requests-bad-line.md")
         with open(req_bad_line, "w", encoding="utf-8") as f:
             f.write(
@@ -666,7 +945,6 @@ def run_selftest(work_dir: str | None = None) -> int:
             print("SELFTEST FAIL: Fault 4 (stale line anchor) did not FAIL")
             return 1
 
-        # Fault 5: requesting work already installed in .pex or staged in fix3
         req_dup = os.path.join(td, "requests-dup.md")
         with open(req_dup, "w", encoding="utf-8") as f:
             f.write(
@@ -681,7 +959,106 @@ def run_selftest(work_dir: str | None = None) -> int:
             print("SELFTEST FAIL: Fault 5 (already staged symbol) did not FAIL")
             return 1
 
-    print("SELFTEST PASS: valid manifest + valid request PASS; 5/5 planted faults FAIL")
+        # Fault 6 (Round 4 extension 1): two stages in one round with the same target
+        st_dir2 = os.path.join(td, "item_dup", "stage", "Data")
+        os.makedirs(st_dir2, exist_ok=True)
+        upd_esm_b = os.path.join(st_dir2, "ExistingMod.esm")
+        with open(upd_esm_b, "wb") as f:
+            f.write(_make_minimal_tes4(["Starfield.esm"], b"V2_ALT"))
+        dup_manifest = os.path.join(td, "item_dup", "MANIFEST.json")
+        with open(dup_manifest, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "_private": "synthetic",
+                    "files": [
+                        {
+                            "target": "Data\\ExistingMod.esm",
+                            "game": "Starfield",
+                            "sha256": sha256_file(upd_esm_b),
+                            "size": os.path.getsize(upd_esm_b),
+                            "replaces": {"path": live_esm, "sha256": sha256_file(live_esm)},
+                            "checked_against": [rec_path, inflight],
+                        }
+                    ],
+                },
+                f,
+            )
+        errs_f6, _ = validate_round_manifests(cfg, [valid_manifest, dup_manifest])
+        if not any("Intra-round duplicate target" in e for e in errs_f6):
+            print("SELFTEST FAIL: Fault 6 (intra-round duplicate target) did not FAIL:", errs_f6)
+            return 1
+        errs_f6_allow, _ = validate_round_manifests(
+            cfg, [valid_manifest, dup_manifest], allowed_intra_round={"Data\\ExistingMod.esm"}
+        )
+        if errs_f6_allow:
+            print("SELFTEST FAIL: Fault 6 allowance did not PASS:", errs_f6_allow)
+            return 1
+
+        # Fault 7 (Round 4 extension 2): staged ESM adds a new master dependency vs baseline
+        st_dir3 = os.path.join(td, "item_newmast", "stage", "Data")
+        os.makedirs(st_dir3, exist_ok=True)
+        newmast_esm = os.path.join(st_dir3, "ExistingMod.esm")
+        with open(newmast_esm, "wb") as f:
+            f.write(_make_minimal_tes4(["Starfield.esm", "ExtraMaster.esm"], b"V3"))
+        m_f7 = os.path.join(td, "item_newmast", "MANIFEST.json")
+        with open(m_f7, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "_private": "synthetic",
+                    "files": [
+                        {
+                            "target": "Data\\ExistingMod.esm",
+                            "game": "Starfield",
+                            "sha256": sha256_file(newmast_esm),
+                            "size": os.path.getsize(newmast_esm),
+                            "replaces": {"path": live_esm, "sha256": sha256_file(live_esm)},
+                            "checked_against": [rec_path, inflight],
+                        }
+                    ],
+                },
+                f,
+            )
+        errs_f7 = validate_manifest(cfg, m_f7)
+        if not any("adds new master dependency" in e for e in errs_f7):
+            print("SELFTEST FAIL: Fault 7 (new master dependency) did not FAIL:", errs_f7)
+            return 1
+        errs_f7_allow = validate_manifest(
+            cfg, m_f7, allowed_new_masters={("existingmod.esm", "extramaster.esm")}
+        )
+        if errs_f7_allow:
+            print("SELFTEST FAIL: Fault 7 allowance did not PASS:", errs_f7_allow)
+            return 1
+
+        # Fault 8 (Round 4 extension 3): orphan .ba2 archive opened by no active or staged plugin
+        st_dir4 = os.path.join(td, "item_orphan", "stage", "Data")
+        os.makedirs(st_dir4, exist_ok=True)
+        orphan_ba2 = os.path.join(st_dir4, "OrphanClips - Main.ba2")
+        with open(orphan_ba2, "wb") as f:
+            f.write(b"BTDX_ORPHAN_CLIPS")
+        m_f8 = os.path.join(td, "item_orphan", "MANIFEST.json")
+        with open(m_f8, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "_private": "synthetic",
+                    "files": [
+                        {
+                            "target": "Data\\OrphanClips - Main.ba2",
+                            "game": "Starfield",
+                            "sha256": sha256_file(orphan_ba2),
+                            "size": os.path.getsize(orphan_ba2),
+                            "replaces": "new",
+                            "checked_against": [rec_path, inflight],
+                        }
+                    ],
+                },
+                f,
+            )
+        errs_f8 = validate_manifest(cfg, m_f8)
+        if not any("orphan archive" in e for e in errs_f8):
+            print("SELFTEST FAIL: Fault 8 (orphan BA2) did not FAIL:", errs_f8)
+            return 1
+
+    print("SELFTEST PASS: valid manifest + valid request PASS; 8/8 planted faults FAIL (incl. intra-round dup, new master, orphan BA2)")
     return 0
 
 
@@ -690,8 +1067,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", help="Path to install_fit_config.json")
     ap.add_argument("--probe-target", action="append", default=[], help="Probe <Game>:<Data\\rel> before writing manifest")
     ap.add_argument("--check-manifest", action="append", default=[], help="Validate MANIFEST.json path(s)")
+    ap.add_argument("--round-dir", help="Optional round folder to auto-discover item*/MANIFEST.json files")
     ap.add_argument("--staged-root", help="Optional explicit stage root directory")
     ap.add_argument("--allow-in-flight-target", action="append", default=[], help="Allow specific in-flight A/B overlap target")
+    ap.add_argument("--allow-intra-round-target", action="append", default=[], help="Allow specific target staged by >1 manifest in one round")
+    ap.add_argument("--allow-new-master", action="append", default=[], help="Allow <Plugin.esm>:<Master.esm> new master dependency")
+    ap.add_argument("--allow-orphan-ba2", action="append", default=[], help="Allow specific orphan .ba2 archive target")
     ap.add_argument("--check-requests", help="Validate requests-for-claude.md anchors and citations")
     ap.add_argument("--allow-empty-requests", action="store_true")
     ap.add_argument("--selftest", action="store_true")
@@ -712,13 +1093,36 @@ def main(argv: list[str] | None = None) -> int:
         info = probe_target(cfg, spec)
         print("PROBE:", json.dumps(info, indent=2))
 
-    allowed_set = set(args.allow_in_flight_target)
-    for mp in args.check_manifest:
-        errs = validate_manifest(cfg, mp, staged_root=args.staged_root, allowed_in_flight=allowed_set)
-        if errs:
-            all_errors.extend(errs)
-        else:
-            print(f"MANIFEST PASS: {mp}")
+    manifests = list(args.check_manifest)
+    if args.round_dir:
+        rdir = Path(args.round_dir)
+        for sub in sorted(rdir.iterdir()):
+            if sub.is_dir() and sub.name.lower().startswith("item"):
+                cand = sub / "MANIFEST.json"
+                if cand.is_file():
+                    s = str(cand)
+                    if s not in manifests:
+                        manifests.append(s)
+
+    allowed_in_flight = set(args.allow_in_flight_target)
+    allowed_intra = set(args.allow_intra_round_target)
+    allowed_masters = {_norm_master_allowance(x) for x in args.allow_new_master}
+    allowed_orphans = set(args.allow_orphan_ba2)
+
+    if manifests:
+        m_errs, per_m = validate_round_manifests(
+            cfg,
+            manifests,
+            staged_root=args.staged_root,
+            allowed_in_flight=allowed_in_flight,
+            allowed_intra_round=allowed_intra,
+            allowed_new_masters=allowed_masters,
+            allowed_orphan_ba2=allowed_orphans,
+        )
+        for mp in manifests:
+            if not per_m.get(mp):
+                print(f"MANIFEST PASS: {mp}")
+        all_errors.extend(m_errs)
 
     if args.check_requests:
         errs = validate_requests(cfg, args.check_requests, allow_empty=args.allow_empty_requests)

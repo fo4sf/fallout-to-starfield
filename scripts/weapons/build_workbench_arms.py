@@ -1,4 +1,4 @@
-"""Build single-variable workbench diagnostic ESMs (Arm K and Arm O).
+"""Build single-variable workbench diagnostic ESMs (Arm K, Arm O, and Arm M).
 
 Data-driven, binary-surgical ESM builder. Zero game-specific FormIDs or local
 paths are hardcoded; all paths and target definitions come from `--config <json>`.
@@ -10,9 +10,13 @@ paths are hardcoded; all paths and target definitions come from `--config <json>
   `OBTS`) immediately before `STOP` on one configured `WEAP` record in
   `GRUP WEAP`. Zero `KYWD` changes, zero other `WEAP` changes, zero added
   records, zero FormID shifts.
+- Arm M: appends ONLY `TNAM` (u32 mod-association type, default 5) to configured
+  mod-association `KYWD` records in `GRUP KYWD`. Zero `FULL` additions, zero
+  attach-point `KYWD` changes, zero `WEAP` changes, zero added records, zero
+  FormID shifts.
 
 Usage:
-  python.exe -I -B build_workbench_arms.py --config <cfg.json>
+  python.exe -I -B build_workbench_arms.py --config <cfg.json> [--arm K|O|M|all]
   python.exe -I -B build_workbench_arms.py --selftest [--work-dir <dir>]
 """
 from __future__ import annotations
@@ -123,13 +127,17 @@ def _rewrite_grup_size(header24: bytes, new_payload_size: int) -> bytes:
     return header24[:4] + struct.pack("<I", RECORD_HEADER_SIZE + new_payload_size) + header24[8:]
 
 
-def build_arm_k(src_data: bytes, arm_k_cfg: dict[str, Any]) -> tuple[bytes, list[dict[str, Any]]]:
+def _build_kywd_tnam_arm(
+    src_data: bytes,
+    arm_cfg: dict[str, Any],
+    default_tnam: int,
+) -> tuple[bytes, list[dict[str, Any]]]:
     """Append ONLY TNAM=<tnam_value> to configured KYWD records inside GRUP KYWD."""
-    tnam_value = int(arm_k_cfg.get("tnam_value", 2))
+    tnam_value = int(arm_cfg.get("tnam_value", default_tnam))
     tnam_sub = pack_subrecord("TNAM", struct.pack("<I", tnam_value))
     want_by_id: dict[int, str | None] = {
         parse_hex_id(item["form_id"]): item.get("edid")
-        for item in arm_k_cfg["target_kywds"]
+        for item in arm_cfg["target_kywds"]
     }
     patched: dict[int, dict[str, Any]] = {}
     out_chunks: list[bytes] = []
@@ -173,7 +181,7 @@ def build_arm_k(src_data: bytes, arm_k_cfg: dict[str, Any]) -> tuple[bytes, list
                             "edid": edid,
                             "old_body_size": len(body),
                             "new_body_size": len(new_body),
-                            "tname_value": tnam_value,
+                            "tnam_value": tnam_value,
                         }
                     else:
                         rec_chunks.append(src_data[rpos:rec_end])
@@ -186,8 +194,18 @@ def build_arm_k(src_data: bytes, arm_k_cfg: dict[str, Any]) -> tuple[bytes, list
     missing = [fid for fid in want_by_id if fid not in patched]
     if missing:
         raise ValueError("Missing target KYWD(s): " + ", ".join(f"0x{fid:08X}" for fid in missing))
-    ordered_report = [patched[parse_hex_id(item["form_id"])] for item in arm_k_cfg["target_kywds"]]
+    ordered_report = [patched[parse_hex_id(item["form_id"])] for item in arm_cfg["target_kywds"]]
     return b"".join(out_chunks), ordered_report
+
+
+def build_arm_k(src_data: bytes, arm_k_cfg: dict[str, Any]) -> tuple[bytes, list[dict[str, Any]]]:
+    """Append ONLY TNAM=<tnam_value> (default 2, AttachPoint) to configured KYWD records."""
+    return _build_kywd_tnam_arm(src_data, arm_k_cfg, default_tnam=2)
+
+
+def build_arm_m(src_data: bytes, arm_m_cfg: dict[str, Any]) -> tuple[bytes, list[dict[str, Any]]]:
+    """Append ONLY TNAM=<tnam_value> (default 5, ModAssociation) to configured KYWD records."""
+    return _build_kywd_tnam_arm(src_data, arm_m_cfg, default_tnam=5)
 
 
 def build_arm_o(src_data: bytes, arm_o_cfg: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
@@ -267,7 +285,7 @@ def build_arm_o(src_data: bytes, arm_o_cfg: dict[str, Any]) -> tuple[bytes, dict
     return b"".join(out_chunks), found_report
 
 
-def build_from_config(cfg: dict[str, Any]) -> int:
+def build_from_config(cfg: dict[str, Any], arm: str | None = None) -> int:
     src_path = Path(cfg["source_esm"])
     src_data = src_path.read_bytes()
     exp_sha = cfg.get("expected_source_sha256")
@@ -278,23 +296,55 @@ def build_from_config(cfg: dict[str, Any]) -> int:
         )
         return 1
 
-    arm_k_bytes, k_report = build_arm_k(src_data, cfg["arm_k"])
-    arm_k_out = Path(cfg["arm_k"]["output_esm"])
-    arm_k_out.parent.mkdir(parents=True, exist_ok=True)
-    arm_k_out.write_bytes(arm_k_bytes)
-    print(
-        f"BUILT ARM K: {arm_k_out} size={len(arm_k_bytes)} (delta=+{len(arm_k_bytes) - len(src_data)}) "
-        f"sha256={sha256_bytes(arm_k_bytes)} kywds_patched={len(k_report)}"
-    )
+    want = arm.upper() if arm else "ALL"
+    if want == "ALL":
+        selected = [a for a, key in (("K", "arm_k"), ("O", "arm_o"), ("M", "arm_m")) if key in cfg]
+    else:
+        selected = [want]
+    if not selected:
+        print("BUILD FAIL: no arm sections configured in JSON", file=sys.stderr)
+        return 1
 
-    arm_o_bytes, o_report = build_arm_o(src_data, cfg["arm_o"])
-    arm_o_out = Path(cfg["arm_o"]["output_esm"])
-    arm_o_out.parent.mkdir(parents=True, exist_ok=True)
-    arm_o_out.write_bytes(arm_o_bytes)
-    print(
-        f"BUILT ARM O: {arm_o_out} size={len(arm_o_bytes)} (delta=+{len(arm_o_bytes) - len(src_data)}) "
-        f"sha256={sha256_bytes(arm_o_bytes)} weap={o_report['form_id']} ({o_report['edid']})"
-    )
+    for code in selected:
+        if code == "K":
+            if "arm_k" not in cfg:
+                print("BUILD FAIL: config missing 'arm_k' section", file=sys.stderr)
+                return 1
+            arm_k_bytes, k_report = build_arm_k(src_data, cfg["arm_k"])
+            arm_k_out = Path(cfg["arm_k"]["output_esm"])
+            arm_k_out.parent.mkdir(parents=True, exist_ok=True)
+            arm_k_out.write_bytes(arm_k_bytes)
+            print(
+                f"BUILT ARM K: {arm_k_out} size={len(arm_k_bytes)} (delta=+{len(arm_k_bytes) - len(src_data)}) "
+                f"sha256={sha256_bytes(arm_k_bytes)} kywds_patched={len(k_report)}"
+            )
+        elif code == "O":
+            if "arm_o" not in cfg:
+                print("BUILD FAIL: config missing 'arm_o' section", file=sys.stderr)
+                return 1
+            arm_o_bytes, o_report = build_arm_o(src_data, cfg["arm_o"])
+            arm_o_out = Path(cfg["arm_o"]["output_esm"])
+            arm_o_out.parent.mkdir(parents=True, exist_ok=True)
+            arm_o_out.write_bytes(arm_o_bytes)
+            print(
+                f"BUILT ARM O: {arm_o_out} size={len(arm_o_bytes)} (delta=+{len(arm_o_bytes) - len(src_data)}) "
+                f"sha256={sha256_bytes(arm_o_bytes)} weap={o_report['form_id']} ({o_report['edid']})"
+            )
+        elif code == "M":
+            if "arm_m" not in cfg:
+                print("BUILD FAIL: config missing 'arm_m' section", file=sys.stderr)
+                return 1
+            arm_m_bytes, m_report = build_arm_m(src_data, cfg["arm_m"])
+            arm_m_out = Path(cfg["arm_m"]["output_esm"])
+            arm_m_out.parent.mkdir(parents=True, exist_ok=True)
+            arm_m_out.write_bytes(arm_m_bytes)
+            print(
+                f"BUILT ARM M: {arm_m_out} size={len(arm_m_bytes)} (delta=+{len(arm_m_bytes) - len(src_data)}) "
+                f"sha256={sha256_bytes(arm_m_bytes)} kywds_patched={len(m_report)}"
+            )
+        else:
+            print(f"BUILD FAIL: unknown arm '{code}'", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -313,14 +363,15 @@ def _pack_grup(label: str, payload: bytes, gtype: int = 0) -> bytes:
 
 
 def make_synthetic_workbench_esm() -> tuple[bytes, dict[str, Any]]:
-    """Build an in-memory synthetic ESM fixture with attach-point KYWDs and moddable WEAPs."""
-    tes4_body = pack_subrecord("HEDR", struct.pack("<fII", 0.96, 6, 0x920)) + pack_subrecord("CNAM", b"syn\x00")
+    """Build an in-memory synthetic ESM fixture with attach-point + mod-association KYWDs and moddable WEAPs."""
+    tes4_body = pack_subrecord("HEDR", struct.pack("<fII", 0.96, 7, 0x920)) + pack_subrecord("CNAM", b"syn\x00")
     tes4 = _pack_rec("TES4", 0, tes4_body, flags=1)
 
-    kw_ma = _pack_rec("KYWD", 0x01000900, pack_subrecord("EDID", b"SYN_ma_Rifle\x00"))
+    kw_ma1 = _pack_rec("KYWD", 0x01000900, pack_subrecord("EDID", b"SYN_ma_Rifle\x00"))
     kw_ap1 = _pack_rec("KYWD", 0x01000901, pack_subrecord("EDID", b"SYN_ap_Receiver\x00"))
     kw_ap2 = _pack_rec("KYWD", 0x01000902, pack_subrecord("EDID", b"SYN_ap_Barrel\x00"))
-    grup_kw = _pack_grup("KYWD", kw_ma + kw_ap1 + kw_ap2)
+    kw_ma2 = _pack_rec("KYWD", 0x01000903, pack_subrecord("EDID", b"SYN_ma_Pistol\x00"))
+    grup_kw = _pack_grup("KYWD", kw_ma1 + kw_ap1 + kw_ap2 + kw_ma2)
 
     w1_body = (
         pack_subrecord("EDID", b"SYN_WE_TargetRifle\x00")
@@ -365,6 +416,13 @@ def make_synthetic_workbench_esm() -> tuple[bytes, dict[str, Any]]:
             "obts_hex": obts_payload.hex(),
             "default_omod_id": "0x01000920",
         },
+        "arm_m": {
+            "tnam_value": 5,
+            "target_kywds": [
+                {"form_id": "0x01000900", "edid": "SYN_ma_Rifle"},
+                {"form_id": "0x01000903", "edid": "SYN_ma_Pistol"},
+            ],
+        },
     }
     return syn_bytes, syn_cfg
 
@@ -377,12 +435,14 @@ def run_selftest(work_dir: str | None = None) -> int:
         src_p = Path(td) / "base.esm"
         k_p = Path(td) / "arm_k.esm"
         o_p = Path(td) / "arm_o.esm"
+        m_p = Path(td) / "arm_m.esm"
         src_p.write_bytes(syn_bytes)
         cfg = {
             "source_esm": str(src_p),
             "expected_source_sha256": sha256_bytes(syn_bytes),
             "arm_k": {**syn_cfg["arm_k"], "output_esm": str(k_p)},
             "arm_o": {**syn_cfg["arm_o"], "output_esm": str(o_p)},
+            "arm_m": {**syn_cfg["arm_m"], "output_esm": str(m_p)},
         }
         rc = build_from_config(cfg)
         if rc != 0:
@@ -394,10 +454,14 @@ def run_selftest(work_dir: str | None = None) -> int:
         if len(o_p.read_bytes()) != len(syn_bytes) + 61:
             print("SELFTEST FAIL: Arm O size delta unexpected")
             return 1
+        if len(m_p.read_bytes()) != len(syn_bytes) + 20:
+            print("SELFTEST FAIL: Arm M size delta unexpected")
+            return 1
         # Determinism check
         k2, _ = build_arm_k(syn_bytes, cfg["arm_k"])
         o2, _ = build_arm_o(syn_bytes, cfg["arm_o"])
-        if k2 != k_p.read_bytes() or o2 != o_p.read_bytes():
+        m2, _ = build_arm_m(syn_bytes, cfg["arm_m"])
+        if k2 != k_p.read_bytes() or o2 != o_p.read_bytes() or m2 != m_p.read_bytes():
             print("SELFTEST FAIL: build not deterministic")
             return 1
     print("BUILD_WORKBENCH_ARMS SELFTEST: PASS")
@@ -405,8 +469,14 @@ def run_selftest(work_dir: str | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build single-variable workbench arms (Arm K & Arm O).")
+    ap = argparse.ArgumentParser(description="Build single-variable workbench arms (Arm K, Arm O, Arm M).")
     ap.add_argument("--config", help="Path to private workbench-arms-config.json")
+    ap.add_argument(
+        "--arm",
+        choices=["k", "o", "m", "K", "O", "M", "all", "ALL"],
+        default="all",
+        help="Build a single configured arm (K, O, or M) or all configured arms",
+    )
     ap.add_argument("--selftest", action="store_true", help="Run synthetic builder self-test")
     ap.add_argument("--work-dir", help="Scratch directory for --selftest")
     args = ap.parse_args(argv)
@@ -417,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--config is required unless --selftest is used")
     with open(args.config, "r", encoding="utf-8-sig") as fh:
         cfg = json.load(fh)
-    return build_from_config(cfg)
+    return build_from_config(cfg, arm=args.arm)
 
 
 if __name__ == "__main__":
