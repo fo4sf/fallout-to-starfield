@@ -204,6 +204,7 @@ public static class WeaponsEarlyWriter
         [JsonPropertyName("aim_override")] public AimOverrideSpec? AimOverride { get; set; }
         [JsonPropertyName("owned_zoom")] public OwnedZoomSpec? OwnedZoom { get; set; }
         [JsonPropertyName("charge")] public ChargeSpec? Charge { get; set; }
+        [JsonPropertyName("reload_charging")] public bool? ReloadCharging { get; set; }
         [JsonPropertyName("explosion")] public ExplSpec? Explosion { get; set; }
         [JsonPropertyName("projectile")] public ProjSpec? Projectile { get; set; }
     }
@@ -641,6 +642,13 @@ public static class WeaponsEarlyWriter
                 w.ChargeCritBonus = ws.Charge.CritBonus;
                 w.ChargeHoldInput = ws.Charge.HoldInput;
                 w.ChargingAttack = ws.Charge.ChargingAttack;
+            }
+
+            if (ws.ReloadCharging.HasValue)
+            {
+                w.ReloadCharging = ws.ReloadCharging.Value;
+                if (ws.ReloadCharging.Value)
+                    w.ReloadSingle = false;
             }
 
             w.NonPlayable = ws.NonPlayable;
@@ -1093,6 +1101,14 @@ public static class WeaponsEarlyWriter
                     w.ChargingAttack != ws.Charge.ChargingAttack)
                     throw new Refusal($"WEAP {ws.EdidOut} WCHG charge fields mismatch");
             }
+
+            if (ws.ReloadCharging.HasValue)
+            {
+                if (w.ReloadCharging != ws.ReloadCharging.Value)
+                    throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadCharging mismatch ({w.ReloadCharging} vs {ws.ReloadCharging.Value})");
+                if (ws.ReloadCharging.Value && w.ReloadSingle)
+                    throw new Refusal($"WEAP {ws.EdidOut} WRLO ReloadSingle must remain false when ReloadCharging is true");
+            }
         }
 
         foreach (var os in spec.Omods)
@@ -1190,6 +1206,7 @@ public static class WeaponsEarlyWriter
                     AimOverride = new AimOverrideSpec { ZoomFormId = "0x001954DA", AmdlFormId = "0x001954D9", HasScope = false, SightedTransitionSec = 0.26f },
                     OwnedZoom = new OwnedZoomSpec { EdidOut = "FO4_WE_ZM_TestRifle", DonorZoomFormId = "0x001954DA", CameraOffset = new[] { 0f, 0f, -0.015f }, FovMult = 0f, Overlay = 0 },
                     Charge = new ChargeSpec { FullPowerSec = 0.85f, MinPowerPerShot = 0.30f, CritBonus = 2.0f, HoldInput = true, ChargingAttack = true },
+                    ReloadCharging = true,
                 },
                 new()
                 {
@@ -1263,6 +1280,8 @@ public static class WeaponsEarlyWriter
             ("HasScope regression", m => m.Weapons.First().HasScope = true),
             ("wrong capacity", m => m.Weapons.First().AmmoCapacity = 3),
             ("cleared charge flag", m => m.Weapons.First().ChargingAttack = false),
+            ("cleared reload_charging flag", m => m.Weapons.First().ReloadCharging = false),
+            ("unexpected reload_single flag", m => m.Weapons.First().ReloadSingle = true),
             ("cleared omod capacity prop", m => m.ObjectModifications.Records.OfType<WeaponModification>().Last().Properties.Clear()),
             ("untyped ap keyword", m => m.Keywords.First(k => k.EditorID == "FO4_WE_ap_gun_receiver").Type = null),
             ("missing default obts", m => m.Weapons.First().ObjectTemplates = null),

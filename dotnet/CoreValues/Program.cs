@@ -57,6 +57,7 @@ try
     int fo410mm = 1;
     int fo4P5Weapons = 1;
     int fo4Arsenal = 1;
+    int reloadCharging = 0;
 
     void OptInt(string name, ref int into)
     {
@@ -85,7 +86,8 @@ try
     OptInt("--fo4-10mm", ref fo410mm);
     OptInt("--fo4-p5-weapons", ref fo4P5Weapons);
     OptInt("--fo4-arsenal", ref fo4Arsenal);
-    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal, sightZoomsPath);
+    OptInt("--reload-charging", ref reloadCharging);
+    var opts = new CoreValuesWriter.BuildOptions(jsonPath ?? CoreValuesWriter.DefaultJsonPath(), radsRule, hardcore, testMode, commonwealthWeather, fo410mm, fo4P5Weapons, fo4Arsenal, sightZoomsPath, reloadCharging != 0);
 
     if (rest.Count == 3 && rest[0] == "build") return CoreValuesWriter.Build(rest[1], rest[2], opts);
     if (rest.Count == 3 && rest[0] == "check") return CoreValuesWriter.Check(rest[1], rest[2], opts);
@@ -105,7 +107,7 @@ return 2;
 public static class CoreValuesWriter
 {
     public class Refusal(string m) : Exception(m);
-    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1, string? SightZoomsPath = null);
+    public record BuildOptions(string JsonPath, int DefaultRadsRule = 0, int DefaultHardcore = 0, int TestMode = 0, int CommonwealthWeather = 1, int Fo410mm = 1, int Fo4P5Weapons = 1, int Fo4Arsenal = 1, string? SightZoomsPath = null, bool ReloadCharging = false);
     public record SightZoomSpec(uint Id, string Edid, uint WeaponId, uint DonorZoomId, P3Float CameraOffset, float FovMult, byte Overlay);
     public const uint MinOwnedZoomId = 0x0008E0;
     public record RecordSpec(
@@ -1144,6 +1146,11 @@ public static class CoreValuesWriter
                             lm.HasScope = false;
                             lm.SightedTransitionSeconds = Fo4LaserMusketSightedTransitionSec;
                         }
+                        if (opts.ReloadCharging)
+                        {
+                            lm.ReloadCharging = true;
+                            lm.ReloadSingle = false;
+                        }
                         return lm;
                     }
 
@@ -1676,6 +1683,8 @@ public static class CoreValuesWriter
                  MathF.Abs(lm.ChargeMinPowerPerShot) < 1e-4f &&
                  !lm.ChargeHoldInput &&
                  !lm.ChargingAttack &&
+                 lm.ReloadCharging == opts.ReloadCharging &&
+                 !lm.ReloadSingle &&
                  (lm.Keywords?.Any(k => k.FormKey == AnimOrionKwKey) ?? false) &&
                  !(lm.Keywords?.Any(k => k.FormKey == ModAssocOrionKwKey) ?? false),
                  $"WEAP 0x{Fo4WeapLaserMusketId:X} ({Fo4WeapLaserMusketEdid}) mismatch");
@@ -1697,6 +1706,8 @@ public static class CoreValuesWriter
                  (compLm.NonPlayable || compLm.MajorFlags.HasFlag(Weapon.MajorFlag.NonPlayable)) &&
                  string.Equals(NormModelPath(compLm.Model?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(NormModelPath(compLm.FirstPersonModel?.File?.GivenPath), Fo4WeapLaserMusketModel, StringComparison.OrdinalIgnoreCase) &&
+                 compLm.ReloadCharging == opts.ReloadCharging &&
+                 !compLm.ReloadSingle &&
                  !(compLm.Keywords?.Any(k => k.FormKey == ModAssocOrionKwKey) ?? false),
                  $"WEAP 0x{Fo4WeapCompPrestonLaserMusketId:X} ({Fo4WeapCompPrestonLaserMusketEdid}) mismatch");
 
@@ -2401,6 +2412,32 @@ public static class CoreValuesWriter
             try { Check(Path.Combine(tDir, "FO4SFCoreValues.esm"), szSfPath, szOpts); }
             catch (Refusal) { rejected = true; }
             if (!rejected) throw new Refusal($"Check accepted tampered sight-zoom record ({label})");
+        }
+
+        // Optional --reload-charging 1 check on both laser musket records (WRLO[8]=1, WRLO[9]=0)
+        var rcOpts = new BuildOptions(jsonPath, 0, 0, 0, 1, 1, 1, 1, szJsonPath, ReloadCharging: true);
+        var outRc = Path.Combine(scratchDir, "reload_charging_on");
+        Build(szSfPath, outRc, rcOpts);
+        var plugRc = Path.Combine(outRc, "FO4SFCoreValues.esm");
+        Check(plugRc, szSfPath, rcOpts);
+        foreach (var (label, mutateRc) in new (string, Action<StarfieldMod>)[]
+        {
+            ("cleared musket ReloadCharging", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).ReloadCharging = false),
+            ("cleared Preston musket ReloadCharging", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapCompPrestonLaserMusketId).ReloadCharging = false),
+            ("unexpected musket ReloadSingle", m => m.Weapons.First(w => w.FormKey.ID == Fo4WeapLaserMusketId).ReloadSingle = true),
+        })
+        {
+            var tMod = StarfieldMod.CreateFromBinary(plugRc, Release, new BinaryReadParameters
+            {
+                MasterFlagsLookup = new Cache<IModMasterStyledGetter, ModKey>(x => x.ModKey) { new KeyedMasterStyle(SfEsm, MasterStyle.Full) }
+            });
+            mutateRc(tMod);
+            var tDir = Path.Combine(scratchDir, "rc_tamper_" + label.Replace(' ', '_'));
+            WriteMod(tMod, ModKey.FromFileName("FO4SFCoreValues.esm"), tDir);
+            rejected = false;
+            try { Check(Path.Combine(tDir, "FO4SFCoreValues.esm"), szSfPath, rcOpts); }
+            catch (Refusal) { rejected = true; }
+            if (!rejected) throw new Refusal($"Check accepted tampered reload_charging record ({label})");
         }
 
         Console.WriteLine("CoreValues selftest: ok");
