@@ -1,6 +1,6 @@
 // Add-only interior & quest plugin builder (Mutagen.Bethesda.Starfield).
 // Reads external JSON specs (--interiors-spec and optional --quest-spec) and writes a
-// master-flagged Starfield plugin with strictly two masters (Starfield.esm and the terrain core).
+// master-flagged Starfield plugin with Starfield.esm, the terrain core, and optional --extra-master plugins.
 //
 // Reuses BethReflPatcher and LGTM/IMGS/LIGH/XCLL conversion from MuseumLight (commit 9c669fac)
 // and carries a byte-identical WRLD + persistent top CELL header copy from the terrain core (T1 guard).
@@ -8,16 +8,19 @@
 // Usage:
 //   ActOne build --starfield <Starfield.esm> --core <Core.esm> --b10-port <SourcePort.esm>
 //                --interiors-spec <interiors.json> [--quest-spec <quest.json>]
-//                [--raider-template-esm <ActorTemplate.esm>] --out <out.esm> [--formids <formids.json>]
+//                [--raider-template-esm <ActorTemplate.esm>] [--extra-master <Extra.esm> ...]
+//                --out <out.esm> [--formids <formids.json>]
 //   ActOne --selftest [--work-dir <dir>]
 using System.Drawing;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Mutagen.Bethesda.Plugins;
+using Mutagen.Bethesda.Plugins.Assets;
 using Mutagen.Bethesda.Plugins.Binary.Parameters;
 using Mutagen.Bethesda.Plugins.Records;
 using Mutagen.Bethesda.Starfield;
+using Mutagen.Bethesda.Starfield.Assets;
 using Noggog;
 
 return ActOneCli.Run(args);
@@ -415,14 +418,339 @@ public static class ActOneBuilder
             throw new RefusalException($"Duplicate local FormID 0x{localId:X6} for {tag}");
     }
 
-    private static FormKey ResolveKindAndId(string kind, uint localId, ModKey sfModKey, ModKey coreModKey, ModKey outModKey) =>
-        kind switch
+    private static FormKey ResolveKindAndId(
+        string kind,
+        uint localId,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        IReadOnlyDictionary<string, ModKey>? extraMastersByName = null,
+        string? masterName = null)
+    {
+        return kind switch
         {
             "own" => new FormKey(outModKey, localId),
             "starfield" => new FormKey(sfModKey, localId),
             "core" => new FormKey(coreModKey, localId),
+            "extra_master" => ResolveExtraMasterFormKey(localId, extraMastersByName, masterName),
             _ => throw new RefusalException($"Unknown FormKey kind '{kind}'"),
         };
+    }
+
+    private static FormKey ResolveExtraMasterFormKey(
+        uint localId,
+        IReadOnlyDictionary<string, ModKey>? extraMastersByName,
+        string? masterName)
+    {
+        if (extraMastersByName == null || extraMastersByName.Count == 0)
+            throw new RefusalException($"extra_master reference 0x{localId:X6} requires at least one --extra-master");
+        if (!string.IsNullOrWhiteSpace(masterName))
+        {
+            if (extraMastersByName.TryGetValue(masterName.Trim(), out var mk))
+                return new FormKey(mk, localId);
+            throw new RefusalException($"Unknown extra_master '{masterName}' for 0x{localId:X6}");
+        }
+        if (extraMastersByName.Count == 1)
+            return new FormKey(extraMastersByName.Values.First(), localId);
+        throw new RefusalException($"Multiple --extra-master plugins loaded; specify 'master' for 0x{localId:X6}");
+    }
+
+    private static ulong ParseHexOrUInt64(JsonElement el, string prop, ulong defaultValue = 0ul)
+    {
+        if (!el.TryGetProperty(prop, out var v) || v.ValueKind == JsonValueKind.Null)
+            return defaultValue;
+        if (v.ValueKind == JsonValueKind.Number)
+            return v.GetUInt64();
+        var t = (v.GetString() ?? "").Trim();
+        if (string.IsNullOrEmpty(t))
+            return defaultValue;
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            t = t[2..];
+        if (!ulong.TryParse(t, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong parsed))
+            throw new RefusalException($"Invalid hex uint64 '{v.GetString()}' for {prop}");
+        return parsed;
+    }
+
+    private static void BuildClassesFromArray(
+        StarfieldMod mod,
+        IStarfieldModGetter sf,
+        JsonElement classesEl,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownClassIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        var sfClassesById = sf.Classes.ToDictionary(c => c.FormKey.ID);
+        foreach (var cEl in classesEl.EnumerateArray())
+        {
+            uint cid = ParseLocalId(cEl, "local_id");
+            ReserveId(usedIds, cid, "CLAS");
+            string cedid = cEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("classes[].edid missing");
+            uint? donorId = TryParseLocalId(cEl, "donor_formid");
+            Class cls;
+            if (donorId.HasValue && sfClassesById.TryGetValue(donorId.Value, out var donorCls))
+                cls = (Class)donorCls.Duplicate(new FormKey(outModKey, cid));
+            else
+                cls = new Class(new FormKey(outModKey, cid), release);
+
+            cls.EditorID = cedid;
+            if (cEl.TryGetProperty("full_name", out var fnEl) && fnEl.ValueKind == JsonValueKind.String)
+                cls.Name = fnEl.GetString();
+            if (cEl.TryGetProperty("description", out var dsEl) && dsEl.ValueKind == JsonValueKind.String)
+                cls.Description = dsEl.GetString() ?? "";
+
+            mod.Classes.Add(cls);
+            ownClassIds.Add(cid);
+            formIds[$"CLAS:{cedid}"] = cid;
+        }
+    }
+
+    private static void BuildVoiceTypesFromArray(
+        StarfieldMod mod,
+        JsonElement voicesEl,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownVoiceIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        foreach (var vEl in voicesEl.EnumerateArray())
+        {
+            uint vid = ParseLocalId(vEl, "local_id");
+            ReserveId(usedIds, vid, "VTYP");
+            string vedid = vEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("voice_types[].edid missing");
+            bool isFemale = vEl.TryGetProperty("female", out var fEl) && fEl.ValueKind == JsonValueKind.True;
+            bool allowDefault = vEl.TryGetProperty("allow_default_dialogue", out var adEl) && adEl.ValueKind == JsonValueKind.True;
+            VoiceType.Flag flags = 0;
+            if (allowDefault) flags |= VoiceType.Flag.AllowDefaultDialog;
+            if (isFemale) flags |= VoiceType.Flag.Female;
+
+            var vtyp = new VoiceType(new FormKey(outModKey, vid), release)
+            {
+                EditorID = vedid,
+                Flags = flags,
+            };
+            mod.VoiceTypes.Add(vtyp);
+            ownVoiceIds.Add(vid);
+            formIds[$"VTYP:{vedid}"] = vid;
+        }
+    }
+
+    private static void BuildArmorAddonsFromArray(
+        StarfieldMod mod,
+        IStarfieldModGetter sf,
+        JsonElement armasEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        HashSet<uint> ownArmaIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        var sfArmasById = sf.ArmorAddons.ToDictionary(a => a.FormKey.ID);
+        foreach (var aEl in armasEl.EnumerateArray())
+        {
+            uint aid = ParseLocalId(aEl, "local_id");
+            ReserveId(usedIds, aid, "ARMA");
+            string aedid = aEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("armor_addons[].edid missing");
+            uint? donorId = TryParseLocalId(aEl, "donor_formid");
+            ArmorAddon arma;
+            if (donorId.HasValue && sfArmasById.TryGetValue(donorId.Value, out var donorArma))
+            {
+                arma = (ArmorAddon)donorArma.Duplicate(new FormKey(outModKey, aid));
+                arma.FirstPersonModel = null;
+            }
+            else
+            {
+                arma = new ArmorAddon(new FormKey(outModKey, aid), release)
+                {
+                    FormVersion = 581,
+                };
+            }
+
+            arma.EditorID = aedid;
+            string rKind = aEl.TryGetProperty("race_kind", out var rkEl) && rkEl.ValueKind == JsonValueKind.String
+                ? rkEl.GetString()!
+                : "starfield";
+            uint rLid = TryParseLocalId(aEl, "race_local_id") ?? SfHumanRaceLocalId;
+            arma.Race.SetTo(ResolveKindAndId(rKind, rLid, sfModKey, coreModKey, outModKey));
+
+            if (aEl.TryGetProperty("biped_flags", out _))
+                arma.FirstPersonFlags = (FirstPersonFlag)ParseHexOrUInt64(aEl, "biped_flags");
+
+            string? maleModel = aEl.TryGetProperty("male_model", out var mmEl) && mmEl.ValueKind == JsonValueKind.String
+                ? mmEl.GetString()
+                : null;
+            string? femaleModel = aEl.TryGetProperty("female_model", out var fmEl) && fmEl.ValueKind == JsonValueKind.String
+                ? fmEl.GetString()
+                : maleModel;
+            if (!string.IsNullOrWhiteSpace(maleModel) || !string.IsNullOrWhiteSpace(femaleModel))
+            {
+                arma.WorldModel = new GenderedItem<Model?>(
+                    !string.IsNullOrWhiteSpace(maleModel)
+                        ? new Model { File = new AssetLink<StarfieldModelAssetType>(maleModel) }
+                        : null,
+                    !string.IsNullOrWhiteSpace(femaleModel)
+                        ? new Model { File = new AssetLink<StarfieldModelAssetType>(femaleModel) }
+                        : null);
+            }
+
+            mod.ArmorAddons.Add(arma);
+            ownArmaIds.Add(aid);
+            formIds[$"ARMA:{aedid}"] = aid;
+        }
+    }
+
+    private static void BuildArmorsFromArray(
+        StarfieldMod mod,
+        IStarfieldModGetter sf,
+        JsonElement armosEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        IReadOnlySet<uint> ownArmaIds,
+        HashSet<uint> ownArmoIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        var sfArmosById = sf.Armors.ToDictionary(a => a.FormKey.ID);
+        foreach (var aEl in armosEl.EnumerateArray())
+        {
+            uint aid = ParseLocalId(aEl, "local_id");
+            ReserveId(usedIds, aid, "ARMO");
+            string aedid = aEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("armors[].edid missing");
+            uint? donorId = TryParseLocalId(aEl, "donor_formid");
+            Armor armo;
+            if (donorId.HasValue && sfArmosById.TryGetValue(donorId.Value, out var donorArmo))
+            {
+                armo = (Armor)donorArmo.Duplicate(new FormKey(outModKey, aid));
+            }
+            else
+            {
+                armo = new Armor(new FormKey(outModKey, aid), release)
+                {
+                    FormVersion = 581,
+                };
+            }
+
+            armo.EditorID = aedid;
+            if (aEl.TryGetProperty("full_name", out var fnEl) && fnEl.ValueKind == JsonValueKind.String)
+                armo.Name = fnEl.GetString();
+            string rKind = aEl.TryGetProperty("race_kind", out var rkEl) && rkEl.ValueKind == JsonValueKind.String
+                ? rkEl.GetString()!
+                : "starfield";
+            uint rLid = TryParseLocalId(aEl, "race_local_id") ?? SfHumanRaceLocalId;
+            armo.Race.SetTo(ResolveKindAndId(rKind, rLid, sfModKey, coreModKey, outModKey));
+
+            if (aEl.TryGetProperty("biped_flags", out _))
+                armo.FirstPersonFlags = (FirstPersonFlag)ParseHexOrUInt64(aEl, "biped_flags");
+
+            if (aEl.TryGetProperty("non_playable", out var npEl) && (npEl.ValueKind == JsonValueKind.True || npEl.ValueKind == JsonValueKind.False))
+            {
+                if (npEl.GetBoolean()) armo.MajorFlags |= Armor.MajorFlag.NonPlayable;
+                else armo.MajorFlags &= ~Armor.MajorFlag.NonPlayable;
+            }
+
+            if (aEl.TryGetProperty("strip_keyword_ids", out var skEl) && skEl.ValueKind == JsonValueKind.Array && armo.Keywords != null)
+            {
+                var stripSet = new HashSet<uint>();
+                foreach (var kEl in skEl.EnumerateArray())
+                {
+                    uint kid = kEl.ValueKind == JsonValueKind.Number
+                        ? (kEl.GetUInt32() & 0xFFFFFFu)
+                        : (ParseHexU32(kEl.GetString()!) & 0xFFFFFFu);
+                    stripSet.Add(kid);
+                }
+                for (int i = armo.Keywords.Count - 1; i >= 0; i--)
+                {
+                    if (armo.Keywords[i].FormKey.ModKey == sfModKey && stripSet.Contains(armo.Keywords[i].FormKey.ID))
+                        armo.Keywords.RemoveAt(i);
+                }
+            }
+
+            if (aEl.TryGetProperty("armatures", out var armsEl) && armsEl.ValueKind == JsonValueKind.Array)
+            {
+                armo.Armatures.Clear();
+                foreach (var mEl in armsEl.EnumerateArray())
+                {
+                    string mKind = mEl.TryGetProperty("kind", out var mkEl) && mkEl.ValueKind == JsonValueKind.String
+                        ? mkEl.GetString()!
+                        : "own";
+                    uint mLid = ParseLocalId(mEl, "local_id");
+                    if (mKind == "own" && !ownArmaIds.Contains(mLid))
+                        throw new RefusalException($"ARMO {aedid} references unknown own ARMA 0x{mLid:X6}");
+                    ushort idx = mEl.TryGetProperty("addon_index", out var ixEl) && ixEl.ValueKind == JsonValueKind.Number
+                        ? checked((ushort)ixEl.GetInt32())
+                        : (ushort)0;
+                    armo.Armatures.Add(new ArmorAddonModel
+                    {
+                        AddonIndex = idx,
+                        ArmorAddon = new FormLinkNullable<IArmorAddonGetter>(
+                            ResolveKindAndId(mKind, mLid, sfModKey, coreModKey, outModKey)),
+                    });
+                }
+            }
+
+            mod.Armors.Add(armo);
+            ownArmoIds.Add(aid);
+            formIds[$"ARMO:{aedid}"] = aid;
+        }
+    }
+
+    private static void BuildOutfitsFromArray(
+        StarfieldMod mod,
+        JsonElement outfitsEl,
+        ModKey sfModKey,
+        ModKey coreModKey,
+        ModKey outModKey,
+        HashSet<uint> usedIds,
+        IReadOnlySet<uint> ownArmoIds,
+        HashSet<uint> ownOutfitIds,
+        Dictionary<string, uint> formIds)
+    {
+        var release = StarfieldRelease.Starfield;
+        foreach (var oEl in outfitsEl.EnumerateArray())
+        {
+            uint oid = ParseLocalId(oEl, "local_id");
+            ReserveId(usedIds, oid, "OTFT");
+            string oedid = oEl.GetProperty("edid").GetString()
+                ?? throw new RefusalException("outfits[].edid missing");
+            var items = new ExtendedList<IFormLinkGetter<IOutfitTargetGetter>>();
+            if (oEl.TryGetProperty("items", out var itsEl) && itsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var itEl in itsEl.EnumerateArray())
+                {
+                    string iKind = itEl.TryGetProperty("kind", out var ikEl) && ikEl.ValueKind == JsonValueKind.String
+                        ? ikEl.GetString()!
+                        : "own";
+                    uint iLid = ParseLocalId(itEl, "local_id");
+                    if (iKind == "own" && !ownArmoIds.Contains(iLid))
+                        throw new RefusalException($"OTFT {oedid} references unknown own ARMO 0x{iLid:X6}");
+                    items.Add(new FormLink<IOutfitTargetGetter>(
+                        ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey)));
+                }
+            }
+            if (items.Count == 0)
+                throw new RefusalException($"OTFT {oedid} has 0 items");
+
+            var otft = new Outfit(new FormKey(outModKey, oid), release)
+            {
+                EditorID = oedid,
+                FormVersion = 581,
+                Items = items,
+            };
+            mod.Outfits.Add(otft);
+            ownOutfitIds.Add(oid);
+            formIds[$"OTFT:{oedid}"] = oid;
+        }
+    }
 
     private static void ApplyTeleport(PlacedObject obj, JsonElement xtelEl, ModKey outModKey)
     {
@@ -762,7 +1090,12 @@ public static class ActOneBuilder
         HashSet<uint> usedIds,
         IReadOnlySet<uint> ownFactionIds,
         HashSet<uint> ownNpcIds,
-        Dictionary<string, uint> formIds)
+        Dictionary<string, uint> formIds,
+        IReadOnlySet<uint>? ownClassIds = null,
+        IReadOnlySet<uint>? ownVoiceIds = null,
+        IReadOnlySet<uint>? ownOutfitIds = null,
+        IReadOnlyDictionary<string, ModKey>? extraMastersByName = null,
+        IReadOnlyDictionary<ModKey, HashSet<uint>>? extraMasterItemIds = null)
     {
         var humanRaceKey = new FormKey(sfModKey, SfHumanRaceLocalId);
         uint nid = ParseLocalId(nEl, "local_id");
@@ -810,6 +1143,7 @@ public static class ActOneBuilder
         npc.TemplateActors = null;
         npc.UseTemplateActors = 0;
         npc.CrimeFaction.Clear();
+        npc.DeathItem.Clear();
 
         var flags = (npc.Flags | Npc.Flag.AutoCalcStats) & ~Npc.Flag.Respawn;
         if (nEl.TryGetProperty("female", out var femEl) && femEl.ValueKind == JsonValueKind.True)
@@ -841,19 +1175,66 @@ public static class ActOneBuilder
         if (nEl.TryGetProperty("assistance", out var astEl) && astEl.ValueKind == JsonValueKind.String)
             npc.Assistance = ParseAssistance(astEl.GetString()!);
 
+        if (nEl.TryGetProperty("voice", out var voEl) && voEl.ValueKind == JsonValueKind.Object)
+        {
+            string vKind = voEl.TryGetProperty("kind", out var vkEl) ? (vkEl.GetString() ?? "own") : "own";
+            uint vLid = ParseLocalId(voEl, "local_id");
+            if (vKind == "own" && (ownVoiceIds == null || !ownVoiceIds.Contains(vLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own VTYP 0x{vLid:X6}");
+            npc.Voice.SetTo(ResolveKindAndId(vKind, vLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+        }
+        else if (nEl.TryGetProperty("voice_kind", out var vkTopEl) && vkTopEl.ValueKind == JsonValueKind.String)
+        {
+            string vKind = vkTopEl.GetString()!;
+            uint vLid = ParseLocalId(nEl, "voice_local_id");
+            if (vKind == "own" && (ownVoiceIds == null || !ownVoiceIds.Contains(vLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own VTYP 0x{vLid:X6}");
+            npc.Voice.SetTo(ResolveKindAndId(vKind, vLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+        }
+
+        if (nEl.TryGetProperty("class", out var clEl) && clEl.ValueKind == JsonValueKind.Object)
+        {
+            string cKind = clEl.TryGetProperty("kind", out var ckEl) ? (ckEl.GetString() ?? "own") : "own";
+            uint cLid = ParseLocalId(clEl, "local_id");
+            if (cKind == "own" && (ownClassIds == null || !ownClassIds.Contains(cLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own CLAS 0x{cLid:X6}");
+            npc.Class.SetTo(ResolveKindAndId(cKind, cLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+        }
+        else if (nEl.TryGetProperty("class_kind", out var ckTopEl) && ckTopEl.ValueKind == JsonValueKind.String)
+        {
+            string cKind = ckTopEl.GetString()!;
+            uint cLid = ParseLocalId(nEl, "class_local_id");
+            if (cKind == "own" && (ownClassIds == null || !ownClassIds.Contains(cLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own CLAS 0x{cLid:X6}");
+            npc.Class.SetTo(ResolveKindAndId(cKind, cLid, sfModKey, coreModKey, outModKey, extraMastersByName));
+        }
+
         if (nEl.TryGetProperty("combat_style", out var csEl) && csEl.ValueKind == JsonValueKind.Object)
         {
             string csKind = csEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
-            npc.CombatStyle.SetTo(ResolveKindAndId(csKind, ParseLocalId(csEl, "local_id"), sfModKey, coreModKey, outModKey));
+            npc.CombatStyle.SetTo(ResolveKindAndId(csKind, ParseLocalId(csEl, "local_id"), sfModKey, coreModKey, outModKey, extraMastersByName));
         }
 
         if (nEl.TryGetProperty("default_outfit", out var doEl) && doEl.ValueKind == JsonValueKind.Object)
         {
             string doKind = doEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
-            var doFk = ResolveKindAndId(doKind, ParseLocalId(doEl, "local_id"), sfModKey, coreModKey, outModKey);
+            uint doLid = ParseLocalId(doEl, "local_id");
+            if (doKind == "own" && (ownOutfitIds == null || !ownOutfitIds.Contains(doLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own OTFT 0x{doLid:X6}");
+            var doFk = ResolveKindAndId(doKind, doLid, sfModKey, coreModKey, outModKey, extraMastersByName);
             npc.DefaultOutfit.SetTo(doFk);
             if (!nEl.TryGetProperty("space_outfit", out _))
                 npc.SpaceOutfit.SetTo(doFk);
+        }
+        else if (nEl.TryGetProperty("outfit_kind", out var okTopEl) && okTopEl.ValueKind == JsonValueKind.String)
+        {
+            string doKind = okTopEl.GetString()!;
+            uint doLid = ParseLocalId(nEl, "outfit_local_id");
+            if (doKind == "own" && (ownOutfitIds == null || !ownOutfitIds.Contains(doLid)))
+                throw new RefusalException($"NPC {nedid} references unknown own OTFT 0x{doLid:X6}");
+            var doFk = ResolveKindAndId(doKind, doLid, sfModKey, coreModKey, outModKey, extraMastersByName);
+            npc.DefaultOutfit.SetTo(doFk);
+            npc.SpaceOutfit.SetTo(doFk);
         }
         if (nEl.TryGetProperty("space_outfit", out var soEl))
         {
@@ -862,7 +1243,10 @@ public static class ActOneBuilder
             else if (soEl.ValueKind == JsonValueKind.Object)
             {
                 string soKind = soEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
-                npc.SpaceOutfit.SetTo(ResolveKindAndId(soKind, ParseLocalId(soEl, "local_id"), sfModKey, coreModKey, outModKey));
+                uint soLid = ParseLocalId(soEl, "local_id");
+                if (soKind == "own" && (ownOutfitIds == null || !ownOutfitIds.Contains(soLid)))
+                    throw new RefusalException($"NPC {nedid} references unknown own SpaceOutfit OTFT 0x{soLid:X6}");
+                npc.SpaceOutfit.SetTo(ResolveKindAndId(soKind, soLid, sfModKey, coreModKey, outModKey, extraMastersByName));
             }
         }
 
@@ -880,7 +1264,7 @@ public static class ActOneBuilder
                     : (sbyte)0;
                 npc.Factions.Add(new RankPlacement
                 {
-                    Faction = new FormLink<IFactionGetter>(ResolveKindAndId(fKind, fLid, sfModKey, coreModKey, outModKey)),
+                    Faction = new FormLink<IFactionGetter>(ResolveKindAndId(fKind, fLid, sfModKey, coreModKey, outModKey, extraMastersByName)),
                     Rank = rank,
                 });
             }
@@ -897,7 +1281,7 @@ public static class ActOneBuilder
             {
                 string pKind = pEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
                 uint pLid = ParseLocalId(pEl, "local_id");
-                npc.Packages.Add(new FormLink<IPackageGetter>(ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey)));
+                npc.Packages.Add(new FormLink<IPackageGetter>(ResolveKindAndId(pKind, pLid, sfModKey, coreModKey, outModKey, extraMastersByName)));
             }
         }
         else
@@ -912,7 +1296,17 @@ public static class ActOneBuilder
             foreach (var itEl in itemsEl.EnumerateArray())
             {
                 string iKind = itEl.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "starfield") : "starfield";
+                string? iMaster = itEl.TryGetProperty("master", out var mEl) && mEl.ValueKind == JsonValueKind.String
+                    ? mEl.GetString()
+                    : null;
                 uint iLid = ParseLocalId(itEl, "local_id");
+                var itemFk = ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey, extraMastersByName, iMaster);
+                if (iKind == "extra_master" && extraMasterItemIds != null
+                    && extraMasterItemIds.TryGetValue(itemFk.ModKey, out var validIds)
+                    && !validIds.Contains(iLid))
+                {
+                    throw new RefusalException($"NPC {nedid} item 0x{iLid:X6} not found in extra master {itemFk.ModKey}");
+                }
                 int cnt = itEl.TryGetProperty("count", out var cEl) && cEl.ValueKind == JsonValueKind.Number
                     ? cEl.GetInt32()
                     : 1;
@@ -920,7 +1314,7 @@ public static class ActOneBuilder
                 {
                     Item = new ContainerItem
                     {
-                        Item = new FormLink<IItemGetter>(ResolveKindAndId(iKind, iLid, sfModKey, coreModKey, outModKey)),
+                        Item = new FormLink<IItemGetter>(itemFk),
                         Count = cnt,
                     },
                 });
@@ -1484,7 +1878,8 @@ public static class ActOneBuilder
         string? questSpecPath,
         string? raiderTemplatePath,
         string outPath,
-        string? formIdsOutPath)
+        string? formIdsOutPath,
+        IReadOnlyList<string>? extraMasterPaths = null)
     {
         if (!File.Exists(sfPath)) throw new RefusalException($"Starfield master not found: {sfPath}");
         if (!File.Exists(corePath)) throw new RefusalException($"Core master not found: {corePath}");
@@ -1505,6 +1900,11 @@ public static class ActOneBuilder
         var coreModKey = ModKey.FromNameAndExtension(Path.GetFileName(corePath));
         var outModKey = ModKey.FromNameAndExtension(pluginName);
 
+        var extraModKeys = new List<ModKey>();
+        var extraMastersByName = new Dictionary<string, ModKey>(StringComparer.OrdinalIgnoreCase);
+        var extraMasterMods = new List<IStarfieldModDisposableGetter>();
+        var extraMasterItemIds = new Dictionary<ModKey, HashSet<uint>>();
+
         using var sf = StarfieldMod.CreateFromBinaryOverlay(sfPath, release);
         using var core = StarfieldMod.CreateFromBinaryOverlay(
             corePath, release, new BinaryReadParameters { MasterFlagsLookup = MasterStyles(sfModKey) });
@@ -1521,6 +1921,33 @@ public static class ActOneBuilder
 
         try
         {
+            if (extraMasterPaths != null)
+            {
+                var knownForRead = new List<ModKey> { sfModKey, coreModKey };
+                foreach (var emp in extraMasterPaths)
+                {
+                    if (!File.Exists(emp))
+                        throw new RefusalException($"Extra master not found: {emp}");
+                    var emk = ModKey.FromNameAndExtension(Path.GetFileName(emp));
+                    if (emk == sfModKey || emk == coreModKey || extraModKeys.Contains(emk))
+                        throw new RefusalException($"Duplicate master in --extra-master: {emk.FileName}");
+                    var em = StarfieldMod.CreateFromBinaryOverlay(
+                        emp, release, new BinaryReadParameters { MasterFlagsLookup = MasterStyles(knownForRead.ToArray()) });
+                    extraMasterMods.Add(em);
+                    extraModKeys.Add(emk);
+                    knownForRead.Add(emk);
+                    extraMastersByName[emk.FileName.String] = emk;
+                    var itemIds = new HashSet<uint>();
+                    foreach (var x in em.Weapons) itemIds.Add(x.FormKey.ID);
+                    foreach (var x in em.LeveledItems) itemIds.Add(x.FormKey.ID);
+                    foreach (var x in em.Ammunitions) itemIds.Add(x.FormKey.ID);
+                    foreach (var x in em.Armors) itemIds.Add(x.FormKey.ID);
+                    foreach (var x in em.MiscItems) itemIds.Add(x.FormKey.ID);
+                    foreach (var x in em.Ingestibles) itemIds.Add(x.FormKey.ID);
+                    extraMasterItemIds[emk] = itemIds;
+                }
+            }
+
             var mod = new StarfieldMod(outModKey, release);
             mod.ModHeader.Flags |= StarfieldModHeader.HeaderFlag.Master;
             mod.ModHeader.Author = "FO4SF ActOne";
@@ -1581,6 +2008,11 @@ public static class ActOneBuilder
 
             int totalCells = 0, totalCopiedBases = 0, totalCopiedRefs = 0, totalLightBases = 0, totalLightRefs = 0, totalExtDoors = 0, totalIntActors = 0;
             var ownFactionIds = new HashSet<uint>();
+            var ownClassIds = new HashSet<uint>();
+            var ownVoiceIds = new HashSet<uint>();
+            var ownArmaIds = new HashSet<uint>();
+            var ownArmoIds = new HashSet<uint>();
+            var ownOutfitIds = new HashSet<uint>();
             var ownNpcIds = new HashSet<uint>();
             var ownPlacedRefIds = new HashSet<uint>();
             var sfNpcsById = sf.Npcs.ToDictionary(n => n.FormKey.ID);
@@ -1588,10 +2020,30 @@ public static class ActOneBuilder
                 ? raiderMod.Npcs.ToDictionary(n => n.FormKey.ID)
                 : new Dictionary<uint, INpcGetter>();
 
-            // Optional custom Factions (FACT) and human actor templates (NPC_) for interior actors
+            // Optional custom Factions (FACT), Classes (CLAS), VoiceTypes (VTYP), Apparel (ARMA/ARMO/OTFT), and human actor templates (NPC_)
             if (root.TryGetProperty("factions", out var facsEl) && facsEl.ValueKind == JsonValueKind.Array)
             {
                 BuildFactionsFromArray(mod, facsEl, sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, formIds);
+            }
+            if (root.TryGetProperty("classes", out var classesEl) && classesEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildClassesFromArray(mod, sf, classesEl, outModKey, usedIds, ownClassIds, formIds);
+            }
+            if (root.TryGetProperty("voice_types", out var voicesEl) && voicesEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildVoiceTypesFromArray(mod, voicesEl, outModKey, usedIds, ownVoiceIds, formIds);
+            }
+            if (root.TryGetProperty("armor_addons", out var armasEl) && armasEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildArmorAddonsFromArray(mod, sf, armasEl, sfModKey, coreModKey, outModKey, usedIds, ownArmaIds, formIds);
+            }
+            if (root.TryGetProperty("armors", out var armosEl) && armosEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildArmorsFromArray(mod, sf, armosEl, sfModKey, coreModKey, outModKey, usedIds, ownArmaIds, ownArmoIds, formIds);
+            }
+            if (root.TryGetProperty("outfits", out var outfitsEl) && outfitsEl.ValueKind == JsonValueKind.Array)
+            {
+                BuildOutfitsFromArray(mod, outfitsEl, sfModKey, coreModKey, outModKey, usedIds, ownArmoIds, ownOutfitIds, formIds);
             }
             if (root.TryGetProperty("actor_templates", out var actTplsEl) && actTplsEl.ValueKind == JsonValueKind.Array)
             {
@@ -1599,7 +2051,8 @@ public static class ActOneBuilder
                 {
                     var npc = BuildHumanNpcFromSpec(
                         nEl, sfNpcsById, raiderNpcsById, raiderMod,
-                        sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, ownNpcIds, formIds);
+                        sfModKey, coreModKey, outModKey, usedIds, ownFactionIds, ownNpcIds, formIds,
+                        ownClassIds, ownVoiceIds, ownOutfitIds, extraMastersByName, extraMasterItemIds);
                     mod.Npcs.Add(npc);
                 }
             }
@@ -2178,23 +2631,24 @@ public static class ActOneBuilder
             var outDir = Path.GetDirectoryName(Path.GetFullPath(outPath));
             if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
 
-            var masters = new[] { sfModKey, coreModKey };
+            var masters = new[] { sfModKey, coreModKey }.Concat(extraModKeys).ToArray();
             mod.BeginWrite.ToPath(outPath)
                 .WithLoadOrder(masters)
                 .WithKnownMasters(masters.Select(m => new KeyedMasterStyle(m, MasterStyle.Full)).ToArray())
                 .WithExtraIncludedMasters(masters)
                 .Write();
 
-            // Verify written masters are strictly Starfield + Core only.
+            // Verify written masters match [Starfield, Core, ...extraMasters] in exact order.
             using var verify = StarfieldMod.CreateFromBinaryOverlay(
                 outPath, release, new BinaryReadParameters { MasterFlagsLookup = MasterStyles(masters) });
             var writtenMasters = verify.ModHeader.MasterReferences.Select(m => m.Master.FileName.String).ToList();
-            if (writtenMasters.Count != 2
-                || !writtenMasters[0].Equals(sfModKey.FileName.String, StringComparison.OrdinalIgnoreCase)
-                || !writtenMasters[1].Equals(coreModKey.FileName.String, StringComparison.OrdinalIgnoreCase))
+            bool mastersMatch = writtenMasters.Count == masters.Length;
+            for (int mi = 0; mastersMatch && mi < masters.Length; mi++)
+                mastersMatch = writtenMasters[mi].Equals(masters[mi].FileName.String, StringComparison.OrdinalIgnoreCase);
+            if (!mastersMatch)
             {
                 throw new RefusalException(
-                    $"Master-list violation in written plugin: [{string.Join(", ", writtenMasters)}] (expected [{sfModKey.FileName}, {coreModKey.FileName}])");
+                    $"Master-list violation in written plugin: [{string.Join(", ", writtenMasters)}] (expected [{string.Join(", ", masters.Select(m => m.FileName.String))}])");
             }
 
             if (!string.IsNullOrEmpty(formIdsOutPath))
@@ -2227,6 +2681,7 @@ public static class ActOneBuilder
         }
         finally
         {
+            foreach (var em in extraMasterMods) em.Dispose();
             raiderMod?.Dispose();
         }
     }
@@ -2740,7 +3195,195 @@ public static class ActOneSelfTest
         if (p0 == null || Math.Abs(p0.Value - 65.0f) > 1e-4f || p1 == null || Math.Abs(p1.Value - 1.0f) > 1e-4f)
             throw new RefusalException("Selftest NPC_ PRPS properties check failed");
 
-        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, int_actors={res.InteriorActorCount}, log_ctdas={res.QuestLogConditionCount}, quest_aliases={res.QuestAliasCount}");
+        // 5. Second synthetic build: 3-master mode with --extra-master, owned CLAS/VTYP/ARMA/ARMO/OTFT, extra_master CNTO, and 0 QUST
+        var weapKey = ModKey.FromNameAndExtension("SynthWeapons.esm");
+        var weapMod = new StarfieldMod(weapKey, release);
+        weapMod.ModHeader.Flags |= StarfieldModHeader.HeaderFlag.Master;
+        weapMod.Weapons.Add(new Weapon(new FormKey(weapKey, 0x000810u), release) { EditorID = "SynthPortedRifle", Name = "Synth Rifle" });
+        weapMod.Ammunitions.Add(new Ammunition(new FormKey(weapKey, 0x000811u), release) { EditorID = "SynthPortedAmmo", Name = "Synth Round" });
+        weapMod.LeveledItems.Add(new LeveledItem(new FormKey(weapKey, 0x000A10u), release)
+        {
+            EditorID = "SynthPortedWeaponList",
+            Entries = new ExtendedList<LeveledItemEntry>
+            {
+                new LeveledItemEntry { Level = 1, Reference = new FormLink<IItemGetter>(new FormKey(weapKey, 0x000810u)), Count = 1 },
+            },
+        });
+        weapMod.ModHeader.Stats.NextFormID = 0x000B00u;
+        var weapPath = Path.Combine(dir, weapKey.FileName);
+        weapMod.BeginWrite.ToPath(weapPath)
+            .WithLoadOrder(sfKey)
+            .WithKnownMasters(new KeyedMasterStyle(sfKey, MasterStyle.Full))
+            .WithExtraIncludedMasters(sfKey)
+            .Write();
+
+        var dressSpec = new
+        {
+            core_worldspace_local_id = "0x000803",
+            core_persistent_cell_local_id = "0x001805",
+            music_tracks = interiorsSpec.music_tracks,
+            music_types = interiorsSpec.music_types,
+            factions = new[]
+            {
+                new
+                {
+                    local_id = "0x027001",
+                    edid = "SynthOwnRaiderFaction",
+                    name = "Synth Own Raiders",
+                    relations = new[]
+                    {
+                        new { target_kind = "starfield", target_local_id = "0x01C21C", reaction = "enemy", modifier = 0 },
+                        new { target_kind = "own", target_local_id = "0x027001", reaction = "ally", modifier = 0 },
+                    },
+                },
+            },
+            classes = new[]
+            {
+                new { local_id = "0x027002", edid = "SynthOwnRaiderClass", full_name = "Synth Raider", description = "" },
+                new { local_id = "0x027003", edid = "SynthOwnCitizenClass", full_name = "Synth Citizen", description = "" },
+            },
+            voice_types = new[]
+            {
+                new { local_id = "0x027004", edid = "SynthOwnRaiderVoice", female = false, allow_default_dialogue = false },
+            },
+            armor_addons = new[]
+            {
+                new
+                {
+                    local_id = "0x027005",
+                    edid = "SynthOwnRaiderAA",
+                    race_kind = "starfield",
+                    race_local_id = "0x00347D",
+                    biped_flags = "0x28",
+                    male_model = "synth\\armor\\raider_m.nif",
+                    female_model = "synth\\armor\\raider_m.nif",
+                },
+            },
+            armors = new[]
+            {
+                new
+                {
+                    local_id = "0x027006",
+                    edid = "SynthOwnRaiderArmor",
+                    full_name = "Synth Raider Armor",
+                    race_kind = "starfield",
+                    race_local_id = "0x00347D",
+                    biped_flags = "0x28",
+                    non_playable = true,
+                    armatures = new[] { new { addon_index = 0, kind = "own", local_id = "0x027005" } },
+                },
+            },
+            outfits = new[]
+            {
+                new
+                {
+                    local_id = "0x027007",
+                    edid = "SynthOwnRaiderOutfit",
+                    items = new[] { new { kind = "own", local_id = "0x027006" } },
+                },
+            },
+            actor_templates = new object[]
+            {
+                new
+                {
+                    local_id = "0x027010",
+                    edid = "SynthDressedRaider",
+                    full_name = "Synth Dressed Raider",
+                    template_source = "starfield_human",
+                    template_id = "0x01169C",
+                    female = false,
+                    aggression = "aggressive",
+                    confidence = "brave",
+                    energy_level = 50,
+                    assistance = "helps_allies",
+                    voice_kind = "own",
+                    voice_local_id = "0x027004",
+                    class_kind = "own",
+                    class_local_id = "0x027002",
+                    default_outfit = new { kind = "own", local_id = "0x027007" },
+                    space_outfit = new { kind = "own", local_id = "0x027007" },
+                    factions = new[] { new { kind = "own", local_id = "0x027001", rank = 0 } },
+                    items = new[]
+                    {
+                        new { kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000A10", count = 1 },
+                        new { kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000811", count = 24 },
+                    },
+                    properties = new[]
+                    {
+                        new { kind = "starfield", local_id = "0x000810", value = 65.0f },
+                        new { kind = "starfield", local_id = "0x000811", value = 1.0f },
+                    },
+                },
+                new
+                {
+                    local_id = "0x027011",
+                    edid = "SynthDressedCorpse",
+                    full_name = "Synth Corpse",
+                    template_source = "starfield_human",
+                    template_id = "0x01169C",
+                    female = false,
+                    aggression = "unaggressive",
+                    confidence = "average",
+                    energy_level = 50,
+                    assistance = "helps_nobody",
+                    voice_kind = "own",
+                    voice_local_id = "0x027004",
+                    class_kind = "own",
+                    class_local_id = "0x027003",
+                    default_outfit = new { kind = "own", local_id = "0x027007" },
+                    space_outfit = new { kind = "own", local_id = "0x027007" },
+                    factions = Array.Empty<object>(),
+                    items = new[]
+                    {
+                        new { kind = "extra_master", master = "SynthWeapons.esm", local_id = "0x000810", count = 1 },
+                    },
+                },
+            },
+            cells = interiorsSpec.cells,
+        };
+
+        var dressSpecPath = Path.Combine(dir, "interiors_dress.json");
+        var dressOutPath = Path.Combine(dir, "SynthActOneDress.esm");
+        File.WriteAllText(dressSpecPath, JsonSerializer.Serialize(dressSpec));
+        var dressRes = ActOneBuilder.Build(
+            sfPath, corePath, b10Path, dressSpecPath, null, null, dressOutPath, null, new[] { weapPath });
+        if (dressRes.HasQuest || dressRes.InteriorActorCount != 2)
+            throw new RefusalException($"Unexpected dress selftest summary: {dressRes}");
+
+        using var builtDress = StarfieldMod.CreateFromBinaryOverlay(
+            dressOutPath, release, new BinaryReadParameters { MasterFlagsLookup = ActOneBuilder.MasterStyles(sfKey, coreKey, weapKey) });
+        if (builtDress.ModHeader.MasterReferences.Count != 3 || builtDress.Quests.Count != 0)
+            throw new RefusalException("Dress selftest master count / 0-quest check failed");
+        var dClas = builtDress.Classes.Single(c => c.FormKey.ID == 0x027002u);
+        var dVtyp = builtDress.VoiceTypes.Single(v => v.FormKey.ID == 0x027004u);
+        if (dVtyp.Flags.HasFlag(VoiceType.Flag.AllowDefaultDialog) || dVtyp.Flags.HasFlag(VoiceType.Flag.Female))
+            throw new RefusalException("Dress selftest VTYP flags check failed");
+        var dArma = builtDress.ArmorAddons.Single(a => a.FormKey.ID == 0x027005u);
+        if (dArma.WorldModel?.Male?.File?.GivenPath != "synth\\armor\\raider_m.nif")
+            throw new RefusalException("Dress selftest ARMA WorldModel check failed");
+        var dArmo = builtDress.Armors.Single(a => a.FormKey.ID == 0x027006u);
+        if (dArmo.Armatures.Count != 1 || dArmo.Armatures[0].ArmorAddon.FormKey != dArma.FormKey)
+            throw new RefusalException("Dress selftest ARMO Armatures check failed");
+        var dOtft = builtDress.Outfits.Single(o => o.FormKey.ID == 0x027007u);
+        if (dOtft.Items == null || dOtft.Items.Count != 1 || dOtft.Items[0].FormKey != dArmo.FormKey)
+            throw new RefusalException("Dress selftest OTFT Items check failed");
+        var dNpc = builtDress.Npcs.Single(n => n.FormKey.ID == 0x027010u);
+        if (dNpc.Voice.FormKey != dVtyp.FormKey
+            || dNpc.Class.FormKey != dClas.FormKey
+            || dNpc.DefaultOutfit.FormKey != dOtft.FormKey
+            || dNpc.SpaceOutfit.FormKey != dOtft.FormKey
+            || dNpc.Factions.Count != 1
+            || dNpc.Factions[0].Faction.FormKey != new FormKey(builtDress.ModKey, 0x027001u)
+            || dNpc.Items == null || dNpc.Items.Count != 2
+            || dNpc.Items.Any(it => it.Item.Item.FormKey.ModKey != weapKey))
+        {
+            throw new RefusalException("Dress selftest NPC_ owned VTYP/CLAS/OTFT/FACT or extra_master CNTO check failed");
+        }
+        var dCorpse = builtDress.Npcs.Single(n => n.FormKey.ID == 0x027011u);
+        if (dCorpse.Factions.Count != 0)
+            throw new RefusalException("Dress selftest corpse NPC_ non-empty factions check failed");
+
+        Console.WriteLine($"SELFTEST PASS: {outPath} ({res.SizeBytes:N0} B), cells={res.InteriorCellCount}, int_actors={res.InteriorActorCount}, log_ctdas={res.QuestLogConditionCount}, quest_aliases={res.QuestAliasCount}; dress={dressOutPath} ({dressRes.SizeBytes:N0} B, masters=3, qust=0, clas={builtDress.Classes.Count}, vtyp={builtDress.VoiceTypes.Count}, otft={builtDress.Outfits.Count})");
         return 0;
     }
 }
@@ -2753,7 +3396,7 @@ public static class ActOneCli
         {
             if (args.Length == 0)
             {
-                Console.Error.WriteLine("Usage: ActOne build --starfield <sf.esm> --core <core.esm> --b10-port <port.esm> --interiors-spec <spec.json> [--quest-spec <q.json>] [--raider-template-esm <raider.esm>] --out <out.esm> [--formids <fids.json>] | ActOne --selftest [--work-dir <dir>]");
+                Console.Error.WriteLine("Usage: ActOne build --starfield <sf.esm> --core <core.esm> --b10-port <port.esm> --interiors-spec <spec.json> [--quest-spec <q.json>] [--raider-template-esm <raider.esm>] [--extra-master <extra.esm> ...] --out <out.esm> [--formids <fids.json>] | ActOne --selftest [--work-dir <dir>]");
                 return 2;
             }
             string? GetArg(string flag)
@@ -2761,12 +3404,22 @@ public static class ActOneCli
                 int i = Array.IndexOf(args, flag);
                 return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
             }
+            List<string> GetAllArgs(string flag)
+            {
+                var list = new List<string>();
+                for (int i = 0; i + 1 < args.Length; i++)
+                {
+                    if (args[i] == flag) list.Add(args[i + 1]);
+                }
+                return list;
+            }
             if (args.Contains("--selftest"))
                 return ActOneSelfTest.Run(GetArg("--work-dir"));
 
             if (args[0] != "build")
                 throw new RefusalException($"Unknown subcommand: {args[0]}");
 
+            var extraMasters = GetAllArgs("--extra-master");
             var res = ActOneBuilder.Build(
                 GetArg("--starfield") ?? throw new RefusalException("--starfield required"),
                 GetArg("--core") ?? throw new RefusalException("--core required"),
@@ -2775,7 +3428,8 @@ public static class ActOneCli
                 GetArg("--quest-spec"),
                 GetArg("--raider-template-esm"),
                 GetArg("--out") ?? throw new RefusalException("--out required"),
-                GetArg("--formids"));
+                GetArg("--formids"),
+                extraMasters.Count > 0 ? extraMasters : null);
 
             Console.WriteLine(JsonSerializer.Serialize(res, new JsonSerializerOptions { WriteIndented = true }));
             return 0;
