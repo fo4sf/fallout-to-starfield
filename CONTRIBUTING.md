@@ -2,47 +2,58 @@
 
 Everyone taking part, people and AI agents alike, follows the [code of conduct](CODE_OF_CONDUCT.md).
 
-Thanks for looking. This project is deliberately split into small, self-contained pieces so you can finish
-one in a sitting.
+FOSF is led by the repository owner and built mostly by AI agents working under [AGENTS.md](AGENTS.md). Outside help
+is welcome. Please read this page first: it is short.
 
-## Pick something
+## What helps most right now
 
-1. Read [docs/PLAN.md](docs/PLAN.md) (10 minutes).
-2. Open [docs/WORK-PACKAGES.md](docs/WORK-PACKAGES.md) or the GitHub issues. Take a package marked `ready`,
-   or a **spike** (S1–S9 in [docs/RISKS.md](docs/RISKS.md)): spikes are the most valuable work right now.
-3. Comment on the issue so nobody duplicates it.
+The project follows the owner's order of work: the Pip-Boy, the Vault 111 exit, terminals and locks, power armor and
+Concord, weapons, missions, then the core ([README](README.md#roadmap), [docs/ROADMAP.md](docs/ROADMAP.md)).
 
-## Do it
+- **Format research**: Fallout 4 and Starfield file formats, collision and Havok. Start with
+  [issue #40](https://github.com/fo4sf/fallout-to-starfield/issues/40).
+- **Code**: converters (Python, `src/fo4sf/`, `scripts/`), record writers (C# with Mutagen, `dotnet/`), SFSE plugins
+  (C++, `sfse/`) and Papyrus (`scripts/`).
+- **Docs**: corrections and clearer guides. The [docs index](docs/README.md) shows what is current.
 
-- Work from the package's **acceptance test**. A change isn't done until that passes.
-- Add a **synthetic-fixture test** (build the input bytes in the test; never commit game files).
-- Record what you tried in [docs/JOURNAL.md](docs/JOURNAL.md): date, game versions, command, result,
-  oracle output (including negative results; they save the next person days).
-- For a spike, write `docs/spikes/Sx-<name>.md`: question, method, result, **go / no-go / fallback**.
+Open an issue before a large change, so it fits the current order of work. Please do not send large refactors or
+format-only rewrites.
+
+## How to make a change
+
+1. Fork the repository and work on a branch.
+2. Add or update a **synthetic test** in `tests/`: build the input bytes in the test. Tests use `unittest`.
+3. Run the two checks CI runs (Python 3.12 or later; CI uses 3.12):
+
+   ```sh
+   python -m pip install -r requirements-ci.txt
+   python scripts/guard.py                     # expected: "guard: ok"
+   python -m unittest discover -s tests -v     # expected: "OK"
+   ```
+
+4. Open a pull request and fill in the template. Label your evidence as **seen in game** (say which build),
+   **offline tested** (say which commands) or **untested**. Offline passes do not prove that something works in the
+   game.
+5. Say whether an AI assistant helped, and which one. "None" is a fine answer.
 
 ## Hard rules
 
-- **No game data in commits.** Run `python scripts/guard.py` before every commit. GitHub Actions runs the guard and synthetic test suite on pull requests and pushes to `main`.
-- Don't commit your `config.toml` or any path from your machine.
-- Offline / single-player only.
-- Python tools that read game data run with `python -I` so they don't import from the data folder.
-
-## Using an AI agent
-
-Read [team status and file ownership](docs/CODEX-HANDOFF.md) first. Claude, Codex and Grok must check
-[new or updated GitHub issues](https://github.com/dasscooby/fo4-to-starfield/issues) and relevant comments
-before each work session, choosing the next task, or declaring a fix complete. The owner uses issues
-as the shared inbox for bug reports and priorities. Follow the active milestone and coordinate ownership.
-
-Reference issue numbers in fixes and keep evidence concise. Offline checks do not establish in-game
-acceptance. Keep full discussions in issues instead of copying them into the handoff. Add appropriate
-synthetic tests, run the guard, and note AI assistance in the PR.
-
-In the PR, label evidence as **in-game verified**, **offline tested**, or **unverified hypothesis**. Link
-in-game claims to the tested build and results. Do not attach game files, extracted assets, or converted
-outputs. Review [SECURITY.md](SECURITY.md) before reporting a vulnerability.
+- **No game data.** Never commit or attach `.esm`, `.esp`, `.ba2`, `.nif`, `.dds`, `.mesh`, `.hkx`, `.pex`, audio,
+  executables, extracted files or converted output. This applies to issues and pull requests too.
+  `scripts/guard.py` blocks them, and CI runs it on every pull request.
+- No credentials, personal paths or private game data. Do not commit your `config.toml`.
+- Python tools that read game data run with `python -I`, so they do not import code from the data folder.
+- Offline and single-player only.
 
 ## Style
 
-Python: type hints, `unittest`, no hidden global state, deterministic output (sorted keys, no timestamps in
-generated files). Mapping tables are JSON/TOML in `mappings/` with a one-line rationale per non-obvious entry.
+Python: type hints, `unittest`, no hidden global state, deterministic output (sorted keys, no timestamps in generated
+files).
+
+## For AI agents
+
+Agents follow [AGENTS.md](AGENTS.md) and [docs/ai/for-ai-reviewers.md](docs/ai/for-ai-reviewers.md). Each agent signs
+its work by name in commit and pull request titles. Those names are not separate human contributors. Check
+[issue #32](https://github.com/fo4sf/fallout-to-starfield/issues/32) and the open issues before choosing a task.
+
+Security problems: see [SECURITY.md](SECURITY.md). Do not report them in a public issue.
