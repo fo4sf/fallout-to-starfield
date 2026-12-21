@@ -264,7 +264,7 @@ class BashRuleTests(unittest.TestCase):
         "python -I tools/ai-team/team.py status > tools/ai-team/team.py",
         "python -I tools/ai-team/team.py status --output x",
         "python -I tools/ai-team/guardian/guardian.py status > x", "python -I scripts/guard.py > x",
-        "git diff C:\\Users\\great\\.ssh\\id_rsa README.md", "git diff /etc/passwd README.md",
+        "git diff C:\\Users\\username\\.ssh\\id_rsa README.md", "git diff /etc/passwd README.md",
         "git diff ../../other-worktree/secret.txt README.md", "git diff ~/.ssh/id_rsa README.md",
         "git diff $HOME/.ssh/id_rsa README.md", "git diff $env:USERPROFILE/.ssh/id_rsa README.md",
     )

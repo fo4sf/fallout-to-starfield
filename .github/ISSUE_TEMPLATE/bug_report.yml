@@ -1,41 +1,66 @@
 name: Bug report
-description: Report a reproducible tool or conversion problem
+description: Something in the tools, a conversion or a test build does not work
 title: "[Bug]: "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: "Do not upload game files, extracted assets, converted outputs, secrets, or personal file paths."
+      value: |
+        **Do not attach game files, extracted assets, converted output, saves, secrets or personal file paths.**
+        Screenshots are fine if they show no desktop, no other apps and no personal details.
+        There is no playable release yet, so most reports come from building the tools yourself.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Pip-Boy
+        - Vault 111 exit
+        - Terminals, hacking, lockpicking
+        - Power armor
+        - Concord
+        - Weapons
+        - Missions
+        - Converters (Python)
+        - Record writers (.NET / Mutagen)
+        - SFSE plugins (C++)
+        - Launcher
+        - Tests, CI or the guard
+        - Docs
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: summary
     attributes:
-      label: What happened?
-      description: Describe the result and what you expected.
+      label: What happened, and what did you expect?
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: Reproduction steps
-      description: Use synthetic input or describe the command without sharing game data.
+      label: Steps to reproduce
+      description: The commands or in-game steps. Use synthetic input where you can.
     validations:
       required: true
   - type: input
     id: versions
     attributes:
-      label: Tool and game versions
-      description: Include only versions; do not include license keys or account details.
+      label: Versions
+      description: Commit or branch, Starfield and SFSE versions, Fallout 4 version. Versions only, no keys or accounts.
   - type: dropdown
     id: evidence
     attributes:
-      label: Evidence level
+      label: Evidence
       options:
-        - Offline test
-        - In-game verified
-        - Hypothesis / not yet verified
+        - Seen in game
+        - Offline tests only
+        - Not tested yet
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Sanitized output
-      description: Remove local paths, usernames, tokens, and game-derived content.
+      label: Output or log lines
+      description: Remove local paths, user names, tokens and anything taken from game files.
+      render: text

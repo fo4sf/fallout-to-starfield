@@ -1,0 +1,38 @@
+name: Idea or feature request
+description: Suggest a feature, a Fallout system to port, or a better way to do something
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome. The project works in a fixed order (Pip-Boy, Vault 111 exit, terminals and locks,
+        power armor and Concord, weapons, missions, then the core), so a good idea may wait its turn.
+        See the [roadmap](https://github.com/fo4sf/fallout-to-starfield/blob/main/docs/ROADMAP.md).
+        **Do not attach game files, extracted assets or converted output.**
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What should exist, and who is it for (players, modders, the tools)?
+    validations:
+      required: true
+  - type: textarea
+    id: fallout
+    attributes:
+      label: How the Fallout games do it
+      description: Which game (Fallout 4, 3, New Vegas, 76) and how it works there, if this is a port.
+  - type: textarea
+    id: approach
+    attributes:
+      label: Possible approach
+      description: Any idea how it could work in Starfield, and links to public sources.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the open issues for the same idea.
+          required: true
+        - label: This issue contains no game files, extracted assets or personal details.
+          required: true

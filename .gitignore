@@ -51,3 +51,9 @@ obj/
 .vs/
 scripts/game/cycle_pid.txt
 scripts/game/look.settings.json
+
+# local editor, OS and build files
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
+.xmake/
