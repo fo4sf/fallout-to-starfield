@@ -8,9 +8,9 @@
 
 [![Status: work in progress](https://img.shields.io/badge/status-work_in_progress-orange)](#where-it-stands)
 [![Release: none yet](https://img.shields.io/badge/release-none_yet-lightgrey)](#install-and-testing)
-[![CI](https://github.com/fo4sf/fallout-to-starfield/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fo4sf/fallout-to-starfield/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/fo4sf/fallout-to-starfield)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/fo4sf/fallout-to-starfield)](https://github.com/fo4sf/fallout-to-starfield/commits/main)
+[![CI](https://github.com/fo4sf/fo4-to-starfield/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fo4sf/fo4-to-starfield/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/fo4sf/fo4-to-starfield)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/fo4sf/fo4-to-starfield)](https://github.com/fo4sf/fo4-to-starfield/commits/main)
 [![Starfield 1.16.244 + SFSE](https://img.shields.io/badge/Starfield-1.16.244_Steam_%2B_SFSE-1f6feb)](docs/SETUP.md)
 
 [Where it stands](#where-it-stands) · [Screenshots](#screenshots) · [How it works](#how-it-works) ·
@@ -46,7 +46,7 @@ FOSF was called FO4SF until December 2026. Plugin, script and file names inside 
 
 *Updated 19 Dec 2026, from the test build on the owner's PC.* Much of the December work (the native launcher, the
 new-game build NG-1 and the Pip-Boy map work) is on **local branches, not yet pushed**, so its evidence is not public
-yet. `main` was last updated on 10 Dec 2026.
+yet. The last code change on `main` is 10 Dec 2026 (`f68dd8a`). Commits after that on `main` are documentation only.
 
 **In game** = seen on the owner's test PC; **offline** = code, specs and tests only. Rows follow the order of work.
 
@@ -128,15 +128,15 @@ meshes, materials and collision differently ([FORMAT-GAP](docs/FORMAT-GAP.md), [
 
 **Not ready for players.** Builds are tested only on the owner's PC. `main` has the Python launcher
 ([`scripts/launcher.py`](scripts/launcher.py)); the native Windows launcher is on a local branch, not yet pushed.
-Anything to try will be announced in [issue #32](https://github.com/fo4sf/fallout-to-starfield/issues/32).
+Anything to try will be announced in [issue #32](https://github.com/fo4sf/fo4-to-starfield/issues/32).
 
 ## Build from source
 
 The checks use synthetic data and run without either game. You need **Python 3.12 or later** (CI uses 3.12):
 
 ```sh
-git clone https://github.com/fo4sf/fallout-to-starfield.git
-cd fallout-to-starfield
+git clone https://github.com/fo4sf/fo4-to-starfield.git
+cd fo4-to-starfield
 python -m pip install -r requirements-ci.txt
 python scripts/guard.py                      # expected: "guard: ok"
 python -m unittest discover -s tests -v      # expected: "OK" on the last line
@@ -175,11 +175,11 @@ Led by the repository owner and built with AI agents under [AGENTS.md](AGENTS.md
 (Claude, Codex, Gemini, Grok), and these are not separate human contributors.
 
 Help is welcome with **format research** (Fallout 4 and Starfield formats, collision, Havok:
-[issue #40](https://github.com/fo4sf/fallout-to-starfield/issues/40)), **code** (Python, C#, C++, Papyrus) and **docs**.
+[issue #40](https://github.com/fo4sf/fo4-to-starfield/issues/40)), **code** (Python, C#, C++, Papyrus) and **docs**.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. **Never attach game files, extracted assets or converted output** to an
 issue or pull request. AI reviewers: [docs/ai/for-ai-reviewers.md](docs/ai/for-ai-reviewers.md).
 
-Follow along in [issue #32](https://github.com/fo4sf/fallout-to-starfield/issues/32) and the
+Follow along in [issue #32](https://github.com/fo4sf/fo4-to-starfield/issues/32) and the
 [evidence log](docs/JOURNAL.md).
 
 ## Credits

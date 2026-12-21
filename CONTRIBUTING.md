@@ -11,7 +11,7 @@ The project follows the owner's order of work: the Pip-Boy, the Vault 111 exit, 
 Concord, weapons, missions, then the core ([README](README.md#roadmap), [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 - **Format research**: Fallout 4 and Starfield file formats, collision and Havok. Start with
-  [issue #40](https://github.com/fo4sf/fallout-to-starfield/issues/40).
+  [issue #40](https://github.com/fo4sf/fo4-to-starfield/issues/40).
 - **Code**: converters (Python, `src/fo4sf/`, `scripts/`), record writers (C# with Mutagen, `dotnet/`), SFSE plugins
   (C++, `sfse/`) and Papyrus (`scripts/`).
 - **Docs**: corrections and clearer guides. The [docs index](docs/README.md) shows what is current.
@@ -54,6 +54,6 @@ files).
 
 Agents follow [AGENTS.md](AGENTS.md) and [docs/ai/for-ai-reviewers.md](docs/ai/for-ai-reviewers.md). Each agent signs
 its work by name in commit and pull request titles. Those names are not separate human contributors. Check
-[issue #32](https://github.com/fo4sf/fallout-to-starfield/issues/32) and the open issues before choosing a task.
+[issue #32](https://github.com/fo4sf/fo4-to-starfield/issues/32) and the open issues before choosing a task.
 
 Security problems: see [SECURITY.md](SECURITY.md). Do not report them in a public issue.
