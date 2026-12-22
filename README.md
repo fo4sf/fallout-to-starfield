@@ -46,7 +46,8 @@ FOSF was called FO4SF until December 2026. Plugin, script and file names inside 
 
 *Updated 19 Dec 2026, from the test build on the owner's PC.* Much of the December work (the native launcher, the
 new-game build NG-1 and the Pip-Boy map work) is on **local branches, not yet pushed**, so its evidence is not public
-yet. `main` was last updated on 10 Dec 2026.
+yet. The last converter and plugin change on `main` is 10 Dec 2026 (`f68dd8a`). `main` itself was updated again on
+21 Dec 2026 (the front page, #881).
 
 **In game** = seen on the owner's test PC; **offline** = code, specs and tests only. Rows follow the order of work.
 
