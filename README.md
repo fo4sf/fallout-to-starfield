@@ -60,7 +60,7 @@ yet. The last converter and plugin change on `main` is 10 Dec 2026 (`f68dd8a`). 
 | 5 | **Concord** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Mission runs to "Clear Concord" | No Deathclaw; no report back; Preston silent | [mission](docs/mission/when-freedom-calls.md) |
 | 6 | **Weapons** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | 10mm aims true; workbench opens | Musket crank to retest; hold pose off | [combat](docs/combat/combat-core.md) |
 | 7 | **Missions** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | "Out of Time" runs; Codsworth appears | Codsworth spins; his dialogue is broken | [quests](docs/testing/quest-test-plan.md) |
-| 8 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Sanctuary and Red Rocket can be walked | Doors, scrap, benches; survival, Warfare | [roadmap](docs/ROADMAP.md) |
+| 8 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Sanctuary and Red Rocket can be walked | Workshop bench and scrap are written (player bundle; kits only with the test switch on) and not run from this checkout; doors, survival, Warfare | [workshop](docs/workshop/workshop-camps.md) |
 
 The findings of the owner's 19 Dec playtest are tracked privately for now; a public summary will follow. The
 October playtest notes are in [docs/owner/playtest-issues.md](docs/owner/playtest-issues.md). Dated history up to
