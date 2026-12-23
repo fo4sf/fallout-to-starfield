@@ -10,6 +10,12 @@ The same page called terminals and locks "a first design spec" and linked the
 roadmap. The roadmap does not specify either. The lock decision on main is the
 19 Oct owner answer (bobby-pin game, not the digipick). Terminal hacking is
 still an open question. This test keeps that row from becoming a spec again.
+
+The wider-game row listed doors, scrap and benches as if none of that was
+written, and linked the roadmap. The settlement bench and the scrap kit are
+FO4SFWorkshop.esm, which is in the player bundle. The quest does not hand
+the kits out unless the test switch is on, and this checkout has not run
+that plugin in the game. Doors, survival and Warfare stay open.
 """
 import os
 import unittest
@@ -42,6 +48,16 @@ class ReadmeMainDate(unittest.TestCase):
         self.assertIn("Bobby-pin locks decided (19 Oct); not built", row)
         self.assertIn("Terminal hack still open", row)
         self.assertIn("docs/research/framework/engine-mechanics.md", row)
+        self.assertNotIn("docs/ROADMAP.md", row)
+
+    def test_wider_game_row_names_the_workshop(self):
+        self.assertNotIn("Doors, scrap, benches", self.text)
+        row = next(line for line in self.text.splitlines() if line.startswith("| 8 |"))
+        self.assertIn("Sanctuary and Red Rocket can be walked", row)
+        self.assertIn("player bundle", row)
+        self.assertIn("test switch", row)
+        self.assertIn("not run from this checkout", row)
+        self.assertIn("docs/workshop/workshop-camps.md", row)
         self.assertNotIn("docs/ROADMAP.md", row)
 
 
