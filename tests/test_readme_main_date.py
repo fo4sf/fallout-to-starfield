@@ -16,6 +16,13 @@ written, and linked the roadmap. The settlement bench and the scrap kit are
 FO4SFWorkshop.esm, which is in the player bundle. The quest does not hand
 the kits out unless the test switch is on, and this checkout has not run
 that plugin in the game. Doors, survival and Warfare stay open.
+
+The power-armor row said the gap was a fade and Starfield's HUD, as if this
+tree placed a suit at Concord. The player bundle does include
+FO4SFPowerArmor.esm, and it is not on the experimental list. The player
+profile stages it with --no-test-cell, which omits the only placed frame.
+The climb-in stages run only while the test switch is on. Concord entry
+stays as the owner's PC note. This checkout has not run that plugin.
 """
 import os
 import unittest
@@ -59,6 +66,16 @@ class ReadmeMainDate(unittest.TestCase):
         self.assertIn("not run from this checkout", row)
         self.assertIn("docs/workshop/workshop-camps.md", row)
         self.assertNotIn("docs/ROADMAP.md", row)
+
+    def test_power_armor_row_names_the_missing_frame(self):
+        row = next(line for line in self.text.splitlines() if line.startswith("| 4 |"))
+        self.assertIn("Getting into a suit at Concord", row)
+        self.assertIn("--no-test-cell", row)
+        self.assertIn("test switch", row)
+        self.assertIn("not run from this checkout", row)
+        self.assertIn("PC notes", row)
+        self.assertIn("docs/powerarmor/power-armor-core.md", row)
+        self.assertNotIn("| Fade instead of the climb-in; Starfield HUD |", row)
 
 
 if __name__ == "__main__":
