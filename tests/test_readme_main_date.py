@@ -23,6 +23,11 @@ FO4SFPowerArmor.esm, and it is not on the experimental list. The player
 profile stages it with --no-test-cell, which omits the only placed frame.
 The climb-in stages run only while the test switch is on. Concord entry
 stays as the owner's PC note. This checkout has not run that plugin.
+
+The Pip-Boy row said the wrist menu was simply on the wrist. The default
+player build does not fold that menu. It is added only with --with-pipboy.
+The Track-1 list does name the probe and travel plugins. The owner's PC
+notes stay. This checkout has not run that menu.
 """
 import os
 import unittest
@@ -76,6 +81,17 @@ class ReadmeMainDate(unittest.TestCase):
         self.assertIn("PC notes", row)
         self.assertIn("docs/powerarmor/power-armor-core.md", row)
         self.assertNotIn("| Fade instead of the climb-in; Starfield HUD |", row)
+
+    def test_pipboy_row_names_the_opt_in(self):
+        row = next(line for line in self.text.splitlines() if line.startswith("| 1 |"))
+        self.assertIn("Fallout 4's own Pip-Boy on the wrist", row)
+        self.assertIn("not in the default player bundle", row)
+        self.assertIn("--with-pipboy", row)
+        self.assertIn("probe and travel plugins are", row)
+        self.assertIn("not run from this checkout", row)
+        self.assertIn("PC notes", row)
+        self.assertIn("docs/ui/pipboy-c4-fixes.md", row)
+        self.assertNotIn("| Wrong tab, font and colour; hint keys dead |", row)
 
 
 if __name__ == "__main__":
