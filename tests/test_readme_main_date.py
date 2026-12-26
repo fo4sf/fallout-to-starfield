@@ -28,6 +28,15 @@ The Pip-Boy row said the wrist menu was simply on the wrist. The default
 player build does not fold that menu. It is added only with --with-pipboy.
 The Track-1 list does name the probe and travel plugins. The owner's PC
 notes stay. This checkout has not run that menu.
+
+The Vault 111 row said the lift lands in Sanctuary, and that the fade takes
+20 to 22.5 seconds with the vault's items missing. The player bundle does
+include the new-game, gear-door and exit-lift plugins. The ride lands on
+the surface anchor, not in Sanctuary. FadeHold is off, so the start enters
+the vault. The script's fade call is 0.1 seconds and the load-menu wait is
+capped at 15 seconds. The armory plugin is not in the bundle unless
+--with-route-loot is set. The new-game plugin can still place one pistol
+and 48 rounds. The owner's PC notes stay. This checkout has not run it.
 """
 import os
 import unittest
@@ -92,6 +101,20 @@ class ReadmeMainDate(unittest.TestCase):
         self.assertIn("PC notes", row)
         self.assertIn("docs/ui/pipboy-c4-fixes.md", row)
         self.assertNotIn("| Wrong tab, font and colour; hint keys dead |", row)
+
+    def test_vault_exit_row_names_the_surface_and_the_bundle(self):
+        row = next(line for line in self.text.splitlines() if line.startswith("| 2 |"))
+        self.assertIn("New game → vault → lift → surface", row)
+        self.assertNotIn("lift → Sanctuary", row)
+        self.assertIn("FadeHold", row)
+        self.assertIn("0.1 s", row)
+        self.assertIn("15 s", row)
+        self.assertIn("--with-route-loot", row)
+        self.assertIn("48 rounds", row)
+        self.assertIn("not run from this checkout", row)
+        self.assertIn("PC notes", row)
+        self.assertIn("docs/newgame/vault111-start.md", row)
+        self.assertNotIn("| About 20 to 22.5 s to fade in; vault items missing |", row)
 
 
 if __name__ == "__main__":
