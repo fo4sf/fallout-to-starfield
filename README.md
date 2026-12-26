@@ -46,20 +46,21 @@ FOSF was called FO4SF until December 2026. Plugin, script and file names inside 
 
 *Updated 19 Dec 2026, from the test build on the owner's PC.* Much of the December work (the native launcher, the
 new-game build NG-1 and the Pip-Boy map work) is on **local branches, not yet pushed**, so its evidence is not public
-yet. `main` was last updated on 10 Dec 2026.
+yet. The last converter and plugin change on `main` is 10 Dec 2026 (`f68dd8a`). `main` itself was updated again on
+21 Dec 2026 (the front page, #881).
 
 **In game** = seen on the owner's test PC; **offline** = code, specs and tests only. Rows follow the order of work.
 
 | # | Area | State | Works | Main gaps | Notes |
 |---|---|---|---|---|---|
-| 1 | **Pip-Boy** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Fallout 4's own Pip-Boy on the wrist | Wrong tab, font and colour; hint keys dead | [ui](docs/ui/pipboy-c4-fixes.md) |
-| 2 | **Vault 111 exit** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | New game → vault → lift → Sanctuary | About 20 to 22.5 s to fade in; vault items missing | [new game](docs/newgame/vault111-start.md) |
-| 3 | **Terminals and locks** | ![Offline](https://img.shields.io/badge/offline-spec_only-lightgrey) | A first design spec | No terminal screen; no lock minigame | [roadmap](docs/ROADMAP.md) |
-| 4 | **Power armor** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Getting into a suit at Concord | Fade instead of the climb-in; Starfield HUD | [power armor](docs/powerarmor/power-armor-core.md) |
+| 1 | **Pip-Boy** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Fallout 4's own Pip-Boy on the wrist | Wrist menu is not in the default player bundle (only `--with-pipboy`); probe and travel plugins are; not run from this checkout. PC notes: wrong tab, font and colour; hint keys dead | [ui](docs/ui/pipboy-c4-fixes.md) |
+| 2 | **Vault 111 exit** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | New game → vault → lift → surface | Player bundle includes the new-game, gear-door and exit-lift plugins. The start enters the vault (`FadeHold` off). The script's fade call is 0.1 s and the load-menu wait is capped at 15 s. Vault armory loot stays out unless `--with-route-loot`; the new-game plugin can still place one pistol and 48 rounds, and this path is not run from this checkout. PC notes: about 20 to 22.5 s to fade in; vault items missing; then a walk to Sanctuary | [new game](docs/newgame/vault111-start.md) |
+| 3 | **Terminals and locks** | ![Offline](https://img.shields.io/badge/offline-not_built-lightgrey) | Bobby-pin locks decided (19 Oct); not built | Terminal hack still open; no screen, no minigame | [notes](docs/research/framework/engine-mechanics.md) |
+| 4 | **Power armor** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Getting into a suit at Concord | Player bundle writes the plugin but omits the only placed frame (`--no-test-cell`); climb-in stages run only while the test switch is on; not run from this checkout. PC notes: fade instead of the climb-in; Starfield HUD | [power armor](docs/powerarmor/power-armor-core.md) |
 | 5 | **Concord** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Mission runs to "Clear Concord" | No Deathclaw; no report back; Preston silent | [mission](docs/mission/when-freedom-calls.md) |
 | 6 | **Weapons** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | 10mm aims true; workbench opens | Musket crank to retest; hold pose off | [combat](docs/combat/combat-core.md) |
 | 7 | **Missions** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | "Out of Time" runs; Codsworth appears | Codsworth spins; his dialogue is broken | [quests](docs/testing/quest-test-plan.md) |
-| 8 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Sanctuary and Red Rocket can be walked | Doors, scrap, benches; survival, Warfare | [roadmap](docs/ROADMAP.md) |
+| 8 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Sanctuary and Red Rocket can be walked | Workshop bench and scrap are written (player bundle; kits only with the test switch on) and not run from this checkout; doors, survival, Warfare | [workshop](docs/workshop/workshop-camps.md) |
 
 The findings of the owner's 19 Dec playtest are tracked privately for now; a public summary will follow. The
 October playtest notes are in [docs/owner/playtest-issues.md](docs/owner/playtest-issues.md). Dated history up to
