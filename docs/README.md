@@ -6,6 +6,7 @@ Where to find things, current first. The front page is the [repository README](.
 
 | If you want to... | Read |
 |---|---|
+| understand what the project is, how it is done and which compilers it uses | [HOW-IT-WORKS.md](HOW-IT-WORKS.md) |
 | see where the project stands | the [README status table](../README.md#where-it-stands) |
 | see the plan and the order of work | [ROADMAP.md](ROADMAP.md) (start at the top) |
 | see the dated history up to 10 Dec 2026 | [CHANGELOG.md](CHANGELOG.md) |
