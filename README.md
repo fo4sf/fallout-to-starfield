@@ -14,7 +14,7 @@
 [![Starfield 1.16.244 + SFSE](https://img.shields.io/badge/Starfield-1.16.244_Steam_%2B_SFSE-1f6feb)](docs/SETUP.md)
 
 [Where it stands](#where-it-stands) · [Screenshots](#screenshots) · [How it works](#how-it-works) ·
-[Requirements](#requirements) · [Build](#build-from-source) · [Roadmap](#roadmap) ·
+[The Starfield rebuild](#the-starfield-rebuild) · [Requirements](#requirements) · [Build](#build-from-source) · [Roadmap](#roadmap) ·
 [Contributing](#contributing) · [Legal](#legal)
 
 </div>
@@ -35,38 +35,53 @@ Tools and plugins that carry the Fallout games into Starfield's engine (Creation
 - **Papyrus scripts** for the opening, the first missions, doors and power armor.
 - **A launcher and test tools** that install each build with pinned hashes and a rollback.
 
+Beside it runs the **Starfield rebuild**: Starfield's own program written again as C++ source, one function at a
+time, each proven to compile to the game's exact machine code. See [The Starfield rebuild](#the-starfield-rebuild).
+
 Neither game's executable is changed; only data from your own Fallout games is carried across. The aim: Fallout 4's
 Commonwealth first, then Fallout 3, New Vegas, parts of Fallout 76, survival and Warfare. Today the work is on
-Fallout 4's start: Vault 111, Sanctuary and Concord.
+Fallout 4's start: Vault 111, Sanctuary and, above all, Concord.
 
 FOSF was called FO4SF until December 2026. Plugin, script and file names inside the project (`FO4SFPipboyMenu`,
 `FO4SF*.esm`) keep the old name so existing test installs keep working.
 
 ## Where it stands
 
-*Updated 19 Dec 2026, from the test build on the owner's PC.* Much of the December work (the native launcher, the
-new-game build NG-1 and the Pip-Boy map work) is on **local branches, not yet pushed**, so its evidence is not public
-yet. `main` was last updated on 10 Dec 2026.
+*Updated 31 Dec 2026, from the test build on the owner's PC.*
 
-**In game** = seen on the owner's test PC; **offline** = code, specs and tests only. Rows follow the order of work.
+The current goal is one small area that plays well: Concord and the land around it, with raiders, loot, basic
+survival and two groups living their own lives nearby. Fights, loot, food, healing and radiation now work in the
+game; the living groups do not run in it yet, and nothing is ready for players. `main` holds the state of
+21 Dec 2026: the game work since then is tested on the owner's PC and is not pushed yet.
+
+**In game** = seen on the owner's test PC, bugs included; **offline** = code, data and tests only. The live state
+of every part, updated through the day, is on [fallout.callscope.dev](https://fallout.callscope.dev). The Starfield
+rebuild has [its own section](#the-starfield-rebuild).
 
 | # | Area | State | Works | Main gaps | Notes |
 |---|---|---|---|---|---|
-| 1 | **Pip-Boy** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Fallout 4's own Pip-Boy on the wrist | Wrong tab, font and colour; hint keys dead | [ui](docs/ui/pipboy-c4-fixes.md) |
-| 2 | **Vault 111 exit** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | New game → vault → lift → Sanctuary | About 20 to 22.5 s to fade in; vault items missing | [new game](docs/newgame/vault111-start.md) |
-| 3 | **Terminals and locks** | ![Offline](https://img.shields.io/badge/offline-spec_only-lightgrey) | A first design spec | No terminal screen; no lock minigame | [roadmap](docs/ROADMAP.md) |
-| 4 | **Power armor** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Getting into a suit at Concord | Fade instead of the climb-in; Starfield HUD | [power armor](docs/powerarmor/power-armor-core.md) |
-| 5 | **Concord** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Mission runs to "Clear Concord" | No Deathclaw; no report back; Preston silent | [mission](docs/mission/when-freedom-calls.md) |
-| 6 | **Weapons** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | 10mm aims true; workbench opens | Musket crank to retest; hold pose off | [combat](docs/combat/combat-core.md) |
-| 7 | **Missions** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | "Out of Time" runs; Codsworth appears | Codsworth spins; his dialogue is broken | [quests](docs/testing/quest-test-plan.md) |
-| 8 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Sanctuary and Red Rocket can be walked | Doors, scrap, benches; survival, Warfare | [roadmap](docs/ROADMAP.md) |
+| 1 | **Pip-Boy** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | On the wrist; Fallout 4's own pick-up and door-console animations play | Can crash on a page change; no mouse on the map | [ui](docs/ui/pipboy-c4-fixes.md) |
+| 2 | **Vault 111 start and exit** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | New game → Pip-Boy → vault door → lift → surface | Long black screen on the lift; rooms too dark; some items missing | [new game](docs/newgame/vault111-start.md) |
+| 3 | **Terminals and locks** | ![Offline](https://img.shields.io/badge/offline-spec_only-lightgrey) | Hacking and lockpicking logic written and tested offline | No terminal screen or lock minigame in the game | [roadmap](docs/ROADMAP.md) |
+| 4 | **Power armor** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Getting in and out of the suit; firing guns in it | Fade instead of the climb-in; no power armor HUD | [power armor](docs/powerarmor/power-armor-core.md) |
+| 5 | **Concord** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Walk in, street and museum fights; raiders have Fallout guns and armor | No Deathclaw; long spikes stick out of some raiders | [mission](docs/mission/when-freedom-calls.md) |
+| 6 | **Weapons** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | 10mm kills raiders; laser musket and minigun fire | Iron sights sit high; Starfield's gun sounds and animations | [combat](docs/combat/combat-core.md) |
+| 7 | **Loot** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Raiders carry Fallout 4 loot and caps; some museum containers are filled | Many containers incomplete; menus still say "Credits" | [roadmap](docs/ROADMAP.md) |
+| 8 | **Food, healing and radiation** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Food, Stimpak and RadAway work; radiation lowers maximum health | No thirst, sleep or disease; food lying in the streets is unusable | [roadmap](docs/ROADMAP.md) |
+| 9 | **Missions** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Codsworth greets you; the Sanctuary and Concord missions run | Codsworth's path and closing talk are broken; insects missing | [quests](docs/testing/quest-test-plan.md) |
+| 10 | **The world** | ![In game, with bugs](https://img.shields.io/badge/in_game-with_bugs-yellow) | Walk from the vault hill through Sanctuary to Concord | Still sits inside Starfield's Mars; the rest is untested in this build | [roadmap](docs/ROADMAP.md) |
+| 11 | **Creatures** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Mole rats fought and died in one test; not kept in | Dead ones hang in the air; some wander off; Deathclaw does not attack | [roadmap](docs/ROADMAP.md) |
+| 12 | **The living world** | ![Offline](https://img.shields.io/badge/offline-spec_only-lightgrey) | A small squad test is built and reviewed | Never run in the game | [roadmap](docs/ROADMAP.md) |
+| 13 | **Fallout 3 and New Vegas** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Goodsprings and the Vault 101 exterior loaded in tests; not kept in | No people, water, trees or interiors | [roadmap](docs/ROADMAP.md) |
+| 14 | **The wider game** | ![Early](https://img.shields.io/badge/early-barely_started-555555) | Skills and character sheet designed | Skills, jobs, settlements and Warfare are not playable | [roadmap](docs/ROADMAP.md) |
 
-The findings of the owner's 19 Dec playtest are tracked privately for now; a public summary will follow. The
-October playtest notes are in [docs/owner/playtest-issues.md](docs/owner/playtest-issues.md). Dated history up to
-10 Dec: [docs/CHANGELOG.md](docs/CHANGELOG.md).
+Dated history up to 10 Dec: [docs/CHANGELOG.md](docs/CHANGELOG.md). The owner's October playtest notes:
+[docs/owner/playtest-issues.md](docs/owner/playtest-issues.md).
 
 <details>
 <summary><b>Earlier milestones (October and November 2026)</b></summary>
+
+Seen in the test builds of that time. The table above is the present build.
 
 | What | Seen |
 |---|---|
@@ -114,6 +129,29 @@ Everything runs on your PC; nothing converted is uploaded. Installs keep a rollb
 game's logs ([`scripts/game/`](scripts/game/)). Why it is hard: the games store plugins, terrain,
 meshes, materials and collision differently ([FORMAT-GAP](docs/FORMAT-GAP.md), [PLAN](docs/PLAN.md)).
 
+## The Starfield rebuild
+
+To put Fallout's systems into Starfield we have to know what Starfield's program does. So its functions are being
+written again as C++ that compiles to **exactly the same machine code** as the game. Equal bytes are the proof.
+
+| | |
+|---|---|
+| Target | Starfield for PC, Steam, version 1.16.244 |
+| Compiler | Microsoft Visual C++ 2019, version 16.11: `cl.exe` **19.29.30159**, x64 |
+| Options | `/O2 /GS- /MD /EHsc /GR /W3`; functions with AVX code add `/arch:AVX /fp:fast`; functions with thread-local variables add `/GA` |
+| A function counts when | it compiles to the game's bytes and someone other than its author has reviewed it |
+| Progress, 31 Dec 2026 | 4,277 of the 8,176 functions on the board accepted; Starfield has about 219,000 |
+
+The work is handed out on a public [work board](https://fallout.callscope.dev/work/). A program writes a task sheet
+for each function, a contributor's AI agent writes the C++, a checker compiles and compares it, and a different
+model or person reviews it. Anyone with a GitHub account can join: tell your agent
+`Read https://fallout.callscope.dev/work/agent.txt and follow it. Ask me how many functions to claim first.`
+
+Live numbers and the leaderboard: [fallout.callscope.dev](https://fallout.callscope.dev). The full description, with
+how the compiler was identified and what Fallout 4's code is used for: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+The board and checker programs are in [fo4sf/callscope](https://github.com/fo4sf/callscope). The rebuilt source is
+private for now.
+
 ## Requirements
 
 **You must own both games.** Your copies supply every model, texture, sound and record.
@@ -127,7 +165,7 @@ meshes, materials and collision differently ([FORMAT-GAP](docs/FORMAT-GAP.md), [
 ## Install and testing
 
 **Not ready for players.** Builds are tested only on the owner's PC. `main` has the Python launcher
-([`scripts/launcher.py`](scripts/launcher.py)); the native Windows launcher is on a local branch, not yet pushed.
+([`scripts/launcher.py`](scripts/launcher.py)); the native Windows launcher used for the tests is not on `main` yet.
 Anything to try will be announced in [issue #32](https://github.com/fo4sf/fallout-to-starfield/issues/32).
 
 ## Build from source
@@ -144,7 +182,8 @@ python -m unittest discover -s tests -v      # expected: "OK" on the last line
 
 The same steps as [`ci.yml`](.github/workflows/ci.yml). To convert your own games, copy `config.example.toml` to
 `config.toml` (git-ignored), fill in your paths and follow [docs/SETUP.md](docs/SETUP.md). The record writers need
-the .NET 9 SDK; the SFSE plugins build with xmake and MSVC.
+the .NET 9 SDK; the SFSE plugins are C++23 and build with xmake and MSVC from Visual Studio 2022 (`cl.exe` 19.44).
+Every tool and version in one place: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 ## Repository layout
 
@@ -157,17 +196,22 @@ the .NET 9 SDK; the SFSE plugins build with xmake and MSVC.
 
 ## Roadmap
 
-The owner's order of work (5 Dec 2026; terminals later moved ahead of power armor):
+The owner's order of work, as of 30 Dec 2026:
 
-- [ ] Pip-Boy
-- [ ] Vault 111 exit
+**The goal now:** one small area that plays well. Concord and the land around it, with raiders, loot, basic
+survival and two groups living their own lives nearby.
+
+- [x] Raiders that fight, die and drop Fallout loot
+- [x] Food, healing and radiation
 - [ ] Terminals, hacking and lockpicking
-- [ ] Power armor and the Concord mission
-- [ ] Weapons
-- [ ] Missions
-- [ ] The core: a first playable start, with the workshop, creatures and the rest of Act 1
+- [ ] Objects in containers, and items placed where Fallout 4 has them
+- [ ] The cryo pod and the rest of the Vault 111 opening
+- [ ] The living world: groups that move and act by themselves
+- [ ] Skills, perks and levels
+- [ ] Power armor and the rest of the Concord mission
 
-Then the rest of the Commonwealth and the other games. Full plan: [docs/ROADMAP.md](docs/ROADMAP.md).
+Then the rest of the Commonwealth and the other games. Beside it the [Starfield rebuild](#the-starfield-rebuild)
+goes on all the time. Full plan: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 

@@ -7,6 +7,23 @@ comes after the current testing, and it is the brief Codex and Grok work from. S
 Two independent reviews of this document (17 Oct) are folded in; their corrections are the reason several claims
 below are narrower than the first draft.
 
+## Current order of work, 31 December 2026
+
+Everything below this section is the dated record of October to December and is kept as history. The order of work
+today, set by the owner between 24 and 30 December:
+
+1. **The goal now:** one small area that plays well. Concord and the land around it, with raiders, loot, basic
+   survival and two groups living their own lives nearby. Core features come first, polish later.
+2. **Done in the game:** raiders that fight, die and drop Fallout 4 loot; food, healing and radiation.
+3. **Next:** terminals with hacking and lockpicking; objects in containers; items placed where Fallout 4 has them;
+   the cryo pod and the rest of the Vault 111 opening.
+4. **Then:** the living world (groups that move and act by themselves), skills, perks and levels, and after those the
+   opening sequences of each game. Power armor follows the terminals.
+5. **Beside all of it:** the Starfield rebuild, described in [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
+
+The present state of each area is the table in the [README](../README.md#where-it-stands); the live state is on
+[fallout.callscope.dev](https://fallout.callscope.dev).
+
 ## Update, 18 to 20 November 2026: Candidate 1 through 2d results, Two-Track direction, safe defaults, and the merge train
 
 Dates and times in this section are UTC (including the early 21 November Candidate 2d run recorded in Round 7). Only an in-game run by Claude (PC) or the owner counts as **in game**; everything else is labelled **offline tests only**, **not run**, or **design only**.
