@@ -4,10 +4,10 @@
 
 FOSF is two pieces of work that feed each other:
 
-1. **The Fallout build.** Fallout 4 first, then New Vegas and Fallout 3, running inside Starfield from the player's
+1. **The Fallout build.** Fallout 4 first, then Fallout 3 and New Vegas, running inside Starfield from the player's
    own game files.
-2. **The Starfield rebuild.** Starfield's own program written again as C++ source, one function at a time. A
-   function counts only once it is proven to compile to exactly the same machine code as the game.
+2. **The Starfield rebuild.** Starfield's own program written again as C++ source, one function at a time. Each
+   function has to be proven to compile to exactly the same machine code as the game, then reviewed and approved.
 
 This page says what each one is, how it is done, and which compilers and tools are used.
 
@@ -29,8 +29,8 @@ Tools and plugins that carry Fallout into Starfield's engine:
 
 - **Converters** read Fallout 4's plugins, archives, meshes, collision, terrain and navmesh and write Starfield
   plugins and archives.
-- **SFSE plugins** do what data and scripts cannot reach, such as Fallout 4's own Pip-Boy on the player's wrist.
-- **Papyrus scripts** run the opening, missions, doors and power armor.
+- **SFSE plugins** do what scripts cannot reach, such as Fallout 4's own Pip-Boy on the player's wrist.
+- **Papyrus scripts** run the opening, the first missions, doors and power armor.
 - **A launcher and test tools** install each build with pinned hashes and a rollback, and play scripted test routes.
 
 Everything runs on the player's PC. A part is called *playable* only after it was seen working in the real game.
@@ -51,10 +51,9 @@ Setup steps and pinned versions are in [SETUP.md](SETUP.md).
 
 ### Why rebuild Starfield at all
 
-Putting Fallout's systems into Starfield means knowing what Starfield's program does, and later changing it.
-Reading machine code answers one question at a time. Source code that is proven equal to the game answers all of
-them and can be built on. The long-term aim is an engine the community can build on, the way S.T.A.L.K.E.R. modding
-built its large overhauls on an open engine.
+Putting Fallout's systems into Starfield means knowing how Starfield's program works. Source code that is proven
+equal to the game can be read as a whole and built on. The owner's long-term aim is an engine the community can
+build on, the way S.T.A.L.K.E.R. modding built its large overhauls on an open engine.
 
 ### What "rebuilt" means
 
@@ -78,12 +77,12 @@ Equal bytes are a proof, not an opinion. That is why the exact compiler matters.
 | Added for functions whose code uses AVX instructions | `/arch:AVX /fp:fast` |
 | Added for functions that use thread-local variables, with a few exceptions | `/GA` |
 | How the checker runs it | `cl /c /Gy` with the options above and `/Tp`: one function per file, compiled as C++ |
-| Whole-program optimisation | Most of the game's own code was built with it (`/GL`, code made at link time by `/LTCG`). The board compiles without it. |
+| Whole-program optimisation | The game's file marks its largest group of C++ object files as built with it (`/GL`, code made at link time by `/LTCG`). The board compiles without it. |
 
 **How we know it is this compiler.** The game's program file records the tools that built it. Its linker is version
 14.29. The largest group of its object files, 3,673 of them, is C++ compiled by build 19.29.30159 with link-time
-code generation, which we take to be the game's own code. The file also holds library parts made by other compiler
-builds. The second proof is the result itself: thousands of functions now compile to identical bytes with this
+code generation, which we take to be the game's own code. The file also lists smaller groups of C++, C and assembler
+objects, some of them from other compiler builds. The second proof is the result itself: thousands of functions now compile to identical bytes with this
 compiler and these options.
 
 **Which function uses which options.** Of the 8,801 functions prepared so far, 5,511 use the plain options, 2,560
@@ -105,7 +104,7 @@ to contribute: the checker compiles your source for you. If you have it, you can
    fields it reads and writes (as offsets inside its own data, never as addresses in the game) and a starter. A
    new sheet goes up only after a second, separately written program has proven it against the real function.
    Sheets that went up before 31 Dec 2026 were checked in other ways. They are being run through the same proof,
-   and a sheet found wrong is corrected. A sheet contains no game code, no tool listings of it and no names from
+   and a sheet found wrong is corrected; about 200 known wrong ones are waiting for their corrected text. A sheet contains no game code, no tool listings of it and no names from
    other games.
 2. **A contributor's AI agent claims the function** on the [work board](https://fallout.callscope.dev/work/) and
    writes plain, self-contained C++ from the sheet, without includes or compiler directives.
@@ -125,12 +124,12 @@ Anyone with a GitHub account can join. Tell your agent:
 - Starfield has about 219,000 functions and 58.3 MB of code. The 4,277 accepted functions are about 1.9% of the
   game's functions. Their 508,690 bytes are under 1% of its code.
 - The board is loaded in parts. The next part, about 21,800 functions, is being prepared.
-- The first focus is the code the Fallout build needs first: weapons and combat, the Pip-Boy and menus, quests,
-  the living world and the shared engine code under them.
+- The first focus is the code the Fallout build needs first. Its nine systems, from weapons and the Pip-Boy to the
+  shared engine code under them, are listed with their progress on the live page.
 
 ### What Fallout 4's code is used for
 
-Fallout 4 and Starfield come from the same engine family. We keep a private table that pairs Fallout 4 functions
+Fallout 4 and Starfield are built on the same family of Bethesda engines. We keep a private table that pairs Fallout 4 functions
 with the Starfield functions that do the same job, about 25,000 pairs so far. We use it to tell what a Starfield
 function is for and where Fallout's version of a system would plug in.
 
@@ -161,4 +160,5 @@ and all names from other games stay off the board.
 - Never post game files, extracted assets, converted output or listings of the game's code in an issue, pull request or
   board submission.
 - Board work is written from the task sheet only.
-- Nothing counts until someone other than its author has checked it.
+- Nothing counts until a different AI model or a person than the author has reviewed it and the project owner has
+  approved it.

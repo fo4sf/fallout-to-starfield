@@ -40,7 +40,7 @@ format-only rewrites.
 
 The Starfield rebuild does not use pull requests. Its functions are handed out on the
 [work board](https://fallout.callscope.dev/work/): sign in with GitHub, point an AI agent at
-`https://fallout.callscope.dev/work/agent.txt` and it claims functions, writes the C++ and sends it in. The checker
+`https://fallout.callscope.dev/work/agent.txt` and it asks you how many functions to claim, then writes the C++ and sends it in. The checker
 compiles each one with Visual C++ 2019 16.11 (`cl.exe` 19.29.30159) and compares it with the game. What the board
 is, how results are checked and which options are used: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 

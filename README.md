@@ -36,7 +36,7 @@ Tools and plugins that carry the Fallout games into Starfield's engine (Creation
 - **A launcher and test tools** that install each build with pinned hashes and a rollback.
 
 Beside it runs the **Starfield rebuild**: Starfield's own program written again as C++ source, one function at a
-time. A function counts only once it is proven to compile to the game's exact machine code. See [The Starfield rebuild](#the-starfield-rebuild).
+time. Each function has to be proven to compile to the game's exact machine code, then reviewed and approved. See [The Starfield rebuild](#the-starfield-rebuild).
 
 Neither game's executable is changed; only data from your own Fallout games is carried across. The aim: Fallout 4's
 Commonwealth first, then Fallout 3, New Vegas, parts of Fallout 76, survival and Warfare. Today the work is on
