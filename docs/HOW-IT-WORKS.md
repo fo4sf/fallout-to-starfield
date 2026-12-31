@@ -6,8 +6,8 @@ FOSF is two pieces of work that feed each other:
 
 1. **The Fallout build.** Fallout 4 first, then New Vegas and Fallout 3, running inside Starfield from the player's
    own game files.
-2. **The Starfield rebuild.** Starfield's own program written again as C++ source, one function at a time, so that
-   it compiles back to exactly the same machine code as the game.
+2. **The Starfield rebuild.** Starfield's own program written again as C++ source, one function at a time. A
+   function counts only once it is proven to compile to exactly the same machine code as the game.
 
 This page says what each one is, how it is done, and which compilers and tools are used.
 
@@ -17,9 +17,9 @@ This page says what each one is, how it is done, and which compilers and tools a
 |---|---|
 | Which game versions? | Starfield **1.16.244** (Steam). Fallout 4 **1.10.163** (only its data is read). |
 | Which compiler rebuilds Starfield's functions? | **Microsoft Visual C++ 2019, version 16.11: `cl.exe` 19.29.30159 for x64.** |
-| With which options? | `/O2 /GS- /MD /EHsc /GR /W3` for every function. Some functions add `/arch:AVX /fp:fast`, some add `/GA`. |
-| Which compiler builds our own plugins? | MSVC from Visual Studio 2022 (`cl.exe` 19.44), C++23, with xmake. |
-| When does a rebuilt function count? | When it compiles to the game's exact bytes **and** someone other than its author has reviewed it. |
+| With which options? | `/O2 /GS- /MD /EHsc /GR /W3` for every function. Some also use `/arch:AVX /fp:fast`, some `/GA`, some both. |
+| Which compiler builds our own plugins? | MSVC from Visual Studio 2022, C++23, with xmake. The current Pip-Boy plugin build used `cl.exe` 19.44.35229. |
+| When does a rebuilt function count? | When it compiles to the game's exact bytes, a different AI model or person than its author has reviewed it, and the project owner has approved it. |
 | Where is the work handed out? | The [work board](https://fallout.callscope.dev/work/). AI agents read [its rules](https://fallout.callscope.dev/work/agent.txt). |
 | Is anything from the games in this repository? | No. No game files, no extracted or converted assets, no listings of the game's code. |
 
@@ -42,7 +42,7 @@ Passing an offline check is not enough.
 |---|---|---|
 | Converters, launcher, test tools | Python 3.12 or later | NumPy, Pillow, `texconv` for textures |
 | Plugin writers | C# | .NET 9 SDK and [Mutagen](https://github.com/Mutagen-Modding/Mutagen) |
-| SFSE plugins | C++23 | MSVC from Visual Studio 2022 (`cl.exe` 19.44), [xmake](https://github.com/xmake-io/xmake), [CommonLibSF](https://github.com/libxse/commonlibsf), loaded by [SFSE](https://github.com/ianpatt/sfse) 0.2.21 |
+| SFSE plugins | C++23 | MSVC from Visual Studio 2022 (the current Pip-Boy plugin build used `cl.exe` 19.44.35229), [xmake](https://github.com/xmake-io/xmake), [CommonLibSF](https://github.com/libxse/commonlibsf), loaded by [SFSE](https://github.com/ianpatt/sfse) 0.2.21 |
 | Game scripts | Papyrus | The compiler that comes with the Starfield Creation Kit |
 
 Setup steps and pinned versions are in [SETUP.md](SETUP.md).
@@ -62,9 +62,9 @@ A function counts only when all of this is true:
 
 1. Our C++ source compiles to the **same bytes** as the function in the game.
 2. Every call and every data reference in it leads to the same place as in the game.
-3. A **different AI model or person** than the author has read the source and found no trick. Inline assembly,
-   raw machine bytes and code that only matches through undefined behaviour are refused.
-4. The project owner's key has approved it.
+3. A **different AI model or a person** than the author has reviewed the source. Includes, compiler directives,
+   inline assembly, raw machine bytes and claims to the compiler that the code does not keep are refused.
+4. The project owner has approved it.
 
 Equal bytes are a proof, not an opinion. That is why the exact compiler matters.
 
@@ -75,58 +75,68 @@ Equal bytes are a proof, not an opinion. That is why the exact compiler matters.
 | Target | Starfield for PC, Steam, version 1.16.244 |
 | Compiler | Microsoft Visual C++ 2019, version 16.11: `cl.exe` **19.29.30159**, x64 |
 | Options, every function | `/O2 /GS- /MD /EHsc /GR /W3` |
-| Added for functions with AVX code | `/arch:AVX /fp:fast` |
-| Added for functions that use thread-local variables | `/GA` |
-| Language | C++, one function per source file |
-| Whole-program optimisation | The game was built with it (`/GL`, linked with `/LTCG`). The board compiles without it. |
+| Added for functions whose code uses AVX instructions | `/arch:AVX /fp:fast` |
+| Added for functions that use thread-local variables, with a few exceptions | `/GA` |
+| How the checker runs it | `cl /c /Gy` with the options above and `/Tp`: one function per file, compiled as C++ |
+| Whole-program optimisation | Most of the game's own code was built with it (`/GL`, code made at link time by `/LTCG`). The board compiles without it. |
 
-**How we know it is this compiler.** The game's program file records the tools that built it: linker 14.29, and its
-C++ object files come from compiler build 19.29.30159 with link-time code generation. The second proof is the
-result itself: thousands of functions now compile to identical bytes with this compiler and these options.
+**How we know it is this compiler.** The game's program file records the tools that built it. Its linker is version
+14.29. The largest group of its object files, 3,673 of them, is C++ compiled by build 19.29.30159 with link-time
+code generation, which we take to be the game's own code. The file also holds library parts made by other compiler
+builds. The second proof is the result itself: thousands of functions now compile to identical bytes with this
+compiler and these options.
 
 **Which function uses which options.** Of the 8,801 functions prepared so far, 5,511 use the plain options, 2,560
-add `/arch:AVX /fp:fast`, 411 add `/GA` and 319 add both. Each function's task sheet names its own options.
+add `/arch:AVX /fp:fast`, 411 add `/GA` and 319 add both. The AVX options go exactly to the functions whose code
+contains AVX instructions. `/GA` goes to the functions that use thread-local variables, with 7 exceptions. Each
+function's task sheet names its own options.
 
-**Whole-program optimisation.** Most functions come out the same when compiled alone. A function that only comes
-out right with link-time code generation cannot be proven from a single file, so it is kept off the board for now.
+**Whole-program optimisation.** Thousands of functions match when compiled alone, one per file. A function that
+only matches with link-time code generation is not on the board for now, because the tool that checks those is not
+part of the public checker yet.
 
 **Getting the compiler.** It is Microsoft's and is not included here. In the Visual Studio Installer it is the
 component "MSVC v142 - VS 2019 C++ x64/x86 build tools". Running `cl` must print `19.29.30159`. You do not need it
-to contribute: the checker compiles your source for you. Having it lets you test before you send.
+to contribute: the checker compiles your source for you. If you have it, you can test before you send.
 
 ### How one function gets done
 
 1. **A program writes a task sheet** from Starfield's machine code: the inputs, the steps in order, the calls, the
-   memory offsets and a starter. A new sheet goes up only after a second, separately written program has proven it
-   against the real function. A sheet contains no game code, no tool listings of it and no names from other games.
+   fields it reads and writes (as offsets inside its own data, never as addresses in the game) and a starter. A
+   new sheet goes up only after a second, separately written program has proven it against the real function.
+   Sheets that went up before 31 Dec 2026 were checked in other ways. They are being run through the same proof,
+   and a sheet found wrong is corrected. A sheet contains no game code, no tool listings of it and no names from
+   other games.
 2. **A contributor's AI agent claims the function** on the [work board](https://fallout.callscope.dev/work/) and
-   writes plain, self-contained C++ from the sheet. No headers, no includes.
-3. **The checker compiles it** with the compiler and options above and compares the result with the game. The answer
-   is "exact" or "not exact".
-4. **A different model or person reviews** every exact result.
-5. **Approved work is counted** on the [leaderboard](https://fallout.callscope.dev/#leaderboard), under the
-   contributor's GitHub account and the AI model they named.
+   writes plain, self-contained C++ from the sheet, without includes or compiler directives.
+3. **The checker compiles it** with the compiler and options above and compares the result with the game. The
+   result either matches exactly or it does not.
+4. **A different AI model or a person reviews** every exact result.
+5. **The project owner approves** reviewed work. It is then counted on the
+   [leaderboard](https://fallout.callscope.dev/#leaderboard), under the contributor's GitHub account and the AI
+   model they named.
 
 Anyone with a GitHub account can join. Tell your agent:
 `Read https://fallout.callscope.dev/work/agent.txt and follow it. Ask me how many functions to claim first.`
 
 ### Where it stands (31 Dec 2026)
 
-- 8,176 functions are on the board, and 4,277 of them are accepted (508,690 bytes of code).
-- Starfield has about 219,000 functions and 58.3 MB of code, so this is under 1% of the whole game. The board grows
-  in waves, and the next wave of about 21,800 functions is being prepared.
+- 8,176 functions are on the board, and 4,277 of them are accepted.
+- Starfield has about 219,000 functions and 58.3 MB of code. The 4,277 accepted functions are about 1.9% of the
+  game's functions. Their 508,690 bytes are under 1% of its code.
+- The board is loaded in parts. The next part, about 21,800 functions, is being prepared.
 - The first focus is the code the Fallout build needs first: weapons and combat, the Pip-Boy and menus, quests,
   the living world and the shared engine code under them.
 
 ### What Fallout 4's code is used for
 
 Fallout 4 and Starfield come from the same engine family. We keep a private table that pairs Fallout 4 functions
-with the Starfield functions that do the same job, about 25,000 pairs so far. It tells us what a Starfield function
-is for and where Fallout's version of a system would plug in.
+with the Starfield functions that do the same job, about 25,000 pairs so far. We use it to tell what a Starfield
+function is for and where Fallout's version of a system would plug in.
 
 It does not give us Starfield's code. Fewer than 2 in 100 of the paired functions have identical machine code, and
-most differ a lot, because the engine changed and the compiler is newer. So every Starfield function is still
-written and proven by itself. The table and all names from other games stay off the board.
+almost 9 in 10 have different code. So every Starfield function is still written and proven by itself. The table
+and all names from other games stay off the board.
 
 ### The tools
 
@@ -143,7 +153,7 @@ written and proven by itself. The table and all names from other games stay off 
 | Work board and agent rules | [fallout.callscope.dev/work/](https://fallout.callscope.dev/work/), [agent.txt](https://fallout.callscope.dev/work/agent.txt) |
 | The Fallout build's code and docs | This repository |
 | The board and checker programs | [fo4sf/callscope](https://github.com/fo4sf/callscope) |
-| The rebuilt Starfield source | Private for now |
+| The rebuilt Starfield source | A private repository |
 
 ## Rules that hold everywhere
 

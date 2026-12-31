@@ -36,7 +36,7 @@ Tools and plugins that carry the Fallout games into Starfield's engine (Creation
 - **A launcher and test tools** that install each build with pinned hashes and a rollback.
 
 Beside it runs the **Starfield rebuild**: Starfield's own program written again as C++ source, one function at a
-time, each proven to compile to the game's exact machine code. See [The Starfield rebuild](#the-starfield-rebuild).
+time. A function counts only once it is proven to compile to the game's exact machine code. See [The Starfield rebuild](#the-starfield-rebuild).
 
 Neither game's executable is changed; only data from your own Fallout games is carried across. The aim: Fallout 4's
 Commonwealth first, then Fallout 3, New Vegas, parts of Fallout 76, survival and Warfare. Today the work is on
@@ -138,19 +138,19 @@ written again as C++ that compiles to **exactly the same machine code** as the g
 |---|---|
 | Target | Starfield for PC, Steam, version 1.16.244 |
 | Compiler | Microsoft Visual C++ 2019, version 16.11: `cl.exe` **19.29.30159**, x64 |
-| Options | `/O2 /GS- /MD /EHsc /GR /W3`; functions with AVX code add `/arch:AVX /fp:fast`; functions with thread-local variables add `/GA` |
-| A function counts when | it compiles to the game's bytes and someone other than its author has reviewed it |
-| Progress, 31 Dec 2026 | 4,277 of the 8,176 functions on the board accepted; Starfield has about 219,000 |
+| Options | `/O2 /GS- /MD /EHsc /GR /W3` for every function. Some also use `/arch:AVX /fp:fast`, some `/GA`, some both |
+| A function counts when | it compiles to the game's bytes, a different AI model or person than its author has reviewed it, and the owner has approved it |
+| Progress, 31 Dec 2026 | 4,277 of the 8,176 functions on the board are accepted. Starfield has about 219,000 functions |
 
 The work is handed out on a public [work board](https://fallout.callscope.dev/work/). A program writes a task sheet
-for each function, a contributor's AI agent writes the C++, a checker compiles and compares it, and a different
-model or person reviews it. Anyone with a GitHub account can join: tell your agent
+for each function, a contributor's AI agent writes the C++, a checker compiles and compares it, a different
+model or person reviews it, and the owner's approval makes it count. Anyone with a GitHub account can join: tell your agent
 `Read https://fallout.callscope.dev/work/agent.txt and follow it. Ask me how many functions to claim first.`
 
 Live numbers and the leaderboard: [fallout.callscope.dev](https://fallout.callscope.dev). The full description, with
 how the compiler was identified and what Fallout 4's code is used for: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 The board and checker programs are in [fo4sf/callscope](https://github.com/fo4sf/callscope). The rebuilt source is
-private for now.
+in a private repository.
 
 ## Requirements
 
@@ -182,7 +182,8 @@ python -m unittest discover -s tests -v      # expected: "OK" on the last line
 
 The same steps as [`ci.yml`](.github/workflows/ci.yml). To convert your own games, copy `config.example.toml` to
 `config.toml` (git-ignored), fill in your paths and follow [docs/SETUP.md](docs/SETUP.md). The record writers need
-the .NET 9 SDK; the SFSE plugins are C++23 and build with xmake and MSVC from Visual Studio 2022 (`cl.exe` 19.44).
+the .NET 9 SDK; the SFSE plugins are C++23 and build with xmake and
+MSVC from Visual Studio 2022 (the current Pip-Boy plugin build used `cl.exe` 19.44.35229).
 Every tool and version in one place: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 ## Repository layout
