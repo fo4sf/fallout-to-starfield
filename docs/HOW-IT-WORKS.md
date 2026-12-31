@@ -51,9 +51,8 @@ Setup steps and pinned versions are in [SETUP.md](SETUP.md).
 
 ### Why rebuild Starfield at all
 
-Putting Fallout's systems into Starfield means knowing how Starfield's program works. Source code that is proven
-equal to the game can be read as a whole and built on. The owner's long-term aim is an engine the community can
-build on, the way S.T.A.L.K.E.R. modding built its large overhauls on an open engine.
+Putting Fallout's systems into Starfield means knowing how Starfield's program works. The owner's long-term aim is
+an engine the community can build on, the way S.T.A.L.K.E.R. modding built its large overhauls on an open engine.
 
 ### What "rebuilt" means
 
@@ -124,8 +123,8 @@ Anyone with a GitHub account can join. Tell your agent:
 - Starfield has about 219,000 functions and 58.3 MB of code. The 4,277 accepted functions are about 1.9% of the
   game's functions. Their 508,690 bytes are under 1% of its code.
 - The board is loaded in parts. The next part, about 21,800 functions, is being prepared.
-- The first focus is the code the Fallout build needs first. Its nine systems, from weapons and the Pip-Boy to the
-  shared engine code under them, are listed with their progress on the live page.
+- The first focus is the code the Fallout build needs first. Its nine systems are listed with their progress on the
+  live page.
 
 ### What Fallout 4's code is used for
 
